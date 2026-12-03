@@ -1,0 +1,92 @@
+# Architecture, Types & Entry Points
+
+## Symbols & Exact Line Numbers
+- **`server.ts`** (file) — `server.ts` `L1-L3598`
+- **`parseRestValue`** (function) — `server.ts` `L32-L53`
+- **`parseRestDocument`** (function) — `server.ts` `L55-L63`
+- **`fetchFromREST`** (function) — `server.ts` `L65-L152`
+- **`generateContentWithFallback`** (function) — `server.ts` `L155-L238`
+- **`callWithTimeout`** (function) — `server.ts` `L184-L191`
+- **`createServer`** (function) — `server.ts` `L243-L3586`
+- **`POST /api/upload`** (endpoint) — `server.ts` `L260`
+- **`GET /api/uploads/:id`** (endpoint) — `server.ts` `L330`
+- **`POST /api/send-email`** (endpoint) — `server.ts` `L389`
+- **`GET /api/image-proxy`** (endpoint) — `server.ts` `L407`
+- **`GET /api/admin/email-diagnostic`** (endpoint) — `server.ts` `L442`
+- **`maskSecret`** (function) — `server.ts` `L507-L512`
+- **`GET /api/admin/backup`** (endpoint) — `server.ts` `L541`
+- **`POST /api/admin/restore`** (endpoint) — `server.ts` `L632`
+- **`POST /api/admin/generate-ai-hub`** (endpoint) — `server.ts` `L681`
+- **`POST /api/gemini/ask-concierge`** (endpoint) — `server.ts` `L761`
+- **`POST /api/gemini/generate-tour`** (endpoint) — `server.ts` `L867`
+- **`POST /api/gemini/generate-inventory`** (endpoint) — `server.ts` `L965`
+- **`POST /api/gemini/generate-blog`** (endpoint) — `server.ts` `L1032`
+- **`POST /api/gemini/generate-itinerary`** (endpoint) — `server.ts` `L1103`
+- **`POST /api/gemini/extract-booking`** (endpoint) — `server.ts` `L1263`
+- **`POST /api/chatbot`** (endpoint) — `server.ts` `L1367`
+- **`POST /api/send-whatsapp`** (endpoint) — `server.ts` `L1380`
+- **`logMessageToFirestore`** (function) — `server.ts` `L1520-L1597`
+- **`findSessionIdCaseInsensitive`** (function) — `server.ts` `L1600-L1627`
+- **`GET /api/whatsapp/webhook`** (endpoint) — `server.ts` `L1630`
+- **`POST /api/whatsapp/webhook`** (endpoint) — `server.ts` `L1669`
+- **`resolveOpenWaSession`** (function) — `server.ts` `L1834-L1897`
+- **`registerWebhookOnGateway`** (function) — `server.ts` `L1900-L1972`
+- **`GET /api/whatsapp-status`** (endpoint) — `server.ts` `L1975`
+- **`GET /api/whatsapp-messages`** (endpoint) — `server.ts` `L2024`
+- **`GET /api/whatsapp-chats`** (endpoint) — `server.ts` `L2371`
+- **`getJidString`** (function) — `server.ts` `L2587-L2594`
+- **`POST /api/whatsapp-sync`** (endpoint) — `server.ts` `L2597`
+- **`POST /api/whatsapp-send`** (endpoint) — `server.ts` `L2821`
+- **`POST /api/whatsapp-start`** (endpoint) — `server.ts` `L2910`
+- **`GET /api/whatsapp-qr`** (endpoint) — `server.ts` `L3025`
+- **`getSEOContent`** (function) — `server.ts` `L3083-L3329`
+- **`pruneTour`** (function) — `server.ts` `L3213-L3233`
+- **`applySEO`** (function) — `server.ts` `L3331-L3379`
+- **`src/App.tsx`** (file) — `src/App.tsx` `L1-L227`
+- **`AppContent`** (component) — `src/App.tsx` `L61-L208`
+- **`handleTouchEnd`** (function) — `src/App.tsx` `L100-L118`
+- **`App`** (component) — `src/App.tsx` `L210-L226`
+- **`src/lib/SettingsContext.tsx`** (file) — `src/lib/SettingsContext.tsx` `L1-L119`
+- **`SettingsContextType`** (interface) — `src/lib/SettingsContext.tsx` `L6-L10`
+- **`SettingsProvider`** (component) — `src/lib/SettingsContext.tsx` `L39-L118`
+- **`applySettings`** (function) — `src/lib/SettingsContext.tsx` `L78-L111`
+- **`src/types.ts`** (file) — `src/types.ts` `L1-L754`
+- **`PricingTier`** (interface) — `src/types.ts` `L1-L6`
+- **`ProductPackage`** (interface) — `src/types.ts` `L8-L21`
+- **`TourPackage`** (interface) — `src/types.ts` `L23-L36`
+- **`AddOn`** (interface) — `src/types.ts` `L38-L44`
+- **`TransportOption`** (interface) — `src/types.ts` `L46-L55`
+- **`Category`** (interface) — `src/types.ts` `L57-L61`
+- **`TourType`** (interface) — `src/types.ts` `L63-L66`
+- **`LocationMeta`** (interface) — `src/types.ts` `L68-L71`
+- **`ImportantInfoSection`** (interface) — `src/types.ts` `L73-L76`
+- **`TourLabel`** (interface) — `src/types.ts` `L78-L82`
+- **`Tour`** (interface) — `src/types.ts` `L84-L150`
+- **`UrgencyPoint`** (interface) — `src/types.ts` `L152-L157`
+- **`PageContent`** (interface) — `src/types.ts` `L159-L171`
+- **`Review`** (interface) — `src/types.ts` `L173-L189`
+- **`PaymentSettings`** (interface) — `src/types.ts` `L191-L204`
+- **`BookingLog`** (interface) — `src/types.ts` `L206-L211`
+- **`BookedLineItem`** (interface) — `src/types.ts` `L213-L229`
+- **`AgentProfile`** (interface) — `src/types.ts` `L231-L244`
+- **`Booking`** (interface) — `src/types.ts` `L246-L340`
+- **`CasplaNfcTransaction`** (interface) — `src/types.ts` `L342-L356`
+- **`UserProfile`** (interface) — `src/types.ts` `L358-L383`
+- **`Coupon`** (interface) — `src/types.ts` `L385-L393`
+- **`Guide`** (interface) — `src/types.ts` `L395-L401`
+- **`BlogPost`** (interface) — `src/types.ts` `L403-L423`
+- **`EmailTemplate`** (interface) — `src/types.ts` `L425-L429`
+- **`WhatsAppTemplate`** (interface) — `src/types.ts` `L431-L434`
+- **`CommunicationSettings`** (interface) — `src/types.ts` `L436-L484`
+- **`SiteSettings`** (interface) — `src/types.ts` `L486-L537`
+- **`Popup`** (interface) — `src/types.ts` `L539-L550`
+- **`Inventory`** (interface) — `src/types.ts` `L552-L560`
+- **`Inquiry`** (interface) — `src/types.ts` `L562-L574`
+- **`PayoutMethod`** (interface) — `src/types.ts` `L576-L583`
+- **`Payout`** (interface) — `src/types.ts` `L585-L599`
+- **`TicketMessage`** (interface) — `src/types.ts` `L601-L608`
+- **`SupportTicket`** (interface) — `src/types.ts` `L610-L622`
+- **`Activity`** (interface) — `src/types.ts` `L624-L655`
+- **`Meal`** (interface) — `src/types.ts` `L657-L688`
+- **`Rental`** (interface) — `src/types.ts` `L690-L721`
+- **`Merchandise`** (interface) — `src/types.ts` `L723-L751`

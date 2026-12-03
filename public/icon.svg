@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#C2410C"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" stroke="#D97706" stroke-opacity="0.35" stroke-width="6"/>
+  <!-- NFC Contactless Waves in Bali Gold -->
+  <path d="M312 132C356 168 380 210 380 256C380 302 356 344 312 380" stroke="#FBBF24" stroke-width="26" stroke-linecap="round"/>
+  <path d="M268 172C298 196 314 225 314 256C314 287 298 316 268 340" stroke="#F59E0B" stroke-width="26" stroke-linecap="round"/>
+  <!-- Caspla Bali Group Crest Monogram -->
+  <rect x="108" y="168" width="136" height="176" rx="28" fill="#FFFFFF"/>
+  <text x="176" y="274" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="68" letter-spacing="-3" fill="#C2410C">CB</text>
+  <rect x="132" y="294" width="88" height="10" rx="5" fill="#D97706"/>
+</svg>

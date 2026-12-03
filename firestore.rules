@@ -1,0 +1,566 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives & 6-Role RBAC ---
+    function isSignedIn() { return request.auth != null; }
+    function isEmailVerified() { return request.auth != null && request.auth.token.email_verified == true; }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isAdminEmail() {
+      return isSignedIn() && (
+        request.auth.token.email != null && (
+          request.auth.token.email.lower() == 'baliadventours@gmail.com' ||
+          request.auth.token.email.lower() == 'admin@tripbone.com' ||
+          request.auth.token.email.lower() == 'kuotabox@gmail.com'
+        )
+      );
+    }
+
+    function userRole() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : '';
+    }
+
+    function isBoss() {
+      return isAdminEmail() || userRole() in ['boss', 'admin'];
+    }
+
+    function isManager() {
+      return userRole() == 'manager';
+    }
+
+    // Manager & Boss have direct delete, approval, and System Logs read privileges
+    function isManagerOrBoss() {
+      return isBoss() || isManager();
+    }
+
+    // All 6 internal operational staff roles
+    function isStaff() {
+      return isManagerOrBoss() || userRole() in ['reservation', 'field', 'accounting', 'tour_operation'];
+    }
+
+    // Backward-compatible alias mapped to Manager/Boss governance level
+    function isAdmin() {
+      return isManagerOrBoss();
+    }
+
+    function isSupplier() {
+      return isSignedIn() && userRole() == 'supplier';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Immutability guard: once a booking is attributed to a referring travel agent,
+    // neither admins nor staff may change or strip agentId / agentName or flip it to walk-in.
+    function hasLockedBookingAgent(data) {
+      return (data.keys().hasAll(['agentReferralLocked']) && data.agentReferralLocked == true) ||
+             (data.keys().hasAll(['agentId']) && data.agentId is string && data.agentId.size() > 0) ||
+             (data.keys().hasAll(['agentName']) && data.agentName is string && data.agentName.size() > 0 && !data.agentName.matches('^OTA\\s*-.*'));
+    }
+
+    function preservesBookingAgentReferral() {
+      return !hasLockedBookingAgent(existing()) || (
+        (!(existing().keys().hasAll(['agentId']) && existing().agentId is string && existing().agentId.size() > 0) ||
+          (incoming().keys().hasAll(['agentId']) && incoming().agentId == existing().agentId)) &&
+        (!(existing().keys().hasAll(['agentName']) && existing().agentName is string && existing().agentName.size() > 0 && !existing().agentName.matches('^OTA\\s*-.*')) ||
+          (incoming().keys().hasAll(['agentName']) && incoming().agentName == existing().agentName)) &&
+        (!(incoming().keys().hasAll(['isWalkIn'])) || incoming().isWalkIn != true || (existing().keys().hasAll(['isWalkIn']) && existing().isWalkIn == true))
+      );
+    }
+
+    function preservesContactLockedAgent() {
+      return (!(existing().keys().hasAll(['lockedAgentId']) && existing().lockedAgentId is string && existing().lockedAgentId.size() > 0) ||
+               (incoming().keys().hasAll(['lockedAgentId']) && incoming().lockedAgentId == existing().lockedAgentId)) &&
+             (!(existing().keys().hasAll(['lockedAgentName']) && existing().lockedAgentName is string && existing().lockedAgentName.size() > 0) ||
+               (incoming().keys().hasAll(['lockedAgentName']) && incoming().lockedAgentName == existing().lockedAgentName));
+    }
+
+    // --- Connection test ---
+    match /_connection_test/{id} {
+      allow read: if true;
+    }
+    match /test/{id} {
+      allow read: if true;
+    }
+
+    // --- SYSTEM & USER AUDIT LOGS (STRICT: READABLE ONLY BY MANAGER AND BOSS) ---
+    match /system_logs/{logId} {
+      allow read: if isManagerOrBoss();
+      allow create: if isSignedIn();
+      allow update, delete: if false;
+    }
+
+    // --- MANAGER DELETE APPROVAL QUEUE ---
+    match /delete_requests/{requestId} {
+      allow read: if isStaff();
+      allow create: if isStaff();
+      allow update, delete: if isManagerOrBoss();
+    }
+
+    // --- REVIEWS (Unified for collectionGroup and individual access) ---
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isStaff() || (
+                      isSignedIn() && isEmailVerified() &&
+                      incoming().userId == request.auth.uid &&
+                      incoming().status == 'pending' &&
+                      isValidReview(incoming())
+                    );
+      allow update: if isStaff();
+      allow delete: if isManagerOrBoss() || isOwner(existing().userId);
+
+      function isValidReview(review) {
+        return review.rating is number && review.rating >= 1 && review.rating <= 5 &&
+               review.comment is string && review.comment.size() <= 1000 &&
+               review.tourId is string && review.tourId.size() <= 128;
+      }
+    }
+
+    match /{path=**}/reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isStaff() || (
+                      isSignedIn() && isEmailVerified() &&
+                      incoming().userId == request.auth.uid &&
+                      incoming().status == 'pending' &&
+                      isValidReview(incoming())
+                    );
+      allow update: if isStaff();
+      allow delete: if isManagerOrBoss() || isOwner(existing().userId);
+
+      function isValidReview(review) {
+        return review.rating is number && review.rating >= 1 && review.rating <= 5 &&
+               review.comment is string && review.comment.size() <= 1000 &&
+               review.tourId is string && review.tourId.size() <= 128;
+      }
+    }
+
+    // --- Settings ---
+    match /settings/{id} {
+      allow read: if true;
+      allow write: if isManagerOrBoss();
+    }
+
+    // --- Popups ---
+    match /popups/{popupId} {
+      allow read: if true;
+      allow write: if isManagerOrBoss();
+    }
+
+    // --- Tours (Tour Operation, Manager, Boss can create/edit; Delete requires Manager/Boss) ---
+    match /tours/{tourId} {
+      allow read: if true;
+      allow create: if isBoss() || ((isStaff() || (
+        isSupplier() &&
+        incoming().supplierId == request.auth.uid &&
+        incoming().status == 'pending'
+      )) && isValidTour(incoming()) && incoming().createdAt == request.time);
+      allow update: if isBoss() || ((isStaff() || (
+        isSupplier() &&
+        existing().supplierId == request.auth.uid &&
+        incoming().supplierId == existing().supplierId &&
+        (
+          (!incoming().diff(existing()).affectedKeys().hasAny(['status', 'supplierId'])) ||
+          (incoming().status == 'pending')
+        )
+      )) && isValidTour(incoming()) && (isStaff() || (isSignedIn() && request.auth.token.email_verified == true)));
+      allow delete: if isManagerOrBoss() || (isSupplier() && existing().supplierId == request.auth.uid);
+
+      function isValidTour(tour) {
+        return tour.title is string && tour.title.size() > 0 && tour.title.size() <= 200 &&
+               tour.location is string && tour.location.size() <= 200 &&
+               tour.regularPrice is number && tour.regularPrice >= 0 &&
+               tour.updatedAt == request.time;
+      }
+    }
+
+    match /tourLabels/{id} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    // --- Bookings (All Staff can read/update; Delete strictly Manager/Boss) ---
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId);
+      allow list: if
+        isStaff() ||
+        (resource.data.customerData.email != null) ||
+        (isSignedIn() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.supplierId == request.auth.uid
+        ));
+
+      allow create: if true;
+
+      allow update: if preservesBookingAgentReferral() && (isStaff() || (
+        (isSignedIn() || existing().userId == 'anonymous') && (
+          (isSignedIn() && existing().supplierId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'internalNotes', 'assignedGuideId', 'assignedGuideName', 'assignedGuideWhatsapp', 'logs', 'updatedAt'])) ||
+          ((isOwner(existing().userId) || existing().userId == 'anonymous') && (
+            (incoming().status == "cancelled" && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (
+              (incoming().status == "review_required" || (existing().status == "review_required" && incoming().status == existing().status) || (existing().status == 'pending' && incoming().status == 'confirmed')) &&
+              isValidBooking(incoming()) &&
+              !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'tourId', 'tourTitle', 'createdAt', 'assignedGuideId', 'assignedGuideName', 'internalNotes', 'logs', 'supplierId'])
+            )
+          ))
+        )
+      ));
+
+      allow delete: if isManagerOrBoss();
+
+      function isValidBooking(booking) {
+        return booking.tourId is string && booking.tourId.size() <= 128 &&
+               booking.date is string && booking.date.size() <= 64 &&
+               booking.participants.adults is number && booking.participants.adults >= 0 &&
+               booking.customerData.fullName is string && booking.customerData.fullName.size() > 0 &&
+               booking.customerData.fullName.size() <= 128 &&
+               booking.customerData.email is string && booking.customerData.email.size() <= 256 &&
+               booking.updatedAt == request.time;
+      }
+    }
+
+    // --- Users (ONLY Boss / Superadmin can create another user account) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isStaff() || isOwner(userId) ||
+                   (resource != null && (resource.data.role == 'supplier' || resource.data.role == 'agent')));
+
+      allow list: if isSignedIn() && (isStaff() || (resource.data.email == request.auth.token.email));
+
+      // Only Boss (Superadmin) can create another user's profile; regular users may self-signup as customer
+      allow create: if isBoss() ||
+                      (isOwner(userId) && incoming().role == 'customer' && incoming().createdAt == request.time);
+
+      // Boss can update any user; Manager can update non-Boss users without escalating to Boss; owners can update own profile fields
+      allow update: if isBoss() ||
+                      (isManager() && !(incoming().role in ['boss', 'admin']) && !(existing().role in ['boss', 'admin'])) ||
+                      (isOwner(userId) &&
+                        incoming().createdAt == existing().createdAt &&
+                        !incoming().diff(existing()).affectedKeys().hasAny(['role', 'email']));
+
+      // Boss can delete any user; Manager can delete non-Boss users; users can clean up own merged temporary profile
+      allow delete: if isBoss() ||
+                      (isManager() && !(existing().role in ['boss', 'admin'])) ||
+                      (isSignedIn() && existing().email == request.auth.token.email);
+    }
+
+    // --- Saved Itineraries ---
+    match /saved_itineraries/{id} {
+      allow read, delete: if isBoss() || isOwner(existing().userId);
+      allow create: if isBoss() || (isSignedIn() && isOwner(incoming().userId) && isValidSavedItinerary(incoming()));
+      allow update: if isBoss();
+
+      function isValidSavedItinerary(plan) {
+        return plan.userId is string && plan.userId.size() <= 128 &&
+               plan.planTitle is string && plan.planTitle.size() <= 200 &&
+               plan.createdAt == request.time;
+      }
+    }
+
+    // --- Meta / Metadata (Create/Update by Staff; Delete strictly Manager/Boss) ---
+    match /categories/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
+    match /tourTypes/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
+    match /locationMeta/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
+    match /globalAddOns/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
+    match /globalTransports/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
+    match /urgencyPoints/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
+    match /pages/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
+
+    match /guides/{guideId} {
+      allow read: if true;
+      allow create: if isBoss() || ((isStaff() || (isSupplier() && incoming().supplierId == request.auth.uid)) && isValidGuide(incoming()));
+      allow update: if isBoss() || ((isStaff() || (isSupplier() && existing().supplierId == request.auth.uid && incoming().supplierId == existing().supplierId)) && isValidGuide(incoming()));
+      allow delete: if isManagerOrBoss() || (isSupplier() && existing().supplierId == request.auth.uid);
+
+      function isValidGuide(guide) {
+        return guide.name is string && guide.name.size() > 0 && guide.name.size() <= 128 &&
+               guide.whatsapp is string && guide.whatsapp.size() > 0 && guide.whatsapp.size() <= 32;
+      }
+    }
+
+    match /communicationSettings/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
+    match /email_logs/{id} { allow read: if isManagerOrBoss(); allow create: if true; allow update, delete: if isManagerOrBoss(); }
+
+    // --- Coupons ---
+    match /coupons/{id} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    // --- Posts (Blog) ---
+    match /posts/{postId} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    // --- AI FAQs ---
+    match /aiFaqs/{faqId} {
+      allow read: if true;
+      allow create: if isBoss() || (isStaff() && isValidAIFAQ(incoming()));
+      allow update: if isBoss() || (
+        isStaff() && isValidAIFAQ(incoming())
+      ) || (
+        isValidAIFAQ(incoming()) && (
+          (incoming().views == existing().views + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['views'])) ||
+          (incoming().helpfulCount == existing().helpfulCount + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount']))
+        )
+      );
+      allow delete: if isManagerOrBoss();
+
+      function isValidAIFAQ(faq) {
+        return faq.question is string && faq.question.size() > 0 && faq.question.size() <= 500 &&
+               faq.answer is string && faq.answer.size() > 0 && faq.answer.size() <= 10000 &&
+               faq.category is string && faq.category.size() > 0 && faq.category.size() <= 100 &&
+               faq.isPublished is bool &&
+               faq.views is number &&
+               faq.helpfulCount is number;
+      }
+    }
+
+    // --- AI Tips ---
+    match /aiTips/{tipId} {
+      allow read: if true;
+      allow create, update: if isBoss() || (isStaff() && isValidAITip(incoming()));
+      allow delete: if isManagerOrBoss();
+
+      function isValidAITip(tip) {
+        return tip.title is string && tip.title.size() > 0 && tip.title.size() <= 500 &&
+               tip.content is string && tip.content.size() > 0 && tip.content.size() <= 10000 &&
+               tip.category is string && tip.category.size() > 0 && tip.category.size() <= 100 &&
+               tip.isPublished is bool;
+      }
+    }
+
+    // --- Payouts ---
+    match /payouts/{payoutId} {
+      allow get: if isValidId(payoutId) && (isStaff() || (isSignedIn() && (existing().supplierId == request.auth.uid || existing().agentId == request.auth.uid)));
+      allow list: if isStaff() || (isSignedIn() && (resource.data.supplierId == request.auth.uid || resource.data.agentId == request.auth.uid));
+      allow create, update: if isStaff();
+      allow delete: if isBoss();
+    }
+
+    // --- Inquiries ---
+    match /inquiries/{inquiryId} {
+      allow read, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+      allow create: if true;
+    }
+
+    // --- Inventory ---
+    match /inventory/{inventoryId} {
+      allow read: if true;
+      allow create: if true;
+      allow update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    // --- Support Tickets ---
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (isStaff() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isBoss() || (isValidId(ticketId) && isSignedIn() && incoming().userId == request.auth.uid && isValidSupportTicket(incoming()) && incoming().createdAt == request.time);
+      allow update: if isBoss() || (isValidId(ticketId) && (isStaff() || (
+        isSignedIn() && existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['messages', 'status', 'updatedAt'])
+      )) && isValidSupportTicket(incoming()));
+      allow delete: if isManagerOrBoss();
+
+      function isValidSupportTicket(ticket) {
+        return ticket.userId is string && ticket.userId.size() <= 128 &&
+               ticket.userName is string && ticket.userName.size() <= 256 &&
+               ticket.userEmail is string && ticket.userEmail.size() <= 256 &&
+               ticket.subject is string && ticket.subject.size() <= 500 &&
+               ticket.category is string && (ticket.category == 'Booking' || ticket.category == 'Tour Details' || ticket.category == 'Payment' || ticket.category == 'Feedback' || ticket.category == 'General Inquiry') &&
+               ticket.status is string && (ticket.status == 'open' || ticket.status == 'replied' || ticket.status == 'pending' || ticket.status == 'closed') &&
+               ticket.type is string && ticket.type == 'web' &&
+               ticket.messages is list && ticket.messages.size() <= 1000 &&
+               ticket.updatedAt == request.time;
+      }
+    }
+
+    // --- WhatsApp CRM Chats and Messages ---
+    match /whatsapp_chats/{chatId} {
+      allow read, create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /whatsapp_messages/{messageId} {
+      allow read, create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /analytics_pageviews/{docId} {
+      allow create: if true;
+      allow read, update, delete: if isManagerOrBoss();
+    }
+
+    // --- Uploads (Stored files) ---
+    match /uploads/{uploadId} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    // --- Enterprise Plugin Suite & NFC Collections (All Deletes Strictly Manager/Boss) ---
+    match /accounting_entries/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /budgets/{id} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /crm_contacts/{id} {
+      allow read: if true;
+      allow create: if true;
+      allow update: if preservesContactLockedAgent();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /agents/{agentId} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /crm_deals/{id} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /crm_automations/{id} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /rfid_band_inventory/{id} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /rfid_wristbands/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /rfid_logs/{id} {
+      allow read: if true;
+      allow create: if true;
+      allow update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /waivers/{id} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if isManagerOrBoss();
+    }
+
+    match /pos_items/{id} {
+      allow read: if true;
+      allow create, update: if isSignedIn();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /pos_orders/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /ota_channels/{id} {
+      allow read: if true;
+      allow create, update: if isSignedIn();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /ota_sync_logs/{id} {
+      allow read: if isSignedIn();
+      allow create: if true;
+      allow update, delete: if isManagerOrBoss();
+    }
+
+    match /caspla_nfc_transactions/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /nfc_transactions/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_items/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_bills/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_transactions/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_accounts/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isManagerOrBoss();
+    }
+
+    // --- Operational Products & Catalog (Tour Operation can add/edit; Delete strictly Manager/Boss) ---
+    match /activities/{id} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /meals/{id} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /rentals/{id} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /merchandise/{id} {
+      allow read: if true;
+      allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+  }
+}

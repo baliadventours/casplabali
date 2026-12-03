@@ -1,0 +1,10 @@
+{
+  "name": "Caspla Bali Group",
+  "description": "Premium Bali Tour \u0026 Travel Booking Platform with AI Tour Builder. Discover the best of Bali with AI-generated interactive itineraries, optimized image loading for smooth performance, and secure booking.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

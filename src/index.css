@@ -1,0 +1,237 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --font-weight-thin: 400;
+  --font-weight-extralight: 400;
+  --font-weight-light: 400;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --font-weight-extrabold: 700;
+  --font-weight-black: 700;
+  
+  --color-primary: var(--primary-color, #0F172A);
+  --color-primary-hover: var(--primary-hover, #1E293B);
+  --color-brand-amber: var(--brand-amber, #D97706);
+  --color-brand-soft: var(--brand-soft, #F1F5F9);
+  --color-brand-border: var(--brand-border, #CBD5E1);
+  --color-secondary: var(--secondary-color, #0F172A);
+  --color-background: var(--bg-canvas, #FFFFFF);
+  --color-surface: var(--bg-surface, #F8FAFC);
+  --color-card: var(--bg-card, #FFFFFF);
+  --color-foreground: var(--text-primary, #0F172A);
+  --color-muted: var(--bg-muted, #F1F5F9);
+  --color-muted-foreground: var(--text-muted, #475569);
+  --color-border: var(--border-subtle, #E2E8F0);
+  --color-border-strong: var(--border-strong, #CBD5E1);
+  --color-accent: var(--accent-color, #0F172A);
+  --color-destructive: var(--destructive-color, #DC2626);
+  --color-success: var(--success-color, #059669);
+  --color-warning: var(--warning-color, #D97706);
+
+  --radius-xs: 0.375rem;
+  --radius-sm: 0.5rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1rem;
+
+  --shadow-2xs: 0 1px 2px 0 rgb(15 23 42 / 0.02);
+  --shadow-xs: 0 1px 2px 0 rgb(15 23 42 / 0.03);
+  --shadow-sm: 0 2px 6px -1px rgb(15 23 42 / 0.04), 0 1px 2px -1px rgb(15 23 42 / 0.02);
+  --shadow-md: 0 6px 16px -3px rgb(15 23 42 / 0.06);
+}
+
+:root {
+  --primary-color: #0F172A;
+  --primary-hover: #1E293B;
+  --brand-amber: #D97706;
+  --brand-soft: #F1F5F9;
+  --brand-border: #CBD5E1;
+  --secondary-color: #0F172A;
+  --accent-color: #0F172A;
+  --destructive-color: #DC2626;
+  --success-color: #059669;
+  --warning-color: #D97706;
+  --bg-canvas: #FFFFFF;
+  --bg-surface: #F8FAFC;
+  --bg-card: #FFFFFF;
+  --bg-muted: #F1F5F9;
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #64748B;
+  --border-subtle: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --focus-ring: #0F172A;
+  --font-body: "DM Sans";
+  --font-heading: "DM Sans";
+  --space-unit: 0.25rem;
+  --duration-fast: 150ms;
+  --duration-normal: 200ms;
+  --ease-swiss: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark {
+  --primary-color: #C2410C;
+  --primary-hover: #EA580C;
+  --brand-amber: #F59E0B;
+  --brand-soft: #2A1610;
+  --brand-border: #5C2818;
+  --bg-canvas: #090D16;
+  --bg-surface: #0F172A;
+  --bg-card: #0F172A;
+  --bg-muted: #1E293B;
+  --text-primary: #F8FAFC;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+  --border-subtle: #1E293B;
+  --border-strong: #334155;
+  --focus-ring: #EA580C;
+}
+
+@layer base {
+  html, body {
+    @apply w-full m-0 p-0;
+    font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    max-width: 100%;
+    overflow-x: clip;
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    @apply antialiased transition-colors duration-200;
+    font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+  h1, h2, h3, h4, h5, h6, button, input, select, textarea, code, pre, kbd, samp {
+    font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  *:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.font-heading,
+.font-sans,
+.font-serif,
+.font-display {
+  font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif !important;
+}
+
+.font-mono {
+  font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@layer utilities {
+  @media print {
+    /* Hide specific global components */
+    nav, header, footer, .no-print, .actions-area {
+      display: none !important;
+    }
+
+    /* Reset layout for print */
+    body {
+      background: white !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+
+    .print-only {
+      display: block !important;
+    }
+
+    /* Force single page and clean margins */
+    @page {
+      size: A4 portrait;
+      margin: 10mm;
+    }
+
+    /* Adjust main container for printing */
+    .booking-success-page {
+      padding: 0 !important;
+      background: white !important;
+    }
+
+    .voucher-card {
+      box-shadow: none !important;
+      border: 1px solid #eee !important;
+      margin: 0 !important;
+      border-radius: 0 !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      display: block !important;
+    }
+
+    /* Prevent page breaks inside key elements */
+    .voucher-section {
+      page-break-inside: avoid;
+    }
+
+    /* Adjust layout to fit one page */
+    .lg\:grid-cols-\[1\.5fr_1fr\] {
+      grid-template-columns: 1fr !important;
+    }
+    
+    .p-12 {
+      padding: 2rem !important;
+    }
+  }
+}
+
+/* Balanced typography floors for crisp legibility without clipping compact badges or tabs */
+.text-\[8px\] {
+  font-size: 10px !important;
+}
+
+.text-\[9px\] {
+  font-size: 10.5px !important;
+}
+
+.text-\[10px\] {
+  font-size: 11px !important;
+}
+
+.text-\[11px\] {
+  font-size: 12px !important;
+}
+
+/* Prevent iOS Safari auto-zoom on input focusing for absolute layout stability */
+@media (max-width: 767px) {
+  input, select, textarea, [contenteditable] {
+    font-size: 16px !important;
+  }
+}
+
