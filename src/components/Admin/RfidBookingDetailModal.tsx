@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   doc,
+  getDoc,
   onSnapshot,
   updateDoc,
   serverTimestamp,
@@ -15,8 +16,17 @@ import {
   issueRfidAndSyncBookingToLedger,
   resolveCustomerIdFromBooking,
   normalizeBookingSourceLabel,
+  recordNfcLedgerEvent,
 } from '../../plugins/PluginContext';
 import { formatPrice } from '../../lib/utils';
+import { toIDR } from './Accounting/accountingTypes';
+import {
+  getBandCoinBalance,
+  getNfcDateKey,
+  getNfcMonthKey,
+  idrToNfcCoins,
+  NFC_COIN_VALUE_IDR,
+} from './nfcHubHelpers';
 import * as Icons from 'lucide-react';
 import QRCode from 'react-qr-code';
 import RfidHardwareWriterModal from './RfidHardwareWriterModal';
@@ -32,9 +42,10 @@ export default function RfidBookingDetailModal({
   isOpen,
   onClose,
 }: RfidBookingDetailModalProps) {
-  const { isPluginEnabled, togglePlugin, postJournalEntryFromEvent } = usePlugins();
+  const { isPluginEnabled, togglePlugin } = usePlugins();
 
   const [wristbandData, setWristbandData] = useState<any>(null);
+  const [resolvedBandDocId, setResolvedBandDocId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [savingActionId, setSavingActionId] = useState<string | null>(null);
   const [isTopUpOpen, setIsTopUpOpen] = useState(false);
@@ -57,63 +68,86 @@ export default function RfidBookingDetailModal({
       `RFID-${booking.id.slice(0, 4).toUpperCase()}-${computedCustomerId.slice(-4)}`
     : 'RFID-0000-0000';
 
-  // Listen to Firestore wristband document in real time
+  // Listen to canonical per-band Firestore wristband doc (`rfid_{id}-A1` or fallback `rfid_{id}`)
   useEffect(() => {
     if (!isOpen || !booking) {
       setWristbandData(null);
+      setResolvedBandDocId('');
       setLoading(true);
       return;
     }
 
     setLoading(true);
-    const bandDocId = `rfid_${booking.id}`;
-    const bandRef = doc(db, 'rfid_wristbands', bandDocId);
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
 
-    const unsubscribe = onSnapshot(
-      bandRef,
-      async (snap) => {
-        if (snap.exists()) {
-          setWristbandData({ id: snap.id, ...snap.data() });
-          setLoading(false);
-        } else {
-          // If document doesn't exist yet, automatically generate it
-          try {
-            const result = await issueRfidAndSyncBookingToLedger(booking);
-            setWristbandData({
-              id: bandDocId,
-              uid: result.rfidUid,
-              customerId: result.customerId,
-              bookingId: booking.id,
-              bookingSource: normalizeBookingSourceLabel(booking.bookingSource, booking.paymentMethod),
-              guestName: booking.customerData.fullName,
-              guestEmail: booking.customerData.email,
-              guestPhone: booking.customerData.phone,
-              tourTitle: booking.tourTitle,
-              packageName: booking.packageName || 'Standard',
-              bookingDate: booking.date,
-              paxCount: (booking.participants.adults || 1) + (booking.participants.children || 0),
-              walletBalance: 0,
-              lockerNumber: `L-${101 + (Math.abs(booking.id.charCodeAt(0) * 7) % 88)}`,
-              waiverSigned: true,
-              status: 'active',
-              entitlements: result.entitlements,
-              photoCount: 0,
-              issuedAt: new Date().toISOString(),
-            });
-          } catch (err) {
-            console.error('Error auto-issuing RFID wristband:', err);
-          } finally {
-            setLoading(false);
-          }
+    (async () => {
+      const perBandDocId = `rfid_${booking.id}-A1`;
+      const legacyDocId = `rfid_${booking.id}`;
+      let targetDocId = legacyDocId;
+
+      try {
+        const perBandSnap = await getDoc(doc(db, 'rfid_wristbands', perBandDocId));
+        if (perBandSnap.exists()) {
+          targetDocId = perBandDocId;
         }
-      },
-      (error) => {
-        console.error('Error listening to RFID wristband document:', error);
-        setLoading(false);
+      } catch {
+        // fallback to legacy doc ID
       }
-    );
+      if (cancelled) return;
+      setResolvedBandDocId(targetDocId);
 
-    return () => unsubscribe();
+      const bandRef = doc(db, 'rfid_wristbands', targetDocId);
+      unsubscribe = onSnapshot(
+        bandRef,
+        async (snap) => {
+          if (snap.exists()) {
+            setWristbandData({ id: snap.id, ...snap.data() });
+            setLoading(false);
+          } else {
+            // If document doesn't exist yet, automatically generate it
+            try {
+              const result = await issueRfidAndSyncBookingToLedger(booking);
+              setWristbandData({
+                id: targetDocId,
+                uid: result.rfidUid,
+                customerId: result.customerId,
+                bookingId: booking.id,
+                bookingSource: normalizeBookingSourceLabel(booking.bookingSource, booking.paymentMethod),
+                guestName: booking.customerData.fullName,
+                guestEmail: booking.customerData.email,
+                guestPhone: booking.customerData.phone,
+                tourTitle: booking.tourTitle,
+                packageName: booking.packageName || 'Standard',
+                bookingDate: booking.date,
+                paxCount: (booking.participants.adults || 1) + (booking.participants.children || 0),
+                pointsBalance: 0,
+                walletBalance: 0,
+                lockerNumber: `L-${101 + (Math.abs(booking.id.charCodeAt(0) * 7) % 88)}`,
+                waiverSigned: true,
+                status: 'active',
+                entitlements: result.entitlements,
+                photoCount: 0,
+                issuedAt: new Date().toISOString(),
+              });
+            } catch (err) {
+              console.error('Error auto-issuing RFID wristband:', err);
+            } finally {
+              setLoading(false);
+            }
+          }
+        },
+        (error) => {
+          console.error('Error listening to RFID wristband document:', error);
+          setLoading(false);
+        }
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
+    };
   }, [isOpen, booking?.id]);
 
   if (!isOpen || !booking) return null;
@@ -134,7 +168,7 @@ export default function RfidBookingDetailModal({
     setSavingActionId(item.id);
     setActionNotice(null);
     try {
-      const bandDocId = `rfid_${booking.id}`;
+      const bandDocId = resolvedBandDocId || wristbandData?.id || `rfid_${booking.id}`;
       const nowIso = new Date().toISOString();
       const staffName = auth.currentUser?.displayName || auth.currentUser?.email || 'Operations Staff';
 
@@ -191,7 +225,7 @@ export default function RfidBookingDetailModal({
     setSavingActionId(item.id);
     setActionNotice(null);
     try {
-      const bandDocId = `rfid_${booking.id}`;
+      const bandDocId = resolvedBandDocId || wristbandData?.id || `rfid_${booking.id}`;
       const updatedEntitlements = activeEntitlements.map((e) => {
         if (e.id === item.id) {
           return {
@@ -225,7 +259,7 @@ export default function RfidBookingDetailModal({
     if (!newExtraName.trim()) return;
 
     try {
-      const bandDocId = `rfid_${booking.id}`;
+      const bandDocId = resolvedBandDocId || wristbandData?.id || `rfid_${booking.id}`;
       const newItem: RfidEntitlementItem = {
         id: `extra-manual-${Date.now()}`,
         name: newExtraName.trim(),
@@ -250,46 +284,82 @@ export default function RfidBookingDetailModal({
     }
   };
 
-  // Cashless Wallet Top-Up
+  // Cashless Coin / Wallet Top-Up (synced to canonical pointsBalance, nfc_transactions & Cashless Float)
   const handleTopUpWallet = async (amount: number) => {
     if (amount <= 0) return;
     try {
-      const bandDocId = `rfid_${booking.id}`;
-      const currentBalance = Number(wristbandData?.walletBalance || 0);
-      const newBalance = Number((currentBalance + amount).toFixed(2));
+      const bandDocId = resolvedBandDocId || wristbandData?.id || `rfid_${booking.id}`;
+      const amountIDR = toIDR(amount);
+      const addedCoins = idrToNfcCoins(amountIDR);
+      const currentCoins = getBandCoinBalance(wristbandData);
+      const nextCoins = currentCoins + addedCoins;
+      const nextWalletIDR = nextCoins * NFC_COIN_VALUE_IDR;
+      const nowIso = new Date().toISOString();
+      const staff = auth.currentUser?.displayName || auth.currentUser?.email || 'Admin Desk';
+      const bandCode =
+        wristbandData?.bandCode || `#${booking.id.slice(-6).toUpperCase()}-A1`;
 
       await updateDoc(doc(db, 'rfid_wristbands', bandDocId), {
-        walletBalance: newBalance,
+        pointsBalance: nextCoins,
+        walletBalance: nextWalletIDR,
+        lastActionAt: nowIso,
+        lastActionSummary: `Top-Up +${addedCoins} coins`,
         updatedAt: serverTimestamp(),
       });
 
-      // Post top-up to double-entry accounting ledger
-      await postJournalEntryFromEvent({
-        referenceId: `rfid_topup_${booking.id}_${Date.now()}`,
-        sourceModule: 'RFID',
-        bookingSource: wristbandData?.bookingSource || 'RFID Wallet',
-        description: `RFID Cashless Wallet Top-Up: ${booking.customerData.fullName} (+${formatPrice(amount)})`,
-        grossAmount: amount,
-        taxAmount: 0,
-        department: 'On-Site Cashless & Ancillary',
+      await addDoc(collection(db, 'nfc_transactions'), {
+        dateTime: nowIso,
+        dateKey: getNfcDateKey(nowIso),
+        monthKey: getNfcMonthKey(nowIso),
+        category: 'MANUAL_TOPUP',
+        gtCode: wristbandData?.gtCode || (booking as any).gtCode || '',
+        phone: booking.customerData.phone || '',
+        nfcCardId: wristbandData?.uid || computedRfidUid,
+        bandDocId,
+        bandBookingId: wristbandData?.bandBookingId || `${booking.id}-A1`,
+        bandCode,
+        bookingId: booking.id,
+        guestName: booking.customerData.fullName,
+        merchant: 'Booking Detail Top-Up',
+        points: addedCoins,
+        pointsAfter: nextCoins,
+        gtRefNumber: bandCode,
+        status: 'SUCCESSFUL',
+        remarks: `Top-up +${addedCoins.toLocaleString()} Coins (${formatPrice(amount)})`,
+        staffName: staff,
+      });
+
+      await recordNfcLedgerEvent({
+        id: `nfc_topup_${booking.id}_${Date.now()}`,
+        bookingId: booking.id,
+        bandCode,
+        guestName: booking.customerData.fullName,
+        kind: 'topup',
+        amountIDR: addedCoins * NFC_COIN_VALUE_IDR,
+        description: `NFC Coin Top-Up: ${booking.customerData.fullName} (+${addedCoins.toLocaleString()} Coins)`,
       });
 
       setIsTopUpOpen(false);
-      setActionNotice(`💵 Topped up wallet by ${formatPrice(amount)}. New balance: ${formatPrice(newBalance)}.`);
+      setActionNotice(
+        `Topped up +${addedCoins.toLocaleString()} Coins. New balance: ${nextCoins.toLocaleString()} Coins.`
+      );
     } catch (err) {
       console.error('Failed to top up wallet:', err);
-      alert('Error updating wallet balance.');
+      setActionNotice('Error updating wristband coin balance.');
     }
   };
 
   // Fastboat Bali -> Nusa Penida Depart Redemption
   const handleToggleFastboatDepart = async () => {
     try {
-      const bandDocId = `rfid_${booking.id}`;
+      const bandDocId = resolvedBandDocId || wristbandData?.id || `rfid_${booking.id}`;
       const current = wristbandData?.fastboatDepartStatus || (booking as any).fastboatDepartStatus || 'valid';
       const nextStatus = current === 'redeemed' ? 'valid' : 'redeemed';
       const nowIso = new Date().toISOString();
       const staffName = auth.currentUser?.displayName || auth.currentUser?.email || 'Pier Gate Staff';
+      const bandCode =
+        wristbandData?.bandCode || `#${booking.id.slice(-6).toUpperCase()}-A1`;
+      const currentCoins = getBandCoinBalance(wristbandData);
 
       const updatePayload: any = {
         fastboatDepartStatus: nextStatus,
@@ -304,21 +374,28 @@ export default function RfidBookingDetailModal({
         console.warn('Booking fastboat update notice:', bErr);
       }
 
-      // Log gate transaction
+      // Log gate transaction to canonical `nfc_transactions`
       try {
-        await addDoc(collection(db, 'caspla_nfc_transactions'), {
-          gtCode: wristbandData?.gtCode || (booking as any).gtCode || 'GT-DEMO',
-          nfcSerial: wristbandData?.uid || computedRfidUid,
+        await addDoc(collection(db, 'nfc_transactions'), {
+          dateTime: nowIso,
+          dateKey: getNfcDateKey(nowIso),
+          monthKey: getNfcMonthKey(nowIso),
           category: 'FASTBOAT_DEPART',
-          activityName: 'Fastboat: Bali (Sanur) to Nusa Penida',
-          pointsDeducted: 0,
-          balanceAfter: wristbandData?.pointsBalance ?? wristbandData?.walletBalance ?? 0,
-          customerName: booking.customerData.fullName,
+          gtCode: wristbandData?.gtCode || (booking as any).gtCode || '',
           phone: booking.customerData.phone || '',
+          nfcCardId: wristbandData?.uid || computedRfidUid,
+          bandDocId,
+          bandBookingId: wristbandData?.bandBookingId || `${booking.id}-A1`,
+          bandCode,
+          bookingId: booking.id,
+          guestName: booking.customerData.fullName,
+          merchant: 'Fastboat Pier Gate (Sanur -> Penida)',
+          points: 0,
+          pointsAfter: currentCoins,
+          gtRefNumber: bandCode,
+          status: nextStatus === 'redeemed' ? 'SUCCESSFUL' : 'RESET',
+          remarks: `Fastboat Bali -> Nusa Penida (${nextStatus.toUpperCase()})`,
           staffName,
-          timestamp: nowIso,
-          type: 'FASTBOAT_PASS',
-          status: nextStatus === 'redeemed' ? 'VALIDATED' : 'RESET_VALID',
         });
       } catch (logErr) {
         console.warn('Fastboat gate log error:', logErr);
@@ -326,23 +403,26 @@ export default function RfidBookingDetailModal({
 
       setActionNotice(
         nextStatus === 'redeemed'
-          ? '🚢 Fastboat Bali -> Penida marked REDEEMED! Boarding Pass Issued.'
-          : '🔄 Fastboat Bali -> Penida reset to VALID.'
+          ? 'Fastboat Bali -> Penida marked REDEEMED! Boarding Pass Issued.'
+          : 'Fastboat Bali -> Penida reset to VALID.'
       );
     } catch (err) {
       console.error('Failed to toggle Fastboat depart status:', err);
-      alert('Error updating Fastboat departure status.');
+      setActionNotice('Error updating Fastboat departure status.');
     }
   };
 
   // Fastboat Nusa Penida -> Bali Return Redemption
   const handleToggleFastboatReturn = async () => {
     try {
-      const bandDocId = `rfid_${booking.id}`;
+      const bandDocId = resolvedBandDocId || wristbandData?.id || `rfid_${booking.id}`;
       const current = wristbandData?.fastboatReturnStatus || (booking as any).fastboatReturnStatus || 'valid';
       const nextStatus = current === 'redeemed' ? 'valid' : 'redeemed';
       const nowIso = new Date().toISOString();
       const staffName = auth.currentUser?.displayName || auth.currentUser?.email || 'Pier Gate Staff';
+      const bandCode =
+        wristbandData?.bandCode || `#${booking.id.slice(-6).toUpperCase()}-A1`;
+      const currentCoins = getBandCoinBalance(wristbandData);
 
       const updatePayload: any = {
         fastboatReturnStatus: nextStatus,
@@ -357,21 +437,28 @@ export default function RfidBookingDetailModal({
         console.warn('Booking fastboat return update notice:', bErr);
       }
 
-      // Log gate transaction
+      // Log gate transaction to canonical `nfc_transactions`
       try {
-        await addDoc(collection(db, 'caspla_nfc_transactions'), {
-          gtCode: wristbandData?.gtCode || (booking as any).gtCode || 'GT-DEMO',
-          nfcSerial: wristbandData?.uid || computedRfidUid,
+        await addDoc(collection(db, 'nfc_transactions'), {
+          dateTime: nowIso,
+          dateKey: getNfcDateKey(nowIso),
+          monthKey: getNfcMonthKey(nowIso),
           category: 'FASTBOAT_RETURN',
-          activityName: 'Fastboat: Nusa Penida to Bali (Sanur)',
-          pointsDeducted: 0,
-          balanceAfter: wristbandData?.pointsBalance ?? wristbandData?.walletBalance ?? 0,
-          customerName: booking.customerData.fullName,
+          gtCode: wristbandData?.gtCode || (booking as any).gtCode || '',
           phone: booking.customerData.phone || '',
+          nfcCardId: wristbandData?.uid || computedRfidUid,
+          bandDocId,
+          bandBookingId: wristbandData?.bandBookingId || `${booking.id}-A1`,
+          bandCode,
+          bookingId: booking.id,
+          guestName: booking.customerData.fullName,
+          merchant: 'Fastboat Pier Gate (Penida -> Sanur)',
+          points: 0,
+          pointsAfter: currentCoins,
+          gtRefNumber: bandCode,
+          status: nextStatus === 'redeemed' ? 'SUCCESSFUL' : 'RESET',
+          remarks: `Fastboat Nusa Penida -> Bali (${nextStatus.toUpperCase()})`,
           staffName,
-          timestamp: nowIso,
-          type: 'FASTBOAT_PASS',
-          status: nextStatus === 'redeemed' ? 'VALIDATED' : 'RESET_VALID',
         });
       } catch (logErr) {
         console.warn('Fastboat gate return log error:', logErr);
@@ -379,12 +466,12 @@ export default function RfidBookingDetailModal({
 
       setActionNotice(
         nextStatus === 'redeemed'
-          ? '🚢 Fastboat Penida -> Bali marked REDEEMED! Return Boarding Pass Issued.'
-          : '🔄 Fastboat Penida -> Bali reset to VALID.'
+          ? 'Fastboat Penida -> Bali marked REDEEMED! Return Boarding Pass Issued.'
+          : 'Fastboat Penida -> Bali reset to VALID.'
       );
     } catch (err) {
       console.error('Failed to toggle Fastboat return status:', err);
-      alert('Error updating Fastboat return status.');
+      setActionNotice('Error updating Fastboat return status.');
     }
   };
 

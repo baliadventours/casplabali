@@ -49,7 +49,12 @@ import { useCurrency } from "../lib/CurrencyContext";
 import { motion, AnimatePresence } from "motion/react";
 import { sendBookingEmail } from "../lib/emailService";
 import { sendWhatsAppNotification } from "../lib/whatsappService";
-import { issueRfidAndSyncBookingToLedger, resolveCustomerIdFromBooking } from "../plugins/PluginContext";
+import {
+  issueRfidAndSyncBookingToLedger,
+  resolveCustomerIdFromBooking,
+  upsertCrmContactFromBooking,
+  deductInventoryForBooking,
+} from "../plugins/PluginContext";
 
 type CheckoutStep = "selection" | "customer" | "payment";
 type PaymentMethod = "card" | "paypal" | "bank_transfer" | "pay_on_arrival";
@@ -1042,6 +1047,15 @@ const toggleAddOn = (addon: AddOn) => {
         },
       });
 
+      const selectedCheckpoints =
+        Array.isArray((selectedPackage as any)?.redeemableItems) &&
+        (selectedPackage as any).redeemableItems.length > 0
+          ? (selectedPackage as any).redeemableItems
+          : Array.isArray((tour as any)?.redeemableItems) &&
+            (tour as any).redeemableItems.length > 0
+          ? (tour as any).redeemableItems
+          : undefined;
+
       const primaryLineItem = {
         id: `${resolvedCategory}_${cleanItemId}`,
         itemId: cleanItemId,
@@ -1051,8 +1065,10 @@ const toggleAddOn = (addon: AddOn) => {
         quantity: Math.max(1, adults + children),
         unitPrice: applicableTier?.adultPrice || summary.packageTotal,
         subtotal: summary.packageTotal,
+        cogsIDR: Math.max(0, Number((tour as any)?.cogsIDR || 0)),
         date,
         timeSlot: selectedTime,
+        ...(selectedCheckpoints ? { redeemableItems: selectedCheckpoints } : {}),
       };
 
       const addOnLineItems = selectedAddOns.map((ao) => ({
@@ -1141,6 +1157,7 @@ const toggleAddOn = (addon: AddOn) => {
         }
         
         const finalBooking = { id: finalBookingId, ...bookingData } as Booking;
+        upsertCrmContactFromBooking(finalBooking).catch(() => {});
         
         // Dispatch notifications in the background so they do not block instant checkout completion UX
         Promise.all([
@@ -1171,7 +1188,9 @@ const toggleAddOn = (addon: AddOn) => {
 
       const newBooking = { id: finalBookingId, ...bookingData } as Booking;
 
-      // Automatically issue mapped RFID wristband (Customer ID + Activities, Add-Ons, Transport) & sync revenue to Accounting Module
+      // Automatically upsert CRM customer record, deduct physical stock for rentals/merch, and sync RFID & Accounting
+      upsertCrmContactFromBooking(newBooking).catch(() => {});
+      deductInventoryForBooking(newBooking, { skipTourSeats: true, force: true }).catch(() => {});
       issueRfidAndSyncBookingToLedger(newBooking).catch((err) =>
         console.warn("RFID & Accounting auto-sync warning:", err)
       );

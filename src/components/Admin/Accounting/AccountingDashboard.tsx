@@ -83,6 +83,16 @@ export default function AccountingDashboard({
     const agentBookingsCount = invoices.filter((i) => Boolean(i.agentName) || (i.commissionAmountIDR || 0) > 0).length;
     const walkInCount = invoices.filter((i) => i.isWalkIn).length;
 
+    const totalCogsIDR = invoices.reduce((sum, inv) => sum + Number(inv.cogsAmountIDR || 0), 0);
+    const grossProfitIDR = netRevenueIDR - totalCogsIDR;
+    const grossMarginPct =
+      netRevenueIDR > 0 ? Math.round((grossProfitIDR / netRevenueIDR) * 1000) / 10 : 0;
+
+    const floatAccount = accounts.find((a) => a.type === 'Prepaid Float');
+    const cashlessFloatIDR = floatAccount?.balanceIDR || 0;
+    const cashlessInflowsIDR = floatAccount?.incomingIDR || 0;
+    const cashlessOutflowsIDR = floatAccount?.outgoingIDR || 0;
+
     return {
       totalSalesGrossIDR,
       pendingRevenueGrossIDR,
@@ -92,6 +102,12 @@ export default function AccountingDashboard({
       grossRevenueIDR: redeemedGrossIDR,
       totalCommissionIDR,
       netRevenueIDR,
+      totalCogsIDR,
+      grossProfitIDR,
+      grossMarginPct,
+      cashlessFloatIDR,
+      cashlessInflowsIDR,
+      cashlessOutflowsIDR,
       payablesIDR,
       incomingCashIDR,
       outgoingCashIDR,
@@ -102,7 +118,7 @@ export default function AccountingDashboard({
       agentBookingsCount,
       walkInCount,
     };
-  }, [invoices, pendingInvoices, revenueSummary, bills, transactions]);
+  }, [invoices, pendingInvoices, revenueSummary, bills, transactions, accounts]);
 
   // 2. Live Revenue Breakdown by Product Category (from invoice line items & catalog)
   const categoryRevenue = useMemo(() => {
@@ -237,6 +253,53 @@ export default function AccountingDashboard({
           <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
             {transactions.length} reconciled {transactions.length === 1 ? 'entry' : 'entries'}
           </div>
+        </div>
+      </div>
+
+      {/* Executive Margin & Cashless Float Reconciliation Strip */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <div
+          onClick={() => onNavigateTab('reports')}
+          className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:border-slate-400 transition-colors"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-600">Gross Profit (after COGS)</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[10px] font-semibold tabular-nums">
+                {metrics.grossMarginPct.toFixed(1)}% margin
+              </span>
+            </div>
+            <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums whitespace-nowrap">
+              {formatAccountingPrice(metrics.grossProfitIDR, currency)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              Net Revenue {formatAccountingPrice(metrics.netRevenueIDR, currency)} − COGS{' '}
+              {formatAccountingPrice(metrics.totalCogsIDR, currency)}
+            </div>
+          </div>
+          <span className="text-xs font-medium text-slate-600 shrink-0">P&amp;L &amp; Margins →</span>
+        </div>
+
+        <div
+          onClick={() => onNavigateTab('banking')}
+          className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:border-slate-400 transition-colors"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-600">Guest Cashless Float Liability</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200/80 text-[10px] font-medium">
+                Unspent NFC Coins
+              </span>
+            </div>
+            <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums whitespace-nowrap">
+              {formatAccountingPrice(metrics.cashlessFloatIDR, currency)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              Top-Ups {formatAccountingPrice(metrics.cashlessInflowsIDR, currency)} · Spent/Refunded{' '}
+              {formatAccountingPrice(metrics.cashlessOutflowsIDR, currency)}
+            </div>
+          </div>
+          <span className="text-xs font-medium text-slate-600 shrink-0">Float Ledger →</span>
         </div>
       </div>
 

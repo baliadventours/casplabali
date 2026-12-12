@@ -55,13 +55,14 @@ import {
   getNfcDateKey,
   getNfcMonthKey,
 } from '../components/Admin/nfcHubHelpers';
-import { isStaffDashboardRole } from '../lib/rbac';
+import { isStaffDashboardRole, normalizeRole } from '../lib/rbac';
 
 type StudioTab = 'read' | 'write' | 'bands' | 'activity' | 'history';
 
 export default function NfcStudio() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { profile } = useAuth();
+  const { user, profile } = useAuth();
+  const effectiveRole = normalizeRole(profile?.role, user?.email);
   const isOnline = useOnlineStatus();
   const capabilities = useMemo(() => detectDeviceNfcCapabilities(), []);
   const [pendingDeleteTarget, setPendingDeleteTarget] = useState<DeleteRequestTarget | null>(null);
@@ -502,6 +503,7 @@ export default function NfcStudio() {
         {activeTab === 'read' && (
           <NfcReadView
             standalone
+            effectiveRole={effectiveRole}
             bookings={bookings}
             wristbands={wristbands}
             initialBookingId={initialBookingId}

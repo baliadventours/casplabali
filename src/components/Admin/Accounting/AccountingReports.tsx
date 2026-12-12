@@ -60,7 +60,9 @@ export default function AccountingReports({
       }
     });
 
-    const netOperatingProfitIDR = netBookingRevenueIDR - totalVendorExpensesIDR;
+    const totalCogsIDR = invoices.reduce((s, i) => s + Number(i.cogsAmountIDR || 0), 0);
+    const grossProfitIDR = netBookingRevenueIDR - totalCogsIDR;
+    const netOperatingProfitIDR = grossProfitIDR - totalVendorExpensesIDR;
 
     // Tax calculation from real invoices & bills
     const outputTaxIDR = invoices.reduce((s, i) => s + (i.taxAmountIDR || 0), 0);
@@ -71,6 +73,8 @@ export default function AccountingReports({
       grossBookingRevenueIDR,
       agentCommissionIDR,
       netBookingRevenueIDR,
+      totalCogsIDR,
+      grossProfitIDR,
       expenseCategories: Array.from(expenseByCat.entries()).map(([name, amountIDR]) => ({ name, amountIDR })),
       totalVendorExpensesIDR,
       netOperatingProfitIDR,
@@ -126,6 +130,8 @@ export default function AccountingReports({
         ['Recognized Gross Revenue (Redeemed Bands)', pnl.grossBookingRevenueIDR],
         ['Less: Agent & Partner Commissions (Redeemed Bands)', -pnl.agentCommissionIDR],
         ['Net Revenue (Redeemed Bands Only)', pnl.netBookingRevenueIDR],
+        ['Less: Cost of Goods Sold (COGS)', -pnl.totalCogsIDR],
+        ['Gross Profit (After Commissions & COGS)', pnl.grossProfitIDR],
         ...pnl.expenseCategories.map((c) => [c.name, -c.amountIDR]),
         ['Total Operating Expenses', -pnl.totalVendorExpensesIDR],
         ['Net Operating Profit', pnl.netOperatingProfitIDR],
@@ -144,15 +150,22 @@ export default function AccountingReports({
       ];
     } else {
       rows = [
-        ['Code', 'Product Name', 'Category', 'Units Booked', 'Unit Price (IDR)', 'Booked Revenue (IDR)'],
-        ...items.map((it) => [
-          it.code,
-          `"${it.name.replace(/"/g, '""')}"`,
-          it.category,
-          it.salesCount || 0,
-          it.salePriceIDR,
-          it.totalRevenueIDR ?? it.salePriceIDR * (it.salesCount || 0),
-        ]),
+        ['Code', 'Product Name', 'Category', 'Units Booked', 'Unit Price (IDR)', 'Unit COGS (IDR)', 'Booked Revenue (IDR)', 'Total COGS (IDR)', 'Gross Profit (IDR)'],
+        ...items.map((it) => {
+          const rev = it.totalRevenueIDR ?? it.salePriceIDR * (it.salesCount || 0);
+          const totalCogs = (it.purchasePriceIDR || 0) * (it.salesCount || 0);
+          return [
+            it.code,
+            `"${it.name.replace(/"/g, '""')}"`,
+            it.category,
+            it.salesCount || 0,
+            it.salePriceIDR,
+            it.purchasePriceIDR || 0,
+            rev,
+            totalCogs,
+            rev - totalCogs,
+          ];
+        }),
       ];
     }
 
@@ -257,6 +270,14 @@ export default function AccountingReports({
                 <span className="font-sans">NET REVENUE (REDEEMED BANDS)</span>
                 <span>{formatAccountingPrice(pnl.netBookingRevenueIDR, currency)}</span>
               </div>
+              <div className="flex justify-between py-1 text-rose-700">
+                <span className="font-sans">Less: Cost of Goods Sold (COGS — Direct Product &amp; Tour Cost)</span>
+                <span>-{formatAccountingPrice(pnl.totalCogsIDR, currency)}</span>
+              </div>
+              <div className="flex justify-between py-2 px-3 bg-slate-100 border border-slate-200 rounded-lg font-bold text-slate-900">
+                <span className="font-sans">GROSS PROFIT (AFTER COMMISSIONS &amp; COGS)</span>
+                <span>{formatAccountingPrice(pnl.grossProfitIDR, currency)}</span>
+              </div>
             </div>
 
             <div className="space-y-1.5 pt-2">
@@ -347,12 +368,17 @@ export default function AccountingReports({
                   <th className="py-2.5 px-3">Category</th>
                   <th className="py-2.5 px-3 text-center">Units Booked</th>
                   <th className="py-2.5 px-3 text-right">Unit Price</th>
-                  <th className="py-2.5 px-4 text-right">Total Booked Revenue</th>
+                  <th className="py-2.5 px-3 text-right">Total COGS</th>
+                  <th className="py-2.5 px-3 text-right">Booked Revenue</th>
+                  <th className="py-2.5 px-4 text-right">Gross Profit</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {items.map((item) => {
                   const rev = item.totalRevenueIDR ?? item.salePriceIDR * (item.salesCount || 0);
+                  const totalCogs = (item.purchasePriceIDR || 0) * (item.salesCount || 0);
+                  const grossProfit = rev - totalCogs;
+                  const marginPct = rev > 0 ? Math.round((grossProfit / rev) * 100) : null;
                   return (
                     <tr key={item.id} className="hover:bg-slate-50/80">
                       <td className="py-2.5 px-4 font-semibold text-slate-900">{item.name}</td>
@@ -363,8 +389,19 @@ export default function AccountingReports({
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                         {formatAccountingPrice(item.salePriceIDR, currency)}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-emerald-700">
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-rose-700">
+                        {formatAccountingPrice(totalCogs, currency)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
                         {formatAccountingPrice(rev, currency)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-emerald-700 whitespace-nowrap">
+                        {formatAccountingPrice(grossProfit, currency)}
+                        {marginPct !== null && (
+                          <span className="ml-1.5 text-[10px] font-sans font-semibold text-emerald-600">
+                            ({marginPct}%)
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

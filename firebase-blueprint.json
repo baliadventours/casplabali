@@ -9,6 +9,19 @@
         "description": { "type": "string" },
         "highlights": { "type": "array", "items": { "type": "string" } },
         "inclusions": { "type": "array", "items": { "type": "string" } },
+        "redeemableItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "category": { "type": "string" },
+              "redeemable": { "type": "boolean" },
+              "order": { "type": "number" }
+            }
+          }
+        },
         "exclusions": { "type": "array", "items": { "type": "string" } },
         "itinerary": { 
           "type": "array", 
@@ -130,7 +143,7 @@
         "email": { "type": "string" },
         "displayName": { "type": "string" },
         "photoURL": { "type": "string" },
-        "role": { "type": "string", "enum": ["boss", "manager", "reservation", "field", "accounting", "tour_operation", "admin", "customer", "supplier", "agent"] },
+        "role": { "type": "string", "enum": ["boss", "manager", "reservation", "field", "operator", "accounting", "tour_operation", "band_admin", "admin", "customer", "supplier", "agent"] },
         "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
         "commissionRate": { "type": "number" },
         "discountRate": { "type": "number" },
@@ -614,6 +627,34 @@
     "delete_requests": {
       "schema": "DeletePermissionRequest",
       "description": "Manager/Boss approval queue for all staff delete requests"
+    },
+    "erp_accounts": {
+      "schema": { "type": "object" },
+      "description": "Divisional Chart of Accounts (X-YY-ZZ) across Profit Centers 00-04"
+    },
+    "erp_journals": {
+      "schema": { "type": "object" },
+      "description": "Balanced double-entry accounting journals (POSTED/VOID) with departmental line splits"
+    },
+    "fixed_assets": {
+      "schema": { "type": "object" },
+      "description": "Fixed asset register per division (00-04) with straight-line monthly depreciation state"
+    },
+    "restaurant_menus": {
+      "schema": { "type": "object" },
+      "description": "Restaurant F&B A la Carte & Buffet menus with BOM ingredient recipes and PB1/service tax rates"
+    },
+    "ingredients": {
+      "schema": { "type": "object" },
+      "description": "Restaurant raw ingredients inventory, unit costs, and reorder levels for HPP calculation"
+    },
+    "nfc_tap_logs": {
+      "schema": { "type": "object" },
+      "description": "Idempotent atomic NFC tap ledger (REDEEM_ITEM, DEDUCT_POINT, TOPUP_POINT, REFUND_POINT) linked to journals"
+    },
+    "product_bundles": {
+      "schema": { "type": "object" },
+      "description": "Multi-division product bundling configurations with revenue allocation splits across 01-04"
     }
   }
 }

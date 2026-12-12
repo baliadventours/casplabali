@@ -25,6 +25,7 @@ import { Booking, UserProfile } from '../../types';
 import {
   calculateBandRevenueShare,
   normalizeBookingSourceLabel,
+  resolveCustomerIdFromBooking,
 } from '../../plugins/PluginContext';
 import { isSimulatedBookingRecord } from '../../plugins/AccountingPlugin';
 import {
@@ -35,6 +36,7 @@ import {
   formatAccountingPrice,
   getDefaultAccountingCurrency,
 } from './Accounting/accountingTypes';
+import { evaluateBandRecognition } from '../../lib/commissionEngine';
 import { cn } from '../../lib/utils';
 
 export type CustomerChannelType = 'website' | 'ota' | 'walkin' | 'agent';
@@ -71,6 +73,7 @@ export function classifyBookingChannel(booking: Partial<Booking>): CustomerChann
 
 interface CrmContactDoc {
   id: string;
+  customerId?: string;
   name?: string;
   fullName?: string;
   email?: string;
@@ -88,6 +91,7 @@ interface CrmContactDoc {
 
 export interface CustomerDirectoryRecord {
   key: string;
+  customerId?: string;
   name: string;
   email: string;
   phone: string;
@@ -119,6 +123,7 @@ interface CustomerDatabaseViewProps {
   users: UserProfile[];
   wristbands?: StoredWristbandDoc[];
   onOpenBooking?: (booking: Booking) => void;
+  activeBookingsOnly?: boolean;
 }
 
 function normalizeEmail(email?: string | null): string {
@@ -168,6 +173,7 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
   users,
   wristbands = [],
   onOpenBooking,
+  activeBookingsOnly = false,
 }) => {
   const [crmContacts, setCrmContacts] = useState<CrmContactDoc[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -197,31 +203,43 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
 
   const customers = useMemo<CustomerDirectoryRecord[]>(() => {
     const map = new Map<string, CustomerDirectoryRecord>();
+    const customerIdToKey = new Map<string, string>();
     const emailToKey = new Map<string, string>();
     const phoneToKey = new Map<string, string>();
 
+    const normalizeCustomerId = (cid?: string | null) => {
+      const cleaned = String(cid || '').trim().toUpperCase();
+      return cleaned && cleaned !== '—' && cleaned !== '-' ? cleaned : '';
+    };
+
     const resolveKey = (
+      customerId?: string | null,
       email?: string | null,
       phone?: string | null,
       fallbackId?: string,
       name?: string
     ): string => {
+      const cleanCid = normalizeCustomerId(customerId);
       const cleanEmail = normalizeEmail(email);
       const cleanPhone = normalizePhone(phone);
+      if (cleanCid && customerIdToKey.has(cleanCid)) return customerIdToKey.get(cleanCid)!;
       if (cleanEmail && emailToKey.has(cleanEmail)) return emailToKey.get(cleanEmail)!;
       if (cleanPhone && cleanPhone.length >= 7 && phoneToKey.has(cleanPhone)) {
         return phoneToKey.get(cleanPhone)!;
       }
       const key =
+        (cleanCid ? `cid:${cleanCid}` : '') ||
         (cleanEmail ? `email:${cleanEmail}` : '') ||
         (cleanPhone && cleanPhone.length >= 7 ? `phone:${cleanPhone}` : '') ||
         (fallbackId ? `id:${fallbackId}` : `name:${(name || 'guest').trim().toLowerCase()}`);
+      if (cleanCid) customerIdToKey.set(cleanCid, key);
       if (cleanEmail) emailToKey.set(cleanEmail, key);
       if (cleanPhone && cleanPhone.length >= 7) phoneToKey.set(cleanPhone, key);
       return key;
     };
 
     const ensureRecord = (params: {
+      customerId?: string | null;
       email?: string | null;
       phone?: string | null;
       name?: string;
@@ -231,10 +249,15 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
       hasAccount?: boolean;
       notes?: string;
     }): CustomerDirectoryRecord => {
-      const key = resolveKey(params.email, params.phone, params.fallbackId, params.name);
+      const cleanCid = normalizeCustomerId(params.customerId);
+      const key = resolveKey(cleanCid, params.email, params.phone, params.fallbackId, params.name);
+      if (cleanCid) customerIdToKey.set(cleanCid, key);
       const existing = map.get(key);
       if (existing) {
-        if ((!existing.name || existing.name === 'Guest') && params.name) {
+        if (!existing.customerId && cleanCid) {
+          existing.customerId = cleanCid;
+        }
+        if ((!existing.name || existing.name === 'Guest' || existing.name === 'Walk-In Guest') && params.name) {
           existing.name = params.name.trim();
         }
         if (!existing.email && params.email) {
@@ -255,6 +278,7 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
 
       const fresh: CustomerDirectoryRecord = {
         key,
+        customerId: cleanCid || undefined,
         name: (params.name || 'Guest').trim(),
         email: (params.email || '').trim(),
         phone: (params.phone || '').trim(),
@@ -280,46 +304,54 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
       return fresh;
     };
 
-    // 1. Seed registered customer accounts from `users`
-    for (const u of users) {
-      if ((u.role || 'customer') !== 'customer') continue;
-      ensureRecord({
-        email: u.email,
-        phone: (u as any).phone || (u as any).whatsapp,
-        name: u.displayName || u.email?.split('@')[0] || 'Customer',
-        fallbackId: u.uid,
-        uid: u.uid,
-        hasAccount: true,
-      });
-    }
+    if (!activeBookingsOnly) {
+      // 1. Seed registered customer accounts from `users`
+      for (const u of users) {
+        if ((u.role || 'customer') !== 'customer') continue;
+        ensureRecord({
+          email: u.email,
+          phone: (u as any).phone || (u as any).whatsapp,
+          name: u.displayName || u.email?.split('@')[0] || 'Customer',
+          fallbackId: u.uid,
+          uid: u.uid,
+          hasAccount: true,
+        });
+      }
 
-    // 2. Merge CRM contacts (carries locked referring agent & nationality)
-    for (const c of crmContacts) {
-      const rec = ensureRecord({
-        email: c.email,
-        phone: c.phone,
-        name: c.fullName || c.name || 'Guest',
-        fallbackId: c.id,
-        nationality: c.nationality || c.country,
-        notes: c.notes,
-      });
-      const agentName = (c.lockedAgentName || c.agentName || '').trim();
-      const agentId = (c.lockedAgentId || c.agentId || '').trim();
-      if (agentName || agentId) {
-        rec.referredByAgentName = agentName || rec.referredByAgentName;
-        rec.referredByAgentId = agentId || rec.referredByAgentId;
-        rec.isReferralLocked = Boolean(c.lockedAgentId || c.lockedAgentName || rec.isReferralLocked);
-        rec.primaryChannel = 'agent';
+      // 2. Merge CRM contacts (carries locked referring agent & nationality)
+      for (const c of crmContacts) {
+        const rec = ensureRecord({
+          customerId: c.customerId,
+          email: c.email,
+          phone: c.phone,
+          name: c.fullName || c.name || 'Guest',
+          fallbackId: c.id,
+          nationality: c.nationality || c.country,
+          notes: c.notes,
+        });
+        const agentName = (c.lockedAgentName || c.agentName || '').trim();
+        const agentId = (c.lockedAgentId || c.agentId || '').trim();
+        if (agentName || agentId) {
+          rec.referredByAgentName = agentName || rec.referredByAgentName;
+          rec.referredByAgentId = agentId || rec.referredByAgentId;
+          rec.isReferralLocked = Boolean(c.lockedAgentId || c.lockedAgentName || rec.isReferralLocked);
+          rec.primaryChannel = 'agent';
+        }
       }
     }
 
-    // 3. Aggregate real non-cancelled, non-simulated bookings
-    const validBookings = bookings.filter(
-      (b) => b.status !== 'cancelled' && !isSimulatedBookingRecord(b)
-    );
+    // 3. Aggregate real bookings (when activeBookingsOnly, include only active bookings)
+    const validBookings = bookings.filter((b) => {
+      if (isSimulatedBookingRecord(b)) return false;
+      if (activeBookingsOnly) {
+        return b.status !== 'cancelled' && b.status !== 'completed' && b.status !== 'no_show';
+      }
+      return b.status !== 'cancelled';
+    });
 
     for (const b of validBookings) {
       const rec = ensureRecord({
+        customerId: resolveCustomerIdFromBooking(b),
         email: b.customerData?.email,
         phone: b.customerData?.phone,
         name: b.customerData?.fullName || 'Walk-In Guest',
@@ -369,13 +401,14 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
           slotLabel: slot.label,
           guestType: slot.guestType,
         });
+        const recognition = evaluateBandRecognition(b, slot);
         rec.grossSpendIDR += share.bandGrossIDR;
-        if (slot.hasAnyRedemption || slot.redeemed) {
+        if (recognition.isRecognized) {
           rec.confirmedRedeemedIDR += share.bandNetIDR;
         } else {
           rec.pendingRevenueIDR += share.bandGrossIDR;
         }
-        rec.totalCommissionIDR += share.bandCommission;
+        rec.totalCommissionIDR += share.bandCommIDR;
         rec.pointsBalance += Number(slot.pointsBalance || 0);
       }
 
@@ -397,7 +430,7 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
     }
 
     return list;
-  }, [bookings, users, crmContacts, wristbands]);
+  }, [bookings, users, crmContacts, wristbands, activeBookingsOnly]);
 
   const summaryMetrics = useMemo(() => {
     let repeatCount = 0;
@@ -506,20 +539,22 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
       <div className="bg-white rounded-2xl border border-[#EEF2F6] p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#FDF4EF] text-[#C2410C] text-[11px] font-semibold border border-[#F5D0BE]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#F0FDFA] text-[#0F766E] text-[11px] font-semibold border border-[#99F6E4]">
               <Users className="h-3.5 w-3.5" />
-              User Management
+              {activeBookingsOnly ? 'Active Bookings' : 'User Management'}
             </span>
             <span className="text-xs text-slate-400">
-              {summaryMetrics.totalCustomers.toLocaleString()} unified guest profiles
+              {summaryMetrics.totalCustomers.toLocaleString()}{' '}
+              {activeBookingsOnly ? 'guests with active booking' : 'unified guest profiles'}
             </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight mt-1.5">
-            Customer Database
+            {activeBookingsOnly ? 'Guest List' : 'Customer Database'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Unified guest directory with lifetime purchase summaries, redeemed revenue, and locked
-            agent referral attribution.
+            {activeBookingsOnly
+              ? 'Guests who currently have an active booking (pending, confirmed, or under review).'
+              : 'Unified guest directory with lifetime purchase summaries, redeemed revenue, and locked agent referral attribution.'}
           </p>
         </div>
 
@@ -568,7 +603,7 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Lifetime Gross Purchases
           </span>
-          <div className="text-2xl font-bold text-[#C2410C] mt-1.5 truncate">
+          <div className="text-2xl font-bold text-[#0F766E] mt-1.5 truncate">
             {formatAccountingPrice(summaryMetrics.totalGross, currency)}
           </div>
           <p className="text-xs text-slate-500 mt-1">All active &amp; historical bookings</p>
@@ -660,7 +695,7 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
               className={cn(
                 'px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer',
                 channelFilter === tab.id
-                  ? 'bg-[#FDF4EF] text-[#C2410C] border-[#F5D0BE]'
+                  ? 'bg-[#F0FDFA] text-[#0F766E] border-[#99F6E4]'
                   : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
               )}
             >
@@ -802,7 +837,7 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
             {/* Drawer Header */}
             <div className="px-6 py-5 border-b border-slate-100 flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="h-11 w-11 rounded-2xl bg-[#FDF4EF] border border-[#F5D0BE] text-[#C2410C] font-bold text-sm flex items-center justify-center shrink-0">
+                <div className="h-11 w-11 rounded-2xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] font-bold text-sm flex items-center justify-center shrink-0">
                   {selectedCustomer.name.slice(0, 2).toUpperCase()}
                 </div>
                 <div className="min-w-0">
@@ -916,7 +951,7 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
                   <span className="text-[11px] font-semibold text-slate-400 uppercase">
                     Band Coins Balance
                   </span>
-                  <div className="text-lg font-bold text-[#C2410C] mt-1 flex items-center gap-1.5">
+                  <div className="text-lg font-bold text-[#0F766E] mt-1 flex items-center gap-1.5">
                     <Coins className="h-4 w-4" />
                     {selectedCustomer.pointsBalance.toLocaleString()} pts
                   </div>

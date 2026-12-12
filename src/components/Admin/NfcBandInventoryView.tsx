@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -12,6 +12,7 @@ import {
   ScanLine,
   Search,
   ShieldAlert,
+  Sparkles,
   Tag,
   Trash2,
   X,
@@ -21,10 +22,11 @@ import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { Booking, UserProfile } from '../../types';
 import { cn } from '../../lib/utils';
-import { canDirectDelete } from '../../lib/rbac';
+import { canDirectDelete, canRedeemBand, canRegisterPhysicalBand, NormalizedRole } from '../../lib/rbac';
 import { logSystemEvent } from '../../lib/systemLogger';
 import { DeleteRequestTarget } from './DeleteRequestModal';
 import {
+  attachHidKeyboardScanner,
   detectDeviceNfcCapabilities,
   parsePhysicalBandId,
   physicalIdsMatch,
@@ -46,22 +48,32 @@ interface NfcBandInventoryViewProps {
   bookings?: Booking[];
   soundEnabled?: boolean;
   currentUserProfile?: UserProfile | null;
+  effectiveRole?: NormalizedRole;
   onRequestDelete?: (target: DeleteRequestTarget) => void;
   onAssignBandToWrite?: (bandId: string) => void;
   onOpenBandInReader?: (bandBookingIdOrUid: string) => void;
 }
 
-type BandLifecycleState = 'available' | 'in_use' | 'lost' | 'damaged';
+type BandLifecycleState = 'available' | 'in_use' | 'pending_sanitation' | 'lost' | 'damaged';
 
 export default function NfcBandInventoryView({
   wristbands = [],
   bookings = [],
   soundEnabled = true,
   currentUserProfile,
+  effectiveRole,
   onRequestDelete,
   onAssignBandToWrite,
   onOpenBandInReader,
 }: NfcBandInventoryViewProps) {
+  const canRegisterBands = canRegisterPhysicalBand(
+    effectiveRole || currentUserProfile?.role,
+    effectiveRole ? undefined : currentUserProfile?.email
+  );
+  const canOpenReader = canRedeemBand(
+    effectiveRole || currentUserProfile?.role,
+    effectiveRole ? undefined : currentUserProfile?.email
+  );
   const capabilities = useMemo(() => detectDeviceNfcCapabilities(), []);
   const { bands, loading } = useRegisteredBandInventory();
 
@@ -71,9 +83,9 @@ export default function NfcBandInventoryView({
   const [bulkInput, setBulkInput] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'in_use' | 'flagged'>('all');
-  const [confirmBulkReturn, setConfirmBulkReturn] = useState(false);
-  const [isBulkReturning, setIsBulkReturning] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'available' | 'in_use' | 'pending_sanitation' | 'flagged'
+  >('all');
 
   const [isSaving, setIsSaving] = useState(false);
   const [isReadingNfc, setIsReadingNfc] = useState(false);
@@ -81,7 +93,10 @@ export default function NfcBandInventoryView({
   const [returnTarget, setReturnTarget] = useState<{
     band: RegisteredBandItem;
     activeDoc: StoredWristbandDoc;
+    scanVerified?: boolean;
   } | null>(null);
+  const [verifyClearTarget, setVerifyClearTarget] = useState<RegisteredBandItem | null>(null);
+  const [lifecycleScanInput, setLifecycleScanInput] = useState('');
   const readAbortRef = useRef<AbortController | null>(null);
   const bandInputRef = useRef<HTMLInputElement>(null);
 
@@ -108,11 +123,13 @@ export default function NfcBandInventoryView({
       });
 
     return bands.map((band) => {
-      const condition: 'active' | 'lost' | 'damaged' =
+      const condition: 'active' | 'pending_sanitation' | 'lost' | 'damaged' =
         band.condition === 'lost'
           ? 'lost'
           : band.condition === 'damaged' || band.retired
           ? 'damaged'
+          : band.condition === 'pending_sanitation'
+          ? 'pending_sanitation'
           : 'active';
 
       const activeDoc =
@@ -140,6 +157,8 @@ export default function NfcBandInventoryView({
           ? 'lost'
           : condition === 'damaged'
           ? 'damaged'
+          : condition === 'pending_sanitation'
+          ? 'pending_sanitation'
           : inUse
           ? 'in_use'
           : 'available';
@@ -158,9 +177,12 @@ export default function NfcBandInventoryView({
     const total = enrichedBands.length;
     const inUse = enrichedBands.filter((x) => x.lifecycle === 'in_use').length;
     const available = enrichedBands.filter((x) => x.lifecycle === 'available').length;
+    const pendingSanitation = enrichedBands.filter(
+      (x) => x.lifecycle === 'pending_sanitation'
+    ).length;
     const lost = enrichedBands.filter((x) => x.lifecycle === 'lost').length;
     const damaged = enrichedBands.filter((x) => x.lifecycle === 'damaged').length;
-    return { total, inUse, available, lost, damaged, flagged: lost + damaged };
+    return { total, inUse, available, pendingSanitation, lost, damaged, flagged: lost + damaged };
   }, [enrichedBands]);
 
   const filteredBands = useMemo(() => {
@@ -168,6 +190,7 @@ export default function NfcBandInventoryView({
     return enrichedBands.filter(({ band, activeDoc, lifecycle }) => {
       if (statusFilter === 'available' && lifecycle !== 'available') return false;
       if (statusFilter === 'in_use' && lifecycle !== 'in_use') return false;
+      if (statusFilter === 'pending_sanitation' && lifecycle !== 'pending_sanitation') return false;
       if (statusFilter === 'flagged' && lifecycle !== 'lost' && lifecycle !== 'damaged') return false;
       if (!q) return true;
       return (
@@ -428,49 +451,132 @@ export default function NfcBandInventoryView({
     }
   };
 
-  const handleBulkReturnAllInUse = async () => {
-    const activeEntries = enrichedBands.filter((x) => x.lifecycle === 'in_use' && x.activeDoc);
-    if (activeEntries.length === 0) {
-      setConfirmBulkReturn(false);
-      return;
-    }
-
-    setIsBulkReturning(true);
+  const handleSanitizeAndResetBand = async (band: RegisteredBandItem) => {
+    setProcessingBandId(band.id);
     try {
       const nowIso = new Date().toISOString();
-      await Promise.all(
-        activeEntries.map(({ activeDoc }) =>
-          updateDoc(doc(db, 'rfid_wristbands', activeDoc!.id), {
-            status: 'returned',
-            reassignedAt: nowIso,
-            updatedAt: serverTimestamp(),
-          })
-        )
-      );
+      const staff = auth.currentUser?.displayName || auth.currentUser?.email || 'Warehouse Staff';
+      await updateRegisteredBandItem(band.id, {
+        condition: 'active',
+        retired: false,
+        conditionUpdatedAt: nowIso,
+        sanitizedAt: nowIso,
+        sanitizedBy: staff,
+      });
       logSystemEvent({
         category: 'nfc',
-        action: 'Bulk End-of-Day Band Return',
-        summary: `Returned ${activeEntries.length} in-use NFC band(s) back to available stock`,
-        targetCollection: 'rfid_wristbands',
+        action: 'Band Sanitized, Inspected & Reset (Scan Verified)',
+        summary: `Scanned, sanitized, inspected & reset ${band.bandId} — Ready for Next Guest`,
+        targetCollection: 'rfid_band_inventory',
+        targetId: band.id,
+        actorName: staff,
       });
       playNfcBeep('ok', soundEnabled);
-      setConfirmBulkReturn(false);
+      setVerifyClearTarget(null);
       setFeedback({
         type: 'success',
-        title: `Returned ${activeEntries.length} Band(s) to Stock`,
-        message: 'All previously active guest bands are now reset and available for the next departures.',
+        title: `${band.bandId} · Scanned, Reset & Ready for Next Guest`,
+        message: 'Physical band scan verified. Sanitation, inspection, and data reset recorded.',
       });
     } catch (err: any) {
       playNfcBeep('err', soundEnabled);
       setFeedback({
         type: 'error',
-        title: 'Bulk Return Failed',
-        message: err?.message || 'Unable to return all active bands.',
+        title: 'Sanitation Update Failed',
+        message: err?.message || 'Could not reset this wristband.',
       });
     } finally {
-      setIsBulkReturning(false);
+      setProcessingBandId(null);
     }
   };
+
+  const handleLifecycleScan = (rawScan: string) => {
+    const cleaned = rawScan.trim();
+    if (!cleaned) return;
+    const norm = (s?: string) => (s || '').replace(/^#/, '').trim().toUpperCase();
+    const scannedNorm = norm(cleaned);
+
+    if (verifyClearTarget) {
+      const matchesTarget =
+        physicalIdsMatch(cleaned, verifyClearTarget.bandId) ||
+        physicalIdsMatch(cleaned, verifyClearTarget.chipUid) ||
+        scannedNorm === norm(verifyClearTarget.bandId) ||
+        scannedNorm === norm(verifyClearTarget.chipUid) ||
+        (verifyClearTarget.lastBandCode && scannedNorm === norm(verifyClearTarget.lastBandCode));
+      if (matchesTarget) {
+        setLifecycleScanInput('');
+        void handleSanitizeAndResetBand(verifyClearTarget);
+      } else {
+        playNfcBeep('err', soundEnabled);
+        setFeedback({
+          type: 'warning',
+          title: `Wrong Band Scanned (${cleaned})`,
+          message: `Expected physical band ${verifyClearTarget.bandId} to clear & reset.`,
+        });
+      }
+      return;
+    }
+
+    const matchedEntry = enrichedBands.find(({ band, activeDoc }) => {
+      return (
+        physicalIdsMatch(cleaned, band.bandId) ||
+        physicalIdsMatch(cleaned, band.chipUid) ||
+        scannedNorm === norm(band.bandId) ||
+        scannedNorm === norm(band.chipUid) ||
+        (activeDoc &&
+          (physicalIdsMatch(cleaned, activeDoc.uid) ||
+            scannedNorm === norm(activeDoc.bandCode) ||
+            scannedNorm === norm(activeDoc.bandBookingId)))
+      );
+    });
+
+    if (!matchedEntry) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'warning',
+        title: `Band Not Found (${cleaned})`,
+        message: 'No registered band matched this scan.',
+      });
+      return;
+    }
+
+    setLifecycleScanInput('');
+    if (matchedEntry.lifecycle === 'in_use' && matchedEntry.activeDoc) {
+      playNfcBeep('ok', soundEnabled);
+      setReturnTarget({
+        band: matchedEntry.band,
+        activeDoc: matchedEntry.activeDoc,
+        scanVerified: true,
+      });
+      return;
+    }
+
+    if (matchedEntry.lifecycle === 'pending_sanitation') {
+      void handleSanitizeAndResetBand(matchedEntry.band);
+      return;
+    }
+
+    playNfcBeep('ok', soundEnabled);
+    setFeedback({
+      type: 'info',
+      title: `Scanned ${matchedEntry.band.bandId}`,
+      message: `Current status: ${
+        matchedEntry.lifecycle === 'available' ? 'Ready for Guest' : matchedEntry.lifecycle
+      }.`,
+    });
+  };
+
+  useEffect(() => {
+    if (returnTarget) return;
+    const detach = attachHidKeyboardScanner({
+      onScan: (code) => {
+        if (code && code.trim().length >= 3) {
+          handleLifecycleScan(code);
+        }
+      },
+    });
+    return detach;
+  }, [returnTarget, verifyClearTarget, enrichedBands]);
 
   const handleSetBandCondition = async (
     band: RegisteredBandItem,
@@ -581,7 +687,7 @@ export default function NfcBandInventoryView({
             'rounded-xl border p-3.5 flex items-start justify-between gap-3 text-xs',
             feedback.type === 'success' && 'bg-emerald-50 border-emerald-200 text-emerald-950',
             feedback.type === 'error' && 'bg-rose-50 border-rose-200 text-rose-950',
-            feedback.type === 'warning' && 'bg-amber-50 border-amber-200 text-amber-950',
+            feedback.type === 'warning' && 'bg-red-50 border-red-200 text-red-700',
             feedback.type === 'info' && 'bg-brand-soft border-brand-border text-slate-900'
           )}
         >
@@ -593,7 +699,7 @@ export default function NfcBandInventoryView({
               <XCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
             )}
             {feedback.type === 'warning' && (
-              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
             )}
             {feedback.type === 'info' && (
               <Radio className="h-4 w-4 text-primary shrink-0 mt-0.5" />
@@ -621,77 +727,113 @@ export default function NfcBandInventoryView({
               NFC Band Stock &amp; Lifecycle Control
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Track physical wristband inventory, reset returned straps, and deactivate lost or damaged tags.
+              Scan physical wristbands to collect, return, or clear &amp; reset them safely.
             </p>
           </div>
-          {counts.inUse > 0 && !confirmBulkReturn && (
-            <button
-              type="button"
-              onClick={() => setConfirmBulkReturn(true)}
-              className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Return All In-Use ({counts.inUse})</span>
-            </button>
-          )}
         </div>
 
-        {confirmBulkReturn && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2 text-amber-950">
-              <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0" />
-              <span>
-                Mark all <strong>{counts.inUse}</strong> active wristbands as returned &amp; ready for reuse? Guest redemption history stays preserved.
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={isBulkReturning}
-                onClick={() => setConfirmBulkReturn(false)}
-                className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isBulkReturning}
-                onClick={handleBulkReturnAllInUse}
-                className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {isBulkReturning ? 'Returning...' : 'Confirm Bulk Return'}
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="bg-[#F4F5F7] rounded-[16px] p-3.5 space-y-1">
             <span className="text-xs text-slate-500 block">Total stock</span>
-            <div className="text-2xl font-bold text-slate-900">{counts.total}</div>
-            <span className="text-xs text-slate-500 block">Registered physical bands</span>
+            <div className="text-xl font-bold text-slate-900">{counts.total}</div>
+            <span className="text-xs text-slate-500 block">Physical bands</span>
           </div>
           <div className="bg-[#F4F5F7] rounded-[16px] p-3.5 space-y-1">
-            <span className="text-xs text-slate-500 block">Available</span>
-            <div className="text-2xl font-bold text-emerald-700">{counts.available}</div>
-            <span className="text-xs text-slate-500 block">Ready to write &amp; assign</span>
+            <span className="text-xs text-slate-500 block">Ready for guest</span>
+            <div className="text-xl font-bold text-emerald-700">{counts.available}</div>
+            <span className="text-xs text-slate-500 block">Clean &amp; available</span>
           </div>
           <div className="bg-[#F4F5F7] rounded-[16px] p-3.5 space-y-1">
             <span className="text-xs text-slate-500 block">In use</span>
-            <div className="text-2xl font-bold text-amber-700">{counts.inUse}</div>
-            <span className="text-xs text-slate-500 block">Currently with guests</span>
+            <div className="text-xl font-bold text-[#0F766E]">{counts.inUse}</div>
+            <span className="text-xs text-slate-500 block">With guests now</span>
           </div>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('pending_sanitation')}
+            className="text-left bg-red-50 hover:bg-red-100/70 border border-red-200 rounded-[16px] p-3.5 space-y-1 transition-colors cursor-pointer"
+          >
+            <span className="text-xs font-semibold text-red-700 block">Needs cleaning</span>
+            <div className="text-xl font-bold text-red-700">{counts.pendingSanitation}</div>
+            <span className="text-xs text-red-600 block">Scan to clear &amp; reset</span>
+          </button>
           <div className="bg-[#F4F5F7] rounded-[16px] p-3.5 space-y-1">
             <span className="text-xs text-slate-500 block">Lost / damaged</span>
-            <div className="text-2xl font-bold text-rose-700">{counts.flagged}</div>
+            <div className="text-xl font-bold text-rose-700">{counts.flagged}</div>
             <span className="text-xs text-slate-500 block">
               {counts.lost} lost · {counts.damaged} damaged
             </span>
           </div>
         </div>
+
+        {/* Physical Band Scan Bar for Collect / Return / Clear & Reset */}
+        <div
+          className={cn(
+            'rounded-xl border p-3.5 space-y-2 transition-colors',
+            verifyClearTarget
+              ? 'border-red-300 bg-red-50'
+              : 'border-teal-200 bg-[#F0FDFA]/80'
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ScanLine
+                className={cn(
+                  'h-4 w-4 shrink-0',
+                  verifyClearTarget ? 'text-red-600' : 'text-[#0F766E]'
+                )}
+              />
+              <span
+                className={cn(
+                  'text-xs font-bold',
+                  verifyClearTarget ? 'text-red-700' : 'text-slate-900'
+                )}
+              >
+                {verifyClearTarget
+                  ? `Scan Required: Tap or scan band ${verifyClearTarget.bandId} to Clear & Mark Ready`
+                  : 'Scan Physical Band to Collect, Return, or Clear & Reset'}
+              </span>
+            </div>
+            {verifyClearTarget && (
+              <button
+                type="button"
+                onClick={() => setVerifyClearTarget(null)}
+                className="text-[11px] font-semibold text-red-700 hover:underline cursor-pointer"
+              >
+                Cancel Verification
+              </button>
+            )}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleLifecycleScan(lifecycleScanInput);
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <input
+              type="text"
+              value={lifecycleScanInput}
+              onChange={(e) => setLifecycleScanInput(e.target.value)}
+              placeholder={
+                verifyClearTarget
+                  ? `Tap USB reader or scan ${verifyClearTarget.bandId}...`
+                  : 'Tap USB NFC reader or scan band UID / #BandCode...'
+              }
+              className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
+            />
+            <button
+              type="submit"
+              className="px-3.5 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D9488] text-white text-xs font-semibold cursor-pointer"
+            >
+              Verify Scan
+            </button>
+          </form>
+        </div>
       </div>
 
-      {/* Add Physical Band Card */}
+      {/* Add Physical Band Card — only visible for roles authorized to register bands */}
+      {canRegisterBands && (
       <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -712,7 +854,7 @@ export default function NfcBandInventoryView({
                 'px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
                 isReadingNfc
                   ? 'bg-emerald-600 border-emerald-700 text-white'
-                  : 'bg-brand-soft border-brand-border text-primary-hover hover:bg-orange-100/70'
+                  : 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E] hover:bg-teal-100/70'
               )}
             >
               <ScanLine className={cn('h-3.5 w-3.5', isReadingNfc && 'animate-pulse')} />
@@ -818,6 +960,7 @@ export default function NfcBandInventoryView({
           </div>
         )}
       </div>
+      )}
 
       {/* Reusable Band Stock List */}
       <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 space-y-4">
@@ -844,11 +987,12 @@ export default function NfcBandInventoryView({
               />
             </div>
 
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg">
               {[
                 { id: 'all', label: `All (${counts.total})` },
-                { id: 'available', label: `Available (${counts.available})` },
+                { id: 'available', label: `Ready (${counts.available})` },
                 { id: 'in_use', label: `In Use (${counts.inUse})` },
+                { id: 'pending_sanitation', label: `Needs Cleaning (${counts.pendingSanitation})` },
                 { id: 'flagged', label: `Lost / Damaged (${counts.flagged})` },
               ].map((t) => (
                 <button
@@ -902,28 +1046,29 @@ export default function NfcBandInventoryView({
                       </span>
                       <span
                         className={cn(
-                          'px-2 py-0.5 rounded text-[10px] font-bold uppercase border',
-                          lifecycle === 'in_use' && 'bg-amber-50 text-amber-800 border-amber-200',
-                          lifecycle === 'available' && 'bg-emerald-50 text-emerald-700 border-emerald-200',
-                          lifecycle === 'lost' && 'bg-rose-50 text-rose-700 border-rose-200',
-                          lifecycle === 'damaged' && 'bg-slate-100 text-slate-700 border-slate-300'
+                          'text-xs font-semibold',
+                          lifecycle === 'in_use' && 'text-[#0F766E]',
+                          lifecycle === 'available' && 'text-emerald-700',
+                          lifecycle === 'pending_sanitation' && 'text-red-600',
+                          lifecycle === 'lost' && 'text-rose-700',
+                          lifecycle === 'damaged' && 'text-slate-600'
                         )}
                       >
                         {lifecycle === 'in_use'
                           ? 'In Use'
                           : lifecycle === 'available'
-                          ? 'Available'
+                          ? 'Ready for Guest'
+                          : lifecycle === 'pending_sanitation'
+                          ? 'Needs Cleaning & Reset'
                           : lifecycle === 'lost'
                           ? 'Lost'
                           : 'Damaged'}
                       </span>
                       {band.label && (
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-medium">
-                          {band.label}
-                        </span>
+                        <span className="text-[11px] text-slate-500">· {band.label}</span>
                       )}
                       <span className="text-[11px] text-slate-500">
-                        Used {band.usageCount || 0}×
+                        · Used {band.usageCount || 0}×
                       </span>
                     </div>
 
@@ -952,7 +1097,7 @@ export default function NfcBandInventoryView({
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     {lifecycle === 'in_use' && activeDoc ? (
                       <>
-                        {onOpenBandInReader && (
+                        {onOpenBandInReader && canOpenReader && (
                           <button
                             type="button"
                             onClick={() =>
@@ -966,11 +1111,13 @@ export default function NfcBandInventoryView({
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => setReturnTarget({ band, activeDoc })}
-                          className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 transition-colors"
+                          onClick={() =>
+                            setReturnTarget({ band, activeDoc, scanVerified: false })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] hover:bg-teal-100/80 text-[#0F766E] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 transition-colors"
                         >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>Return &amp; Clean</span>
+                          <ScanLine className="h-3 w-3" />
+                          <span>Scan to Return</span>
                         </button>
                         <button
                           type="button"
@@ -981,6 +1128,44 @@ export default function NfcBandInventoryView({
                         >
                           <ShieldAlert className="h-3 w-3" />
                           <span>Mark Lost</span>
+                        </button>
+                      </>
+                    ) : lifecycle === 'pending_sanitation' ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setVerifyClearTarget(band);
+                            setFeedback({
+                              type: 'warning',
+                              title: `Scan Required to Clear ${band.bandId}`,
+                              message: `Tap or scan physical band ${band.bandId} above to verify and reset it to Ready.`,
+                            });
+                          }}
+                          className={cn(
+                            'min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors',
+                            verifyClearTarget?.id === band.id
+                              ? 'bg-red-600 hover:bg-red-700 text-white'
+                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          )}
+                        >
+                          <ScanLine className="h-3 w-3" />
+                          <span>
+                            {verifyClearTarget?.id === band.id
+                              ? 'Waiting for Scan...'
+                              : 'Scan to Clear & Reset'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleSetBandCondition(band, 'damaged')}
+                          className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 transition-colors"
+                          title="Failed physical inspection — mark damaged"
+                        >
+                          <Ban className="h-3 w-3" />
+                          <span>Damaged</span>
                         </button>
                       </>
                     ) : lifecycle === 'available' ? (
@@ -1052,6 +1237,7 @@ export default function NfcBandInventoryView({
         registeredBandId={returnTarget?.band.bandId}
         station="Front Desk"
         soundEnabled={soundEnabled}
+        initialScanVerified={Boolean(returnTarget?.scanVerified)}
         onCompleted={(res) => {
           setFeedback({
             type: 'success',

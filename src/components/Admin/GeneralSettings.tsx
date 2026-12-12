@@ -85,10 +85,10 @@ export default function GeneralSettings() {
     faviconURL: '',
     heroImage: '',
     officeAddress: 'Jl. Raya Ubud, Gianyar, Bali, Indonesia 80571',
-    primaryColor: '#C2410C',
+    primaryColor: '#0F766E',
     secondaryColor: '#0F172A',
-    bodyFont: 'DM Sans',
-    headingFont: 'DM Sans',
+    bodyFont: 'Google Sans',
+    headingFont: 'Google Sans',
     currency: 'IDR',
     language: 'en',
     companyLegalName: 'PT Caspla Bali Group',
@@ -664,7 +664,7 @@ export default function GeneralSettings() {
                   value={settings?.headingFont}
                   onChange={(e) => setSettings(s => s ? {...s, headingFont: e.target.value} : null)}
                   className="w-full bg-gray-50 border-none rounded-[12px] pl-12 pr-4 py-3 text-sm focus:ring-2 focus:ring-primary"
-                  placeholder="DM Sans"
+                  placeholder="Google Sans"
                 />
               </div>
             </div>
@@ -677,7 +677,7 @@ export default function GeneralSettings() {
                   value={settings?.bodyFont}
                   onChange={(e) => setSettings(s => s ? {...s, bodyFont: e.target.value} : null)}
                   className="w-full bg-gray-50 border-none rounded-[12px] pl-12 pr-4 py-3 text-sm focus:ring-2 focus:ring-primary"
-                  placeholder="DM Sans"
+                  placeholder="Google Sans"
                 />
               </div>
             </div>

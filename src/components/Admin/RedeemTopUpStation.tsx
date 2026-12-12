@@ -1,2012 +1,2093 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  addDoc,
-  collection,
-  doc,
-  runTransaction,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
-import {
-  AlertTriangle,
-  ArrowRight,
-  Check,
+  Camera,
   CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
   Coins,
-  ExternalLink,
   Plus,
-  Radio,
-  RotateCcw,
-  ScanLine,
-  Ship,
-  Ticket,
-  Volume2,
-  VolumeX,
+  Minus,
+  ShoppingBag,
+  Sparkles,
+  Check,
+  Search,
   Wallet,
+  CreditCard,
+  Banknote,
+  RotateCcw,
+  Package,
+  ShieldAlert,
   X,
+  ArrowRight,
+  Lock,
+  QrCode,
+  ScanLine,
 } from 'lucide-react';
-import { auth, db } from '../../lib/firebase';
-import { Booking } from '../../types';
-import { cn, formatPrice } from '../../lib/utils';
-import { logSystemEvent } from '../../lib/systemLogger';
 import {
-  buildEntitlementsFromBooking,
-  recognizeBookingRevenueOnRedeem,
-  recordNfcLedgerEvent,
-  resolveCustomerIdFromBooking,
-  RfidEntitlementItem,
-} from '../../plugins/PluginContext';
+  collection,
+  addDoc,
+  doc,
+  updateDoc,
+  runTransaction,
+} from 'firebase/firestore';
+import { db, auth } from '../../lib/firebase';
+import { Booking } from '../../types';
+import { RfidEntitlementItem } from '../../plugins/PluginContext';
 import {
   detectDeviceNfcCapabilities,
-  normalizeTagUid,
-  parseNdefReadingEvent,
   parsePhysicalBandId,
   physicalIdsMatch,
+  parseNdefReadingEvent,
+  attachHidKeyboardScanner,
 } from '../../lib/nfcEngine';
+import { requiresPhysicalScanToRedeem } from '../../lib/rbac';
+import { CASPLA_V31_PARSED_IMPORT, deriveBundledRedeemableItems } from '../../lib/casplaPdfCatalogData';
+import { executeAtomicNfcTap, resolveDivisionFromCategory } from '../../lib/erpBlueprintEngine';
 import {
-  BandActionHistoryEntry,
-  BandPurchaseRecord,
+  NfcCatalogProduct,
+  StoredWristbandDoc,
+  NFC_COIN_VALUE_IDR,
+  getBandCoinBalance,
+  idrToNfcCoins,
   formatBandBookingCode,
   getBandBookingId,
-  getBandCoinBalance,
-  getBandDocId,
-  getBookingNfcSummary,
-  getNfcDateKey,
-  getNfcMonthKey,
-  lookupWristbandDirectInFirestore,
-  NfcCatalogProduct,
-  playNfcBeep,
-  resolveBandFromInventory,
-  resolveBandGuestTypeAndNumber,
-  StoredWristbandDoc,
   useLiveNfcCatalog,
   useRegisteredBandInventory,
 } from './nfcHubHelpers';
-import BandRefillModal, { RefillStation } from './BandRefillModal';
-import BandReturnCleanModal from './BandReturnCleanModal';
 
-const POINT_VALUE_IDR = 1000;
-
-const STATIONS: RefillStation[] = [
-  'Beach Club Bar',
-  'Watersport Pier',
-  'Boat Crew',
-  'Front Desk',
-];
-
-const QUICK_PAY_AMOUNTS = [25, 50, 100, 150, 250];
-
-interface ScannedToken {
-  raw: string;
-  uid: string;
-  bookingId?: string;
-  bandBookingId?: string;
-  bandDocId?: string;
-  bandSuffix?: string;
-  slotIndex?: number;
-  transport: 'web_nfc' | 'usb_hid' | 'manual';
-  scannedAt: string;
-}
-
-interface RedeemTopUpStationProps {
+export interface RedeemTopUpStationProps {
   bookings: Booking[];
   wristbands: StoredWristbandDoc[];
+  effectiveRole?: string;
+  initialBookingId?: string;
+  initialUid?: string;
+  initialCustomerId?: string;
+  initialSuffix?: string;
+  initialSlotIndex?: number;
   standalone?: boolean;
-  onNavigateToWrite?: (bookingId: string, uid?: string) => void;
+  embedded?: boolean;
+  isOnline?: boolean;
+  soundEnabled?: boolean;
+  onClose?: () => void;
+  onNavigateToWrite?: (bookingId?: string, uid?: string) => void;
+  onOpenScanActivity?: () => void;
+  onSendToPos?: (bandId: string) => void;
+}
+
+type ReaderTabMode = 'redeem' | 'purchase' | 'topup';
+type CounterPaymentMethod = 'Cash (IDR)' | 'QRIS' | 'Card / EDC' | 'Bank Transfer';
+
+interface ResolvedPackageItem {
+  id: string;
+  label: string;
+  category: 'Transport' | 'Meal' | 'Activity' | 'Add-On';
+  isRedeemed: boolean;
+  redeemedAt?: string;
+  kind: 'depart_boat' | 'return_boat' | 'entitlement';
+  sourceEntitlementId?: string;
+}
+
+const CATEGORY_ORDER: Array<NfcCatalogProduct['category']> = [
+  'Tour',
+  'Activity',
+  'Meal',
+  'Rental',
+  'Merchandise',
+  'Add-On',
+];
+
+const CATEGORY_LABELS: Record<NfcCatalogProduct['category'], string> = {
+  Tour: 'Tour Packages',
+  Activity: 'Watersports & Activities',
+  Meal: 'Food & Beverage (Beach Club)',
+  Rental: 'Equipment Rentals',
+  Merchandise: 'Merchandise & Souvenirs',
+  'Add-On': 'VIP Upgrades & Add-Ons',
+};
+
+const QUICK_TOPUP_POINTS = [100, 250, 500, 1000, 1500];
+
+function getBandCodeForDoc(w: StoredWristbandDoc): string {
+  if (w.bandCode) return w.bandCode;
+  const suffix = w.bandSuffix || 'A1';
+  return formatBandBookingCode(w.bookingId || 'CASPLA', suffix);
+}
+
+function getBandBookingIdForDoc(w: StoredWristbandDoc): string {
+  if (w.bandBookingId) return w.bandBookingId;
+  const suffix = w.bandSuffix || 'A1';
+  return getBandBookingId(w.bookingId || 'CASPLA', suffix);
+}
+
+function pointsToIdr(points: number): number {
+  return Math.max(0, Math.round(Number(points || 0) * NFC_COIN_VALUE_IDR));
+}
+
+function formatPointsAsIdr(points: number): string {
+  return `Rp ${pointsToIdr(points).toLocaleString('id-ID')}`;
 }
 
 export default function RedeemTopUpStation({
   bookings,
   wristbands,
-  standalone = false,
-  onNavigateToWrite,
+  effectiveRole,
+  initialBookingId,
+  initialUid,
+  initialSuffix,
+  initialSlotIndex,
+  embedded = false,
+  onClose,
 }: RedeemTopUpStationProps) {
-  const capabilities = useMemo(() => detectDeviceNfcCapabilities(), []);
-  const { products: liveCatalog } = useLiveNfcCatalog();
-  const { bands: bandInventory } = useRegisteredBandInventory();
-  const bandInventoryRef = useRef(bandInventory);
-  bandInventoryRef.current = bandInventory;
+  const { products: catalogProducts, loading: catalogLoading } = useLiveNfcCatalog();
+  const { bands: registeredBands } = useRegisteredBandInventory();
+  const deviceCaps = useMemo(() => detectDeviceNfcCapabilities(), []);
 
-  // Station controls
-  const [station, setStation] = useState<RefillStation>('Beach Club Bar');
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [requireTapToPay, setRequireTapToPay] = useState(false);
+  const enforcePhysicalScanOnly = useMemo(
+    () => requiresPhysicalScanToRedeem(effectiveRole),
+    [effectiveRole]
+  );
 
-  // Scan state (strictly isolated to the single scanned NFC band)
+  // Active Reader Tab: ONLY Redeem | Purchase | Top Up
+  const [activeTab, setActiveTab] = useState<ReaderTabMode>('redeem');
+
+  // Scanner state
   const [scanInput, setScanInput] = useState('');
-  const [isScanningNfc, setIsScanningNfc] = useState(false);
-  const [awaitingPayTap, setAwaitingPayTap] = useState(false);
-  const [scannedToken, setScannedToken] = useState<ScannedToken | null>(null);
-  const [remoteWristband, setRemoteWristband] = useState<StoredWristbandDoc | null>(null);
-  const [isLookingUpRemote, setIsLookingUpRemote] = useState(false);
-
-  // Scan & Pay form state
-  const [payPointsInput, setPayPointsInput] = useState<string>('');
-  const [payItemName, setPayItemName] = useState<string>('');
-  const [selectedCatalogItem, setSelectedCatalogItem] = useState<NfcCatalogProduct | null>(null);
-  const [isProcessing, setIsProcessing] = useState<string | null>(null);
-
-  // Refill & Return/Clean modal state
-  const [refillModal, setRefillModal] = useState<{
-    open: boolean;
-    initialAmount?: number;
-    shortfallPoints?: number;
-    pendingPay?: { points: number; itemName: string; catalogItem: NfcCatalogProduct | null } | null;
-  }>({ open: false });
-  const [returnModalOpen, setReturnModalOpen] = useState(false);
-
-  // Inline feedback & payment receipt
-  const [notice, setNotice] = useState<{
-    type: 'success' | 'error' | 'warning' | 'info';
+  const [attachedBandDocId, setAttachedBandDocId] = useState<string | null>(null);
+  const [verifiedByPhysicalScan, setVerifiedByPhysicalScan] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanHintNotice, setScanHintNotice] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error';
     title: string;
-    message: string;
+    detail?: string;
   } | null>(null);
+  const [isWebNfcScanning, setIsWebNfcScanning] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [qrCameraError, setQrCameraError] = useState<string | null>(null);
+  const [processingId, setProcessingId] = useState<string | null>(null);
 
-  const [paymentReceipt, setPaymentReceipt] = useState<{
-    refId: string;
-    itemName: string;
-    pointsDeducted: number;
-    amountIdr: number;
-    balanceAfter: number;
-    timestamp: string;
-  } | null>(null);
+  // Purchase state (Catalog by Category with Published Rate)
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [productSearch, setProductSearch] = useState('');
+  const [cartQty, setCartQty] = useState<Record<string, number>>({});
+  const [processingPurchase, setProcessingPurchase] = useState(false);
+
+  // Top-Up state (Counter Payment & Points Top Up)
+  const [topUpPointsInput, setTopUpPointsInput] = useState<string>('250');
+  const [counterPaymentMethod, setCounterPaymentMethod] = useState<CounterPaymentMethod>('Cash (IDR)');
+  const [cashReceivedInput, setCashReceivedInput] = useState<string>('');
+  const [counterReceiptNote, setCounterReceiptNote] = useState<string>('');
+  const [processingTopUp, setProcessingTopUp] = useState(false);
 
   const scanInputRef = useRef<HTMLInputElement | null>(null);
-  const nfcAbortRef = useRef<AbortController | null>(null);
-  const wedgeBufferRef = useRef('');
-  const wedgeLastKeyRef = useRef(0);
+  const webNfcAbortRef = useRef<AbortController | null>(null);
+  const qrVideoRef = useRef<HTMLVideoElement | null>(null);
+  const qrStreamRef = useRef<MediaStream | null>(null);
 
-  // Cleanup NFC reader on unmount
+  const closeQrScanner = useCallback(() => {
+    if (qrStreamRef.current) {
+      qrStreamRef.current.getTracks().forEach((t) => t.stop());
+      qrStreamRef.current = null;
+    }
+    setShowQrModal(false);
+    setQrCameraError(null);
+  }, []);
+
   useEffect(() => {
     return () => {
-      nfcAbortRef.current?.abort();
+      if (webNfcAbortRef.current) webNfcAbortRef.current.abort();
+      if (qrStreamRef.current) {
+        qrStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
     };
   }, []);
 
-  // Parse raw identifier (band number, physical UID, NDEF URL, or #REF-A1)
-  const parseRawIdentifier = (
-    rawInput: string,
-    transport: ScannedToken['transport']
-  ): ScannedToken | null => {
-    const trimmed = rawInput.trim();
-    if (!trimmed) return null;
-
-    let bookingId: string | undefined;
-    let bandBookingId: string | undefined;
-    let bandSuffix: string | undefined;
-    let slotIndex: number | undefined;
-    let uid = trimmed.toUpperCase();
-
-    // Support scanned NDEF URLs like https://.../nfc?b=BOOKING&s=A1&g=1
-    if (trimmed.includes('://') || trimmed.includes('?')) {
-      try {
-        const u = new URL(trimmed.startsWith('http') ? trimmed : `https://caspla.local/${trimmed.replace(/^\/+/, '')}`);
-        const bParam = u.searchParams.get('b') || u.searchParams.get('bid');
-        const sParam = u.searchParams.get('s') || u.searchParams.get('suffix');
-        const gParam = u.searchParams.get('g') || u.searchParams.get('slot');
-        const uParam = u.searchParams.get('uid');
-        if (bParam) bookingId = bParam.trim();
-        if (sParam) bandSuffix = sParam.trim().toUpperCase();
-        if (gParam && Number.isFinite(Number(gParam))) slotIndex = Math.max(1, Math.floor(Number(gParam)));
-        if (bookingId && bandSuffix) bandBookingId = getBandBookingId(bookingId, bandSuffix);
-        if (uParam) uid = uParam.trim().toUpperCase();
-        else if (bandBookingId) uid = bandBookingId;
-      } catch {
-        // treat as literal band ID
-      }
-    }
-
-    // Support #FAO9F4-A1 or BOOKINGID-A1 syntax
-    const cleaned = uid.replace(/^#/, '');
-    const suffixMatch = cleaned.match(/^(.+)-(A\d+|C\d+)$/i);
-    if (!bandSuffix && suffixMatch) {
-      bandSuffix = suffixMatch[2].toUpperCase();
-      bandBookingId = `${suffixMatch[1]}-${bandSuffix}`;
-    }
-
-    // Resolve registered physical band stock (e.g. typing 1001 -> 040A909A/1001)
-    const stockHit = resolveBandFromInventory(uid, bandInventoryRef.current);
-    if (stockHit) {
-      uid = stockHit.bandId;
-    } else {
-      const parsedPhys = parsePhysicalBandId(uid);
-      if (parsedPhys.canonical) uid = parsedPhys.canonical;
-    }
-
-    return {
-      raw: trimmed,
-      uid,
-      bookingId,
-      bandBookingId,
-      bandDocId: bandBookingId ? `rfid_${bandBookingId}` : undefined,
-      bandSuffix,
-      slotIndex,
-      transport,
-      scannedAt: new Date().toISOString(),
-    };
-  };
-
-  // Match scanned token STRICTLY to an attached wristband doc (never unrelated bookings)
-  const localMatchedWristband = useMemo<StoredWristbandDoc | null>(() => {
-    if (!scannedToken) return null;
-
-    const activeBands = wristbands
-      .filter((w) => w.status !== 'returned')
-      .sort((a, b) => {
-        const ta = new Date(a.issuedAt || a.lastActionAt || 0).getTime();
-        const tb = new Date(b.issuedAt || b.lastActionAt || 0).getTime();
-        return tb - ta;
-      });
-
-    // 1. Direct document ID / bandBookingId match
-    if (scannedToken.bandDocId || scannedToken.bandBookingId) {
-      const exact = activeBands.find(
-        (w) =>
-          (scannedToken.bandDocId && w.id === scannedToken.bandDocId) ||
-          (scannedToken.bandBookingId &&
-            (w.bandBookingId?.toUpperCase() === scannedToken.bandBookingId.toUpperCase() ||
-              w.bandCode?.replace(/^#/, '').toUpperCase() ===
-                scannedToken.bandBookingId.toUpperCase()))
-      );
-      if (exact) return exact;
-    }
-
-    // 2. Physical chip UID / band number / stock match
-    const candidates = [scannedToken.uid, scannedToken.raw].filter(Boolean);
-    const invHit = resolveBandFromInventory(scannedToken.uid, bandInventory);
-    if (invHit) candidates.push(invHit.bandId, invHit.chipUid);
-    const normKeys = candidates.map((c) => normalizeTagUid(c));
-
-    for (const band of activeBands) {
-      const bandFields = [
-        band.id,
-        band.bandBookingId,
-        band.bandCode,
-        band.uid,
-        band.chipUid,
-        band.chipColonHex,
-        band.casplaSerial,
-      ].filter(Boolean) as string[];
-
-      const physicalHit = candidates.some((cand) => {
-        const parsedCand = parsePhysicalBandId(cand);
-        if (parsedCand.bandNumber && band.bandNumber && parsedCand.bandNumber !== band.bandNumber) {
-          return false;
-        }
-        return bandFields.some((bf) => physicalIdsMatch(cand, bf));
-      });
-      if (physicalHit) return band;
-
-      const fieldNorms = bandFields.map((bf) => normalizeTagUid(bf));
-      const exactNorm = normKeys.some((k) =>
-        fieldNorms.some(
-          (fn) =>
-            (k.clean && fn.clean === k.clean) ||
-            (k.compact.length >= 4 && fn.compact === k.compact)
-        )
-      );
-      if (exactNorm) return band;
-    }
-
-    // 3. Direct bookingId + suffix from NDEF URL
-    if (scannedToken.bookingId) {
-      const forBooking = activeBands.filter(
-        (w) =>
-          w.bookingId === scannedToken.bookingId ||
-          w.bookingId.slice(-6).toUpperCase() === scannedToken.bookingId?.slice(-6).toUpperCase()
-      );
-      if (forBooking.length > 0) {
-        return (
-          (scannedToken.bandSuffix
-            ? forBooking.find((w) => w.bandSuffix?.toUpperCase() === scannedToken.bandSuffix)
-            : undefined) ||
-          (scannedToken.slotIndex
-            ? forBooking.find((w) => w.slotIndex === scannedToken.slotIndex)
-            : undefined) ||
-          forBooking[0]
-        );
-      }
-    }
-
-    return null;
-  }, [scannedToken, wristbands, bandInventory]);
-
-  // Direct Firestore fallback for bands outside live listener window
+  // Auto-attach initial band ONLY if role is not restricted to physical scan
   useEffect(() => {
-    let cancelled = false;
-    if (!scannedToken || localMatchedWristband) {
-      setRemoteWristband(null);
-      setIsLookingUpRemote(false);
-      return;
-    }
-    const lookupKey =
-      scannedToken.bandBookingId || scannedToken.bandDocId || scannedToken.uid;
-    if (!lookupKey) return;
+    if (enforcePhysicalScanOnly) return;
+    if (!initialBookingId && !initialUid) return;
 
-    setIsLookingUpRemote(true);
-    lookupWristbandDirectInFirestore(lookupKey)
-      .then((found) => {
-        if (!cancelled) {
-          setRemoteWristband(found && found.status !== 'returned' ? found : null);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setRemoteWristband(null);
-      })
-      .finally(() => {
-        if (!cancelled) setIsLookingUpRemote(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [scannedToken, localMatchedWristband]);
-
-  const matchedWristband = localMatchedWristband || remoteWristband;
-
-  // Match the attached booking ONLY via the matched wristband (or NDEF bookingId on scanned band)
-  const matchedBooking = useMemo<Booking | null>(() => {
-    if (!scannedToken) return null;
-    const bid = matchedWristband?.bookingId || scannedToken.bookingId;
-    if (bid) {
-      const direct = bookings.find(
-        (b) => b.id === bid || b.id.slice(-6).toUpperCase() === bid.slice(-6).toUpperCase()
+    const allDocs = Array.isArray(wristbands) ? wristbands : [];
+    if (initialUid) {
+      const cleanUid = initialUid.trim().toUpperCase();
+      const found = allDocs.find(
+        (w) =>
+          w.id.toUpperCase() === cleanUid ||
+          (w.uid || '').toUpperCase() === cleanUid ||
+          physicalIdsMatch(w.uid, cleanUid) ||
+          getBandBookingIdForDoc(w).toUpperCase() === cleanUid ||
+          getBandCodeForDoc(w).toUpperCase() === cleanUid
       );
-      if (direct) return direct;
+      if (found) {
+        setAttachedBandDocId(found.id);
+        setVerifiedByPhysicalScan(true);
+        return;
+      }
     }
-    // Fallback: booking explicitly has this exact physical UID written in booking.nfcBands
-    const invHit = resolveBandFromInventory(scannedToken.uid, bandInventory);
-    const uidCandidates = [scannedToken.uid, invHit?.bandId].filter(Boolean) as string[];
-    return (
-      bookings.find(
-        (b) =>
-          Array.isArray(b.nfcBands) &&
-          b.nfcBands.some((nb) => {
-            if (!nb.uid) return false;
-            return uidCandidates.some((c) => physicalIdsMatch(c, nb.uid));
-          })
-      ) || null
-    );
-  }, [scannedToken, matchedWristband, bookings, bandInventory]);
 
-  // Resolved Attached Band & Booking object
+    if (initialBookingId) {
+      const matchingBands = allDocs.filter((w) => w.bookingId === initialBookingId);
+      if (matchingBands.length > 0) {
+        if (initialSuffix) {
+          const bySuffix = matchingBands.find(
+            (w) => (w.bandSuffix || '').toUpperCase() === initialSuffix.toUpperCase()
+          );
+          if (bySuffix) {
+            setAttachedBandDocId(bySuffix.id);
+            setVerifiedByPhysicalScan(true);
+            return;
+          }
+        }
+        const slotIdx = typeof initialSlotIndex === 'number' ? initialSlotIndex : 0;
+        const chosen = matchingBands[Math.min(slotIdx, matchingBands.length - 1)];
+        if (chosen) {
+          setAttachedBandDocId(chosen.id);
+          setVerifiedByPhysicalScan(true);
+        }
+      }
+    }
+  }, [
+    enforcePhysicalScanOnly,
+    initialBookingId,
+    initialUid,
+    initialSuffix,
+    initialSlotIndex,
+    wristbands,
+  ]);
+
+  // Resolve currently scanned band and its parent booking
   const attachedBand = useMemo(() => {
-    if (!scannedToken) return null;
-    const w = matchedWristband;
-    const b = matchedBooking;
-    if (!w && !b) return null;
+    if (!attachedBandDocId) return null;
+    if (!verifiedByPhysicalScan && enforcePhysicalScanOnly) return null;
+    const allDocs = Array.isArray(wristbands) ? wristbands : [];
+    return allDocs.find((w) => w.id === attachedBandDocId) || null;
+  }, [attachedBandDocId, wristbands, verifiedByPhysicalScan, enforcePhysicalScanOnly]);
 
-    const bookingId = w?.bookingId || b?.id || '';
-    const nfcSummary = b ? getBookingNfcSummary(b, wristbands) : null;
-    const adults = Number(b?.participants?.adults || 0);
-    const children = Number(b?.participants?.children || 0);
-    const slotIndex = Math.max(1, w?.slotIndex || scannedToken.slotIndex || 1);
-    const computedSuffix = resolveBandGuestTypeAndNumber(slotIndex, adults, children).suffix;
-    const suffix = (w?.bandSuffix || scannedToken.bandSuffix || computedSuffix).toUpperCase();
-    const bandBookingId = w?.bandBookingId || getBandBookingId(bookingId, suffix);
-    const bandCode = w?.bandCode || formatBandBookingCode(bookingId, suffix);
-    const slotObj =
-      nfcSummary?.slots.find((s) => s.suffix === suffix || s.slotIndex === slotIndex) ||
-      nfcSummary?.slots[0] ||
-      null;
-    const bandDocId = w?.id || slotObj?.bandDocId || getBandDocId(bookingId, suffix);
+  const attachedBooking = useMemo(() => {
+    if (!attachedBand) return null;
+    return bookings.find((b) => b.id === attachedBand.bookingId) || null;
+  }, [attachedBand, bookings]);
 
-    const entitlements: RfidEntitlementItem[] =
-      w?.entitlements && w.entitlements.length > 0
-        ? (w.entitlements as RfidEntitlementItem[])
-        : b
-        ? buildEntitlementsFromBooking(b, undefined, { perBand: true })
-        : [];
-
-    const pointsBalance = w ? getBandCoinBalance(w) : Number(slotObj?.pointsBalance ?? 0);
-    const rawUidVal =
-      w?.uid || slotObj?.uid || scannedToken.uid || `NFC-${bookingId.slice(-6).toUpperCase()}-${suffix}`;
-    const stockBand = resolveBandFromInventory(rawUidVal, bandInventory);
-    const displayUid = stockBand?.bandId || rawUidVal;
-    const isWritten = Boolean(slotObj?.written || w?.physicallyWritten || (w && w.status === 'active'));
-    const isCancelled = b?.status === 'cancelled';
-
-    return {
-      booking: b,
-      wristband: w,
-      bookingId,
-      bandDocId,
-      bandBookingId,
-      bandCode,
-      suffix,
-      uid: displayUid,
-      slotIndex,
-      slotLabel: w?.slotLabel || slotObj?.label || `Band #${slotIndex}`,
-      totalSlots: nfcSummary?.required || w?.totalSlots || 1,
-      guestName: w?.guestName || b?.customerData?.fullName || 'Guest',
-      phone: w?.guestPhone || b?.customerData?.phone || '',
-      gtCode: w?.gtCode || b?.gtCode || '',
-      customerId: w?.customerId || (b ? resolveCustomerIdFromBooking(b) : ''),
-      tourTitle: w?.tourTitle || b?.tourTitle || 'Booked Tour',
-      packageName: w?.packageName || b?.packageName || '',
-      date: w?.bookingDate || b?.date || '',
-      locker: w?.lockerNumber || b?.lockerNumber || '',
-      pointsBalance,
-      fastboatDepartStatus: w?.fastboatDepartStatus || 'valid',
-      fastboatReturnStatus: w?.fastboatReturnStatus || 'valid',
-      entitlements,
-      isWritten,
-      isCancelled,
-    };
-  }, [scannedToken, matchedWristband, matchedBooking, wristbands, bandInventory]);
-
-  // Ref for confirming payment tap against the currently scanned band
-  const awaitingPayTapRef = useRef(false);
-  awaitingPayTapRef.current = awaitingPayTap;
-  const attachedBandRef = useRef(attachedBand);
-  attachedBandRef.current = attachedBand;
-
-  const verifyTapMatchesAttachedBand = (tappedRaw: string): boolean => {
-    const current = attachedBandRef.current;
-    if (!current) return false;
-    const parsed = parseRawIdentifier(tappedRaw, 'usb_hid');
-    if (!parsed) return false;
-    if (parsed.bandBookingId && parsed.bandBookingId.toUpperCase() === current.bandBookingId.toUpperCase()) {
-      return true;
+  // Resolve Booked Package Name & Bundled Redeemable Items
+  const resolvedPackageData = useMemo(() => {
+    if (!attachedBand) {
+      return {
+        packageTitle: '',
+        bundledItems: [] as ResolvedPackageItem[],
+        redeemedCount: 0,
+        totalCount: 0,
+      };
     }
-    if (parsed.bookingId && parsed.bookingId === current.bookingId) {
-      if (!parsed.bandSuffix || parsed.bandSuffix === current.suffix) return true;
-    }
-    return physicalIdsMatch(parsed.uid, current.uid) || physicalIdsMatch(tappedRaw, current.uid);
-  };
 
-  // Atomic Point Deduction after Payment
-  const executePointDeduction = async (
-    pointsToDeduct: number,
-    itemLabel: string,
-    catalogItem: NfcCatalogProduct | null
-  ) => {
-    const band = attachedBandRef.current;
-    if (!band || !band.bookingId || band.isCancelled) return;
-    const safePts = Math.max(0, Math.round(pointsToDeduct));
-    if (safePts <= 0) {
-      setNotice({
-        type: 'warning',
-        title: 'Enter Payment Points',
-        message: 'Enter how many points to charge before confirming payment.',
+    const rawTourTitle = (
+      attachedBooking?.tourTitle ||
+      attachedBand.tourTitle ||
+      'Package D1: Nusa Penida Snorkeling with Lunch'
+    ).trim();
+    const rawPkgName = (
+      attachedBooking?.packageName ||
+      attachedBand.packageName ||
+      ''
+    ).trim();
+
+    let packageTitle = rawTourTitle;
+    if (
+      rawPkgName &&
+      !rawTourTitle.toLowerCase().includes(rawPkgName.toLowerCase()) &&
+      !/^standard publish package$/i.test(rawPkgName)
+    ) {
+      packageTitle = `${rawPkgName}: ${rawTourTitle}`;
+    }
+
+    const existingEntitlements = Array.isArray(attachedBand.entitlements)
+      ? attachedBand.entitlements
+      : [];
+
+    const normTourLower = rawTourTitle.toLowerCase();
+    const hasOnlyCoarseSingleItem =
+      existingEntitlements.length === 0 ||
+      (existingEntitlements.length === 1 &&
+        (existingEntitlements[0].name.toLowerCase().includes(normTourLower) ||
+          normTourLower.includes(existingEntitlements[0].name.toLowerCase())));
+
+    const hasBoardingPassEntitlement = existingEntitlements.some((e) =>
+      /boarding pass|fastboat|sanur|gate check/i.test(e.name)
+    );
+
+    const pdfTourMatch = CASPLA_V31_PARSED_IMPORT.tours.find(
+      (t) =>
+        t.id === attachedBooking?.tourId ||
+        t.id === attachedBand.tourId ||
+        t.title.trim().toLowerCase() === normTourLower
+    );
+
+    const items: ResolvedPackageItem[] = [];
+    const matchedEntitlementIds = new Set<string>();
+
+    if (hasOnlyCoarseSingleItem || !hasBoardingPassEntitlement) {
+      const derived = deriveBundledRedeemableItems(packageTitle, pdfTourMatch?.inclusions);
+      const coarseRedeemed =
+        existingEntitlements.length === 1 &&
+        (!existingEntitlements[0].active || existingEntitlements[0].status === 'inactive');
+
+      if (existingEntitlements.length === 1 && hasOnlyCoarseSingleItem) {
+        matchedEntitlementIds.add(existingEntitlements[0].id);
+      }
+
+      derived.forEach((d, idx) => {
+        const lowerLabel = d.label.toLowerCase();
+        const isDepartBoat =
+          idx === 0 ||
+          (lowerLabel.includes('boarding pass') && lowerLabel.includes('bali - nusa penida'));
+        const isReturnBoat =
+          idx === 1 ||
+          (lowerLabel.includes('boarding pass') && lowerLabel.includes('nusa penida - bali'));
+
+        const matchingEnt = existingEntitlements.find(
+          (e) =>
+            !matchedEntitlementIds.has(e.id) &&
+            (e.id.endsWith(`-${d.id}`) ||
+              e.name.trim().toLowerCase() === lowerLabel ||
+              (lowerLabel.includes('lunch') && e.name.toLowerCase().includes('lunch')) ||
+              (lowerLabel.includes('snorkeling') && e.name.toLowerCase().includes('snorkeling')))
+        );
+
+        if (matchingEnt) {
+          matchedEntitlementIds.add(matchingEnt.id);
+        }
+
+        const entRedeemed = matchingEnt
+          ? !matchingEnt.active || matchingEnt.status === 'inactive'
+          : false;
+
+        if (isDepartBoat) {
+          const isRedeemed =
+            attachedBand.fastboatDepartStatus === 'redeemed' || entRedeemed;
+          items.push({
+            id: matchingEnt?.id || `bundled-${d.id}`,
+            label: d.label,
+            category: 'Transport',
+            isRedeemed,
+            redeemedAt: matchingEnt?.scannedAt || attachedBand.fastboatDepartRedeemedAt,
+            kind: 'depart_boat',
+            sourceEntitlementId: matchingEnt?.id,
+          });
+        } else if (isReturnBoat) {
+          const isRedeemed =
+            attachedBand.fastboatReturnStatus === 'redeemed' || entRedeemed;
+          items.push({
+            id: matchingEnt?.id || `bundled-${d.id}`,
+            label: d.label,
+            category: 'Transport',
+            isRedeemed,
+            redeemedAt: matchingEnt?.scannedAt || attachedBand.fastboatReturnRedeemedAt,
+            kind: 'return_boat',
+            sourceEntitlementId: matchingEnt?.id,
+          });
+        } else {
+          const cat: ResolvedPackageItem['category'] =
+            d.category === 'Meal'
+              ? 'Meal'
+              : d.category === 'Transport'
+              ? 'Transport'
+              : d.category === 'Equipment'
+              ? 'Add-On'
+              : 'Activity';
+          items.push({
+            id: matchingEnt?.id || `bundled-${d.id}`,
+            label: d.label,
+            category: cat,
+            isRedeemed: entRedeemed || coarseRedeemed,
+            redeemedAt: matchingEnt?.scannedAt,
+            kind: 'entitlement',
+            sourceEntitlementId: matchingEnt?.id,
+          });
+        }
       });
+
+      existingEntitlements.forEach((e) => {
+        if (matchedEntitlementIds.has(e.id)) return;
+        items.push({
+          id: e.id,
+          label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
+          category:
+            e.category === 'Meal'
+              ? 'Meal'
+              : e.category === 'Transport'
+              ? 'Transport'
+              : e.category === 'Add-On' || e.category === 'Extra'
+              ? 'Add-On'
+              : 'Activity',
+          isRedeemed: !e.active || e.status === 'inactive',
+          redeemedAt: e.scannedAt,
+          kind: 'entitlement',
+          sourceEntitlementId: e.id,
+        });
+      });
+    } else {
+      existingEntitlements.forEach((e) => {
+        const lower = e.name.toLowerCase();
+        const isDepart =
+          lower.includes('bali - nusa penida') ||
+          lower.includes('bali → penida') ||
+          lower.includes('gate check in sanur');
+        const isReturn =
+          lower.includes('nusa penida - bali') ||
+          lower.includes('penida → bali') ||
+          lower.includes('gate check out');
+
+        const entRedeemed = !e.active || e.status === 'inactive';
+        const isRedeemed = isDepart
+          ? entRedeemed || attachedBand.fastboatDepartStatus === 'redeemed'
+          : isReturn
+          ? entRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
+          : entRedeemed;
+
+        items.push({
+          id: e.id,
+          label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
+          category:
+            e.category === 'Meal'
+              ? 'Meal'
+              : e.category === 'Transport' || isDepart || isReturn
+              ? 'Transport'
+              : e.category === 'Add-On' || e.category === 'Extra'
+              ? 'Add-On'
+              : 'Activity',
+          isRedeemed,
+          redeemedAt:
+            e.scannedAt ||
+            (isDepart
+              ? attachedBand.fastboatDepartRedeemedAt
+              : isReturn
+              ? attachedBand.fastboatReturnRedeemedAt
+              : undefined),
+          kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
+          sourceEntitlementId: e.id,
+        });
+      });
+    }
+
+    const redeemedCount = items.filter((i) => i.isRedeemed).length;
+    return {
+      packageTitle,
+      bundledItems: items,
+      redeemedCount,
+      totalCount: items.length,
+    };
+  }, [attachedBand, attachedBooking]);
+
+  // Match a scanned payload to an active wristband in Firestore
+  const handleAttachByScanPayload = useCallback(
+    (rawPayload: string) => {
+      const trimmed = rawPayload.trim();
+      if (!trimmed) return;
+      setScanError(null);
+      setScanHintNotice(null);
+      setActionFeedback(null);
+
+      // Extract URL query params if a QR URL was scanned
+      let searchToken = trimmed;
+      if (/^https?:\/\//i.test(trimmed) || trimmed.includes('band=') || trimmed.includes('bid=')) {
+        try {
+          const parsedUrl = new URL(
+            trimmed.startsWith('http') ? trimmed : `https://caspla.local/?${trimmed}`
+          );
+          searchToken =
+            parsedUrl.searchParams.get('band') ||
+            parsedUrl.searchParams.get('bbid') ||
+            parsedUrl.searchParams.get('uid') ||
+            parsedUrl.searchParams.get('bid') ||
+            trimmed;
+        } catch {
+          searchToken = trimmed;
+        }
+      }
+
+      const parsedPhysical = parsePhysicalBandId(searchToken);
+      const upperRaw = searchToken.toUpperCase();
+      const allBands = Array.isArray(wristbands) ? wristbands : [];
+
+      let matched = allBands.find((w) => {
+        if (!w.uid) return false;
+        return (
+          w.uid.trim().toUpperCase() === upperRaw ||
+          physicalIdsMatch(w.uid, searchToken) ||
+          (parsedPhysical.canonical && physicalIdsMatch(w.uid, parsedPhysical.canonical))
+        );
+      });
+
+      if (!matched) {
+        const cleanInput = upperRaw.replace(/^#/, '');
+        matched = allBands.find((w) => {
+          const code = getBandCodeForDoc(w).toUpperCase().replace(/^#/, '');
+          const bandBookingId = getBandBookingIdForDoc(w).toUpperCase();
+          return (
+            w.id.toUpperCase() === cleanInput ||
+            code === cleanInput ||
+            bandBookingId === cleanInput
+          );
+        });
+      }
+
+      if (!matched && parsedPhysical.chipUid) {
+        const reg = registeredBands.find(
+          (b) =>
+            physicalIdsMatch(b.bandId, searchToken) ||
+            b.chipUid.toUpperCase() === parsedPhysical.chipUid.toUpperCase()
+        );
+        if (reg?.lastBandBookingId) {
+          matched = allBands.find(
+            (w) =>
+              w.id === `rfid_${reg.lastBandBookingId}` ||
+              getBandBookingIdForDoc(w) === reg.lastBandBookingId
+          );
+        }
+      }
+
+      if (!matched) {
+        setScanError(
+          `No active paired wristband found for "${searchToken}". Please verify the band has been written and paired to a booking.`
+        );
+        return;
+      }
+
+      if (matched.status === 'returned') {
+        setScanError(
+          `Band ${getBandCodeForDoc(matched)} (${matched.uid}) has already been returned & cleared.`
+        );
+        return;
+      }
+
+      setAttachedBandDocId(matched.id);
+      setVerifiedByPhysicalScan(true);
+      setScanInput('');
+      setCartQty({});
+      setActionFeedback({
+        type: 'success',
+        title: `Band Scanned: ${matched.guestName || 'Guest'} (${getBandCodeForDoc(matched)})`,
+        detail: `${matched.tourTitle || 'Package Booking'} loaded.`,
+      });
+    },
+    [wristbands, registeredBands]
+  );
+
+  // Attach USB HID keyboard wedge scanner listener
+  useEffect(() => {
+    return attachHidKeyboardScanner({
+      onScan: (code) => {
+        handleAttachByScanPayload(code);
+      },
+    });
+  }, [handleAttachByScanPayload]);
+
+  const handleBigTapBandButton = async () => {
+    setScanError(null);
+    setScanHintNotice(null);
+
+    if (!deviceCaps.supportsWebNfc || typeof (window as any).NDEFReader === 'undefined') {
+      scanInputRef.current?.focus();
+      setScanHintNotice('USB & Manual Scanner Ready — tap the wristband on your USB reader or type the Band Code below.');
       return;
     }
-
-    setIsProcessing('pay');
-    setNotice(null);
-
-    const nowIso = new Date().toISOString();
-    const refId = `PAY-${Date.now().toString().slice(-6)}`;
-    const staff = auth.currentUser?.displayName || auth.currentUser?.email || 'Station Staff';
-    const cleanLabel = itemLabel.trim() || `Station Payment (${station})`;
-    const amountIdr =
-      catalogItem && catalogItem.priceIdr > 0 && catalogItem.pointsCost === safePts
-        ? catalogItem.priceIdr
-        : safePts * POINT_VALUE_IDR;
 
     try {
-      // Atomic Firestore transaction to verify balance and prevent double-deduction
-      const newBalance = await runTransaction(db, async (tx) => {
-        const bandRef = doc(db, 'rfid_wristbands', band.bandDocId);
-        const snap = await tx.get(bandRef);
-        const existingData = snap.exists() ? (snap.data() as StoredWristbandDoc) : null;
-        const serverBalance = existingData
-          ? Number(existingData.pointsBalance ?? 0)
-          : band.pointsBalance;
-
-        if (serverBalance < safePts) {
-          throw new Error(`INSUFFICIENT:${serverBalance}`);
+      setIsWebNfcScanning(true);
+      const controller = new AbortController();
+      webNfcAbortRef.current = controller;
+      const NDEFReaderCtor = (window as any).NDEFReader;
+      const reader = new NDEFReaderCtor();
+      await reader.scan({ signal: controller.signal });
+      reader.onreading = (event: any) => {
+        const parsed = parseNdefReadingEvent(event);
+        controller.abort();
+        setIsWebNfcScanning(false);
+        const candidate =
+          parsed.casplaMeta?.bandBookingId ||
+          parsed.casplaMeta?.uid ||
+          parsed.uid;
+        if (candidate) {
+          handleAttachByScanPayload(candidate);
         }
+      };
+      reader.onreadingerror = () => {
+        setIsWebNfcScanning(false);
+        setScanError('Could not read NFC tag. Hold wristband steady against phone.');
+      };
+    } catch (err: any) {
+      setIsWebNfcScanning(false);
+      if (err?.name !== 'AbortError') {
+        scanInputRef.current?.focus();
+        setScanHintNotice('Tap wristband on USB reader or enter Band UID / #Code below.');
+      }
+    }
+  };
 
-        const nextBalance = serverBalance - safePts;
-        const purchaseRecord: BandPurchaseRecord = {
-          id: `pur_${Date.now()}`,
-          itemId: catalogItem?.itemId || refId,
-          name: cleanLabel,
-          category: catalogItem?.category || 'Extra',
-          pointsCost: safePts,
-          priceIdr: amountIdr,
-          purchasedAt: nowIso,
-          staffName: staff,
+  const handleOpenQrCamera = async () => {
+    setShowQrModal(true);
+    setQrCameraError(null);
+    if (!deviceCaps.supportsCameraQr) {
+      setQrCameraError('Camera access is unavailable on this browser. Enter Band Code manually.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+      });
+      qrStreamRef.current = stream;
+      if (qrVideoRef.current) {
+        qrVideoRef.current.srcObject = stream;
+        await qrVideoRef.current.play();
+      }
+      if ('BarcodeDetector' in window) {
+        const Detector = (window as any).BarcodeDetector;
+        const detector = new Detector({ formats: ['qr_code', 'code_128'] });
+        let cancelled = false;
+        const tick = async () => {
+          if (cancelled || !qrVideoRef.current || !qrStreamRef.current) return;
+          try {
+            const barcodes = await detector.detect(qrVideoRef.current);
+            if (barcodes.length > 0 && barcodes[0].rawValue) {
+              cancelled = true;
+              const code = barcodes[0].rawValue;
+              closeQrScanner();
+              handleAttachByScanPayload(code);
+              return;
+            }
+          } catch {
+            // frame skip
+          }
+          requestAnimationFrame(tick);
         };
+        requestAnimationFrame(tick);
+      } else {
+        setQrCameraError('Live camera open. On Safari/iOS, point your native Camera app at the QR pass or enter the code below.');
+      }
+    } catch (err: any) {
+      setQrCameraError(err?.message || 'Camera permission denied.');
+    }
+  };
 
-        const historyEntry: BandActionHistoryEntry = {
-          id: `bh_${Date.now()}`,
-          timestamp: nowIso,
-          bandDocId: band.bandDocId,
-          bandBookingId: band.bandBookingId,
-          bandSuffix: band.suffix,
-          uid: band.uid,
-          bookingId: band.bookingId,
-          slotIndex: band.slotIndex,
-          slotLabel: band.slotLabel,
-          actionType: 'POINTS_PURCHASE',
-          title: `Paid: ${cleanLabel}`,
-          details: `${station} · ${formatPrice(amountIdr)}`,
-          pointsDelta: -safePts,
-          balanceAfter: nextBalance,
-          staffName: staff,
-        };
+  const handleResetBand = () => {
+    setAttachedBandDocId(null);
+    setVerifiedByPhysicalScan(false);
+    setCartQty({});
+    setScanError(null);
+    setScanHintNotice(null);
+    setActionFeedback(null);
+    setTimeout(() => scanInputRef.current?.focus(), 50);
+  };
 
-        const prevPurchases = Array.isArray(existingData?.purchases)
-          ? existingData.purchases
-          : Array.isArray(band.wristband?.purchases)
-          ? band.wristband.purchases
-          : [];
-        const prevHistory = Array.isArray(existingData?.bandHistory)
-          ? existingData.bandHistory
-          : Array.isArray(band.wristband?.bandHistory)
-          ? band.wristband.bandHistory
-          : [];
+  // ---------------------------------------------------------------------------
+  // 1. REDEEM HANDLER (Single-click activity redemption on bundled package item)
+  // ---------------------------------------------------------------------------
+  const handleRedeemBundledItem = async (item: ResolvedPackageItem) => {
+    if (!attachedBand) return;
+    if (enforcePhysicalScanOnly && !verifiedByPhysicalScan) {
+      setScanError('Physical band scan required before redeeming.');
+      return;
+    }
+    if (item.isRedeemed) return;
 
-        tx.set(
-          bandRef,
-          {
-            uid: band.uid,
-            bookingId: band.bookingId,
-            bandBookingId: band.bandBookingId,
-            bandSuffix: band.suffix,
-            bandCode: band.bandCode,
-            slotIndex: band.slotIndex,
-            totalSlots: band.totalSlots,
-            slotLabel: band.slotLabel,
-            status:
-              existingData?.status && existingData.status !== 'returned'
-                ? existingData.status
-                : 'active',
-            guestName: band.guestName,
-            guestPhone: band.phone,
-            tourTitle: band.tourTitle,
-            lockerNumber: band.locker,
-            entitlements: existingData?.entitlements || band.entitlements,
-            pointsBalance: nextBalance,
-            walletBalance: nextBalance * POINT_VALUE_IDR,
-            purchases: [purchaseRecord, ...prevPurchases].slice(0, 60),
-            bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
-            lastActionAt: nowIso,
-            lastActionSummary: `Paid ${cleanLabel} (-${safePts} pts)`,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
+    setProcessingId(item.id);
+    setActionFeedback(null);
+    const nowIso = new Date().toISOString();
+    const staffEmail = auth.currentUser?.email || 'field-staff';
+
+    try {
+      const updatedEntitlements: RfidEntitlementItem[] = resolvedPackageData.bundledItems.map(
+        (bItem, idx) => {
+          const isTarget = bItem.id === item.id;
+          const nowRedeemed = isTarget ? true : bItem.isRedeemed;
+          return {
+            id: bItem.sourceEntitlementId || bItem.id,
+            name: bItem.label,
+            category: bItem.category,
+            checkpointCategory: bItem.category,
+            sequence: idx + 1,
+            quantity: 1,
+            active: !nowRedeemed,
+            status: nowRedeemed ? 'inactive' : 'active',
+            scannedAt: isTarget ? nowIso : bItem.redeemedAt,
+            scannedBy: isTarget ? staffEmail : undefined,
+          };
+        }
+      );
+
+      const updates: Record<string, any> = {
+        entitlements: updatedEntitlements,
+        lastActionAt: nowIso,
+        lastActionSummary: `Redeemed: ${item.label}`,
+      };
+
+      if (item.kind === 'depart_boat') {
+        updates.fastboatDepartStatus = 'redeemed';
+        updates.fastboatDepartRedeemedAt = nowIso;
+      } else if (item.kind === 'return_boat') {
+        updates.fastboatReturnStatus = 'redeemed';
+        updates.fastboatReturnRedeemedAt = nowIso;
+      }
+
+      await updateDoc(doc(db, 'rfid_wristbands', attachedBand.id), updates);
+
+      await addDoc(collection(db, 'rfid_logs'), {
+        uid: attachedBand.uid,
+        bandBookingId: getBandBookingIdForDoc(attachedBand),
+        bandCode: getBandCodeForDoc(attachedBand),
+        bookingId: attachedBand.bookingId,
+        guestName: attachedBand.guestName,
+        action: `Redeemed: ${item.label}`,
+        location: item.label,
+        timestamp: nowIso,
+        amount: 0,
+        status: 'success',
+        category: item.category.toLowerCase(),
+        operatorEmail: staffEmail,
+      });
+
+      // Sync atomic idempotent tap log & departmental double-entry revenue recognition journal
+      try {
+        const divCode = resolveDivisionFromCategory(`${item.category} ${item.label}`);
+        const bookingTotal = Number(attachedBooking?.totalAmount || 0);
+        const paxCount = Math.max(
+          1,
+          Number(attachedBooking?.participants?.adults || 0) +
+            Number(attachedBooking?.participants?.children || 0)
         );
+        const perBandValue = bookingTotal > 0 ? bookingTotal / paxCount : 0;
+        const itemCount = Math.max(1, resolvedPackageData.bundledItems.length);
+        const allocatedRevenue = Math.round(perBandValue / itemCount);
 
-        return nextBalance;
+        await executeAtomicNfcTap({
+          idempotencyKey: `redeem_${attachedBand.id}_${item.id}`,
+          nfcUid: attachedBand.uid || getBandCodeForDoc(attachedBand),
+          bandDocId: attachedBand.id,
+          bookingId: attachedBand.bookingId,
+          divisionCode: divCode,
+          tapMode: 'REDEEM_ITEM',
+          itemName: item.label,
+          qty: 1,
+          amountIDR: allocatedRevenue,
+          deductBandBalanceInTransaction: false,
+          staffName: staffEmail,
+        });
+      } catch {
+        // Non-blocking auto-journal sync
+      }
+
+      setActionFeedback({
+        type: 'success',
+        title: `Redeemed: ${item.label}`,
+        detail: `${attachedBand.guestName} (${getBandCodeForDoc(attachedBand)})`,
+      });
+    } catch (err: any) {
+      setActionFeedback({
+        type: 'error',
+        title: 'Redemption Failed',
+        detail: err?.message || 'Could not update wristband in Firestore.',
+      });
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 2. PURCHASE HELPERS & HANDLER (Products by Category with Published Rate, Point Payment)
+  // ---------------------------------------------------------------------------
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    return catalogProducts.filter((p) => {
+      if (selectedCategory !== 'ALL' && p.category !== selectedCategory) return false;
+      if (q && !p.name.toLowerCase().includes(q) && !p.category.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [catalogProducts, selectedCategory, productSearch]);
+
+  const productsGroupedByCategory = useMemo(() => {
+    const groups: Array<{
+      category: NfcCatalogProduct['category'];
+      label: string;
+      items: NfcCatalogProduct[];
+    }> = [];
+    for (const cat of CATEGORY_ORDER) {
+      const items = filteredProducts.filter((p) => p.category === cat);
+      if (items.length > 0) {
+        groups.push({
+          category: cat,
+          label: CATEGORY_LABELS[cat] || cat,
+          items,
+        });
+      }
+    }
+    return groups;
+  }, [filteredProducts]);
+
+  const cartSummary = useMemo(() => {
+    const lines: Array<{
+      product: NfcCatalogProduct;
+      qty: number;
+      subtotalPts: number;
+      subtotalIdr: number;
+    }> = [];
+    let totalPoints = 0;
+    let totalPublishedIdr = 0;
+
+    Object.entries(cartQty).forEach(([prodId, qty]) => {
+      if (qty <= 0) return;
+      const product = catalogProducts.find((p) => p.id === prodId);
+      if (!product) return;
+      const publishedIdr = Number(product.priceIdr || pointsToIdr(product.pointsCost));
+      const pts = Number(product.pointsCost || idrToNfcCoins(publishedIdr));
+      const subtotalPts = pts * qty;
+      const subtotalIdr = publishedIdr * qty;
+      totalPoints += subtotalPts;
+      totalPublishedIdr += subtotalIdr;
+      lines.push({ product, qty, subtotalPts, subtotalIdr });
+    });
+
+    return {
+      lines,
+      totalItems: lines.reduce((sum, l) => sum + l.qty, 0),
+      totalPoints,
+      totalPublishedIdr,
+    };
+  }, [cartQty, catalogProducts]);
+
+  const currentPointsBalance = useMemo(
+    () => getBandCoinBalance(attachedBand),
+    [attachedBand]
+  );
+  const pointsShortfall = Math.max(0, cartSummary.totalPoints - currentPointsBalance);
+  const hasEnoughPointsForPurchase =
+    cartSummary.totalItems > 0 && currentPointsBalance >= cartSummary.totalPoints;
+
+  const updateProductCartQty = (productId: string, delta: number) => {
+    setCartQty((prev) => {
+      const next = (prev[productId] || 0) + delta;
+      if (next <= 0) {
+        const clone = { ...prev };
+        delete clone[productId];
+        return clone;
+      }
+      return { ...prev, [productId]: next };
+    });
+  };
+
+  const handleProcessPointPurchase = async () => {
+    if (!attachedBand || cartSummary.lines.length === 0) return;
+    if (enforcePhysicalScanOnly && !verifiedByPhysicalScan) {
+      setScanError('Physical band scan required before processing purchase.');
+      return;
+    }
+
+    if (currentPointsBalance < cartSummary.totalPoints) {
+      setActionFeedback({
+        type: 'error',
+        title: `Insufficient Band Points (Short ${pointsShortfall.toLocaleString()} Pts)`,
+        detail: 'Please switch to Top Up to add points before completing this purchase.',
+      });
+      return;
+    }
+
+    setProcessingPurchase(true);
+    setActionFeedback(null);
+    const nowIso = new Date().toISOString();
+    const itemSummary = cartSummary.lines
+      .map((l) => `${l.qty}x ${l.product.name}`)
+      .join(', ');
+
+    try {
+      const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
+      let newPointsBalance = 0;
+
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(bandRef);
+        if (!snap.exists()) throw new Error('Wristband record not found.');
+        const data = snap.data() as StoredWristbandDoc;
+        const currPts = getBandCoinBalance(data);
+        if (currPts < cartSummary.totalPoints) {
+          throw new Error(
+            `Insufficient points: band has ${currPts} Pts, purchase requires ${cartSummary.totalPoints} Pts.`
+          );
+        }
+        newPointsBalance = currPts - cartSummary.totalPoints;
+        const newIdrBalance = pointsToIdr(newPointsBalance);
+
+        const currentEnts = Array.isArray(data.entitlements) ? [...data.entitlements] : [];
+        cartSummary.lines.forEach((line, idx) => {
+          currentEnts.push({
+            id: `pur-${Date.now()}-${idx}`,
+            name: `${line.product.name}${line.qty > 1 ? ` (×${line.qty})` : ''} [Paid ${line.subtotalPts} Pts]`,
+            category:
+              line.product.category === 'Meal'
+                ? 'Meal'
+                : line.product.category === 'Activity' || line.product.category === 'Tour'
+                ? 'Activity'
+                : 'Add-On',
+            checkpointCategory: line.product.category,
+            sequence: currentEnts.length + 1,
+            quantity: line.qty,
+            active: true,
+            status: 'active',
+          });
+        });
+
+        tx.update(bandRef, {
+          pointsBalance: newPointsBalance,
+          walletBalance: newIdrBalance,
+          balance: newIdrBalance,
+          entitlements: currentEnts,
+          lastActionAt: nowIso,
+          lastActionSummary: `Point Purchase: ${itemSummary}`,
+        });
       });
 
       await addDoc(collection(db, 'nfc_transactions'), {
-        dateTime: nowIso,
-        dateKey: getNfcDateKey(nowIso),
-        monthKey: getNfcMonthKey(nowIso),
-        category: 'DEDUCT',
-        gtCode: band.gtCode,
-        phone: band.phone,
-        nfcCardId: band.uid,
-        bandDocId: band.bandDocId,
-        bandBookingId: band.bandBookingId,
-        bandSuffix: band.suffix,
-        bandCode: band.bandCode,
-        bookingId: band.bookingId,
-        slotIndex: band.slotIndex,
-        slotLabel: band.slotLabel,
-        guestName: band.guestName,
-        merchant: station,
-        station,
-        refId,
-        points: -safePts,
-        pointsAfter: newBalance,
-        gtRefNumber: band.bandCode,
-        status: 'SUCCESSFUL',
-        remarks: `Scan & Pay: ${cleanLabel} (-${safePts} pts) at ${station}`,
-        staffName: staff,
-      });
-
-      await addDoc(collection(db, 'rfid_logs'), {
-        bandDocId: band.bandDocId,
-        bandBookingId: band.bandBookingId,
-        bandSuffix: band.suffix,
-        bandCode: band.bandCode,
-        uid: band.uid,
-        customerId: band.customerId,
-        bookingId: band.bookingId,
-        slotIndex: band.slotIndex,
-        slotLabel: band.slotLabel,
-        guestName: band.guestName,
-        checkpoint: station,
-        actionType: 'POINTS_PURCHASE',
-        entitlementName: `${cleanLabel} (-${safePts} pts)`,
-        amountDelta: -safePts,
-        balanceAfter: newBalance,
-        result: 'APPROVED',
-        timestamp: nowIso,
-        dateKey: getNfcDateKey(nowIso),
-        monthKey: getNfcMonthKey(nowIso),
-        scannedBy: staff,
-      });
-
-      logSystemEvent({
-        category: 'nfc',
-        action: 'Station Scan & Pay',
-        summary: `Deducted -${safePts} pts (${cleanLabel}) from ${band.bandCode} (${band.guestName}) at ${station} -> Bal ${newBalance}`,
-        targetCollection: 'rfid_wristbands',
-        targetId: band.bandDocId,
-        actorName: staff,
-      });
-
-      await recordNfcLedgerEvent({
-        id: `station_pay_${band.bandBookingId}_${Date.now()}`,
-        bookingId: band.bookingId,
-        bandCode: band.bandCode,
-        guestName: band.guestName,
-        kind: 'purchase_revenue',
-        amountIDR: amountIdr,
-        description: `Station Pay (${station}): ${cleanLabel} (-${safePts} pts) — ${band.bandCode}`,
-      });
-
-      playNfcBeep('ok', soundEnabled);
-      setPaymentReceipt({
-        refId,
-        itemName: cleanLabel,
-        pointsDeducted: safePts,
-        amountIdr,
-        balanceAfter: newBalance,
-        timestamp: nowIso,
-      });
-      setPayPointsInput('');
-      setPayItemName('');
-      setSelectedCatalogItem(null);
-      setAwaitingPayTap(false);
-    } catch (err: any) {
-      playNfcBeep('err', soundEnabled);
-      const msg = String(err?.message || '');
-      if (msg.startsWith('INSUFFICIENT:')) {
-        const liveBal = Number(msg.split(':')[1] || 0);
-        const shortfall = Math.max(1, safePts - liveBal);
-        setRefillModal({
-          open: true,
-          shortfallPoints: shortfall,
-          pendingPay: { points: safePts, itemName: cleanLabel, catalogItem },
-        });
-        setNotice({
-          type: 'warning',
-          title: `Insufficient Points (Short ${shortfall} pts)`,
-          message: `Band has ${liveBal.toLocaleString()} pts. Top up to complete this payment.`,
-        });
-      } else {
-        setNotice({
-          type: 'error',
-          title: 'Payment Failed',
-          message: msg || 'Could not deduct points. Please try again.',
-        });
-      }
-    } finally {
-      setIsProcessing(null);
-      setAwaitingPayTap(false);
-    }
-  };
-
-  // Ref for latest pay form values during USB/NFC tap-to-confirm
-  const pendingPayFormRef = useRef<{
-    points: number;
-    itemName: string;
-    catalogItem: NfcCatalogProduct | null;
-  }>({ points: 0, itemName: '', catalogItem: null });
-  pendingPayFormRef.current = {
-    points: Math.max(0, Math.round(Number(payPointsInput) || 0)),
-    itemName: payItemName,
-    catalogItem: selectedCatalogItem,
-  };
-
-  // Handle a scanned identifier (either load band OR confirm pending Scan & Pay tap)
-  const handleScanIdentifier = (raw: string, transport: ScannedToken['transport']) => {
-    const trimmed = raw.trim();
-    if (!trimmed) return;
-
-    // If waiting for guest to tap wristband to confirm payment
-    if (awaitingPayTapRef.current && attachedBandRef.current) {
-      if (verifyTapMatchesAttachedBand(trimmed)) {
-        const { points, itemName, catalogItem } = pendingPayFormRef.current;
-        executePointDeduction(points, itemName, catalogItem);
-      } else {
-        playNfcBeep('err', soundEnabled);
-        setNotice({
-          type: 'error',
-          title: 'Different Band Detected',
-          message: `Tap ${attachedBandRef.current.guestName}'s wristband (${attachedBandRef.current.bandCode}) to confirm this payment.`,
-        });
-      }
-      return;
-    }
-
-    const parsed = parseRawIdentifier(trimmed, transport);
-    if (!parsed) return;
-    playNfcBeep('ok', soundEnabled);
-    setScannedToken(parsed);
-    setScanInput('');
-    setNotice(null);
-    setPaymentReceipt(null);
-    setPayPointsInput('');
-    setPayItemName('');
-    setSelectedCatalogItem(null);
-    setAwaitingPayTap(false);
-  };
-
-  // Global USB / Bluetooth Keyboard Wedge Listener (always active on Station screen)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
-      ) {
-        return;
-      }
-      const now = Date.now();
-      if (now - wedgeLastKeyRef.current > 120) {
-        wedgeBufferRef.current = '';
-      }
-      wedgeLastKeyRef.current = now;
-
-      if (e.key === 'Enter') {
-        const payload = wedgeBufferRef.current.trim();
-        wedgeBufferRef.current = '';
-        if (payload.length >= 3) {
-          e.preventDefault();
-          handleScanIdentifier(payload, 'usb_hid');
-        }
-        return;
-      }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        wedgeBufferRef.current += e.key;
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [soundEnabled]);
-
-  // Android Web NFC Scan (for initial scan OR tap-to-pay confirmation)
-  const startWebNfcListen = async (mode: 'lookup' | 'confirm_pay') => {
-    if (isScanningNfc) {
-      nfcAbortRef.current?.abort();
-      nfcAbortRef.current = null;
-      setIsScanningNfc(false);
-      if (mode === 'confirm_pay') setAwaitingPayTap(false);
-      return;
-    }
-
-    if (!capabilities.supportsWebNfc) {
-      if (mode === 'confirm_pay') {
-        // Desktop / iOS USB reader mode: stay in awaitingPayTap state for USB tap
-        setAwaitingPayTap(true);
-        setNotice({
-          type: 'info',
-          title: 'Tap Wristband on USB Reader to Confirm Payment',
-          message: 'Or click Confirm Instantly below if no reader is attached.',
-        });
-        return;
-      }
-      setNotice({
-        type: 'info',
-        title: 'Use USB Reader or Band ID',
-        message: 'Tap the wristband on your USB NFC reader or type the Band ID below and press Enter.',
-      });
-      scanInputRef.current?.focus();
-      return;
-    }
-
-    try {
-      const controller = new AbortController();
-      nfcAbortRef.current = controller;
-      const NDEFReaderClass = (window as any).NDEFReader;
-      const ndef = new NDEFReaderClass();
-
-      setIsScanningNfc(true);
-      if (mode === 'confirm_pay') setAwaitingPayTap(true);
-      setNotice({
-        type: 'info',
-        title:
-          mode === 'confirm_pay'
-            ? 'Hold Guest Wristband to Phone to Pay'
-            : 'Ready — Hold Wristband to Phone Back',
-        message: 'Waiting for NFC tap...',
-      });
-
-      ndef.onreading = (event: any) => {
-        const parsed = parseNdefReadingEvent(event);
-        controller.abort();
-        nfcAbortRef.current = null;
-        setIsScanningNfc(false);
-
-        const rawCandidate =
-          parsed.casplaMeta?.bandBookingId ||
-          (parsed.casplaMeta?.bookingId && parsed.casplaMeta?.bandSuffix
-            ? getBandBookingId(parsed.casplaMeta.bookingId, parsed.casplaMeta.bandSuffix)
-            : '') ||
-          parsed.uid;
-
-        if (mode === 'confirm_pay') {
-          if (verifyTapMatchesAttachedBand(rawCandidate) || verifyTapMatchesAttachedBand(parsed.uid)) {
-            const { points, itemName, catalogItem } = pendingPayFormRef.current;
-            executePointDeduction(points, itemName, catalogItem);
-          } else {
-            playNfcBeep('err', soundEnabled);
-            setAwaitingPayTap(false);
-            setNotice({
-              type: 'error',
-              title: 'Band Mismatch',
-              message: 'The tapped wristband does not match the currently open guest.',
-            });
-          }
-          return;
-        }
-
-        const token: ScannedToken = {
-          raw: rawCandidate,
-          uid: resolveBandFromInventory(parsed.uid, bandInventoryRef.current)?.bandId || parsed.uid,
-          bookingId: parsed.casplaMeta?.bookingId,
-          bandBookingId: parsed.casplaMeta?.bandBookingId,
-          bandDocId: parsed.casplaMeta?.bandDocId,
-          bandSuffix: parsed.casplaMeta?.bandSuffix,
-          slotIndex: parsed.casplaMeta?.slotIndex,
-          transport: 'web_nfc',
-          scannedAt: new Date().toISOString(),
-        };
-        playNfcBeep('ok', soundEnabled);
-        setScannedToken(token);
-        setNotice(null);
-        setPaymentReceipt(null);
-      };
-
-      ndef.onreadingerror = () => {
-        playNfcBeep('err', soundEnabled);
-        setNotice({
-          type: 'error',
-          title: 'Could Not Read Band',
-          message: 'Hold the wristband flat against the back of the phone and try again.',
-        });
-      };
-
-      await ndef.scan({ signal: controller.signal });
-    } catch (err: any) {
-      setIsScanningNfc(false);
-      setAwaitingPayTap(false);
-      if (err?.name !== 'AbortError') {
-        setNotice({
-          type: 'error',
-          title: 'NFC Reader Unavailable',
-          message: err?.message || 'Use USB reader or enter Band ID manually.',
-        });
-      }
-    }
-  };
-
-  // Redeem a boat leg pass on this band
-  const handleRedeemBoatPass = async (direction: 'depart' | 'return') => {
-    if (!attachedBand || !attachedBand.bookingId || attachedBand.isCancelled) return;
-    if (!attachedBand.isWritten) {
-      playNfcBeep('err', soundEnabled);
-      setNotice({
-        type: 'warning',
-        title: 'Band Not Written Yet',
-        message: 'Write this wristband from the Booking List first before redeeming.',
-      });
-      return;
-    }
-
-    const field = direction === 'depart' ? 'fastboatDepartStatus' : 'fastboatReturnStatus';
-    const timeField = direction === 'depart' ? 'fastboatDepartRedeemedAt' : 'fastboatReturnRedeemedAt';
-    const label = direction === 'depart' ? 'Boat Departure (Bali → Penida)' : 'Boat Return (Penida → Bali)';
-    const nowIso = new Date().toISOString();
-    const staff = auth.currentUser?.displayName || auth.currentUser?.email || 'Station Staff';
-
-    setIsProcessing(`boat-${direction}`);
-    try {
-      const historyEntry: BandActionHistoryEntry = {
-        id: `bh_${Date.now()}`,
-        timestamp: nowIso,
-        bandDocId: attachedBand.bandDocId,
-        bandBookingId: attachedBand.bandBookingId,
-        bandSuffix: attachedBand.suffix,
+        type: 'PURCHASE',
         uid: attachedBand.uid,
+        bandBookingId: getBandBookingIdForDoc(attachedBand),
+        bandCode: getBandCodeForDoc(attachedBand),
         bookingId: attachedBand.bookingId,
-        slotIndex: attachedBand.slotIndex,
-        slotLabel: attachedBand.slotLabel,
-        actionType: 'FASTBOAT_CHECKIN',
-        title: `Redeemed: ${label}`,
-        details: `${station} · ${attachedBand.bandCode}`,
-        pointsDelta: 0,
-        balanceAfter: attachedBand.pointsBalance,
-        staffName: staff,
-      };
-      const prevHistory = Array.isArray(attachedBand.wristband?.bandHistory)
-        ? attachedBand.wristband.bandHistory
-        : [];
-
-      await setDoc(
-        doc(db, 'rfid_wristbands', attachedBand.bandDocId),
-        {
-          uid: attachedBand.uid,
-          bookingId: attachedBand.bookingId,
-          bandBookingId: attachedBand.bandBookingId,
-          bandSuffix: attachedBand.suffix,
-          bandCode: attachedBand.bandCode,
-          slotIndex: attachedBand.slotIndex,
-          totalSlots: attachedBand.totalSlots,
-          slotLabel: attachedBand.slotLabel,
-          status: 'active',
-          guestName: attachedBand.guestName,
-          guestPhone: attachedBand.phone,
-          tourTitle: attachedBand.tourTitle,
-          lockerNumber: attachedBand.locker,
-          entitlements: attachedBand.entitlements,
-          pointsBalance: attachedBand.pointsBalance,
-          [field]: 'redeemed',
-          [timeField]: nowIso,
-          bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
-          lastActionAt: nowIso,
-          lastActionSummary: `Redeemed: ${label}`,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      await addDoc(collection(db, 'rfid_logs'), {
-        bandDocId: attachedBand.bandDocId,
-        bandBookingId: attachedBand.bandBookingId,
-        bandSuffix: attachedBand.suffix,
-        bandCode: attachedBand.bandCode,
-        uid: attachedBand.uid,
-        customerId: attachedBand.customerId,
-        bookingId: attachedBand.bookingId,
-        slotIndex: attachedBand.slotIndex,
-        slotLabel: attachedBand.slotLabel,
         guestName: attachedBand.guestName,
-        checkpoint: station,
-        actionType: 'FASTBOAT_GATE',
-        entitlementName: `${label} (${attachedBand.bandCode})`,
-        amountDelta: 0,
-        balanceAfter: attachedBand.pointsBalance,
-        result: 'APPROVED',
-        timestamp: nowIso,
-        dateKey: getNfcDateKey(nowIso),
-        monthKey: getNfcMonthKey(nowIso),
-        scannedBy: staff,
+        pointsDelta: -cartSummary.totalPoints,
+        pointsBalanceAfter: newPointsBalance,
+        amountIdr: cartSummary.totalPublishedIdr,
+        paymentMethod: 'Band Points',
+        items: cartSummary.lines.map((l) => ({
+          id: l.product.id,
+          name: l.product.name,
+          category: l.product.category,
+          qty: l.qty,
+          publishedRateIdr: l.product.priceIdr,
+          pointsCost: l.product.pointsCost,
+          subtotalPoints: l.subtotalPts,
+        })),
+        createdAt: nowIso,
+        operatorEmail: auth.currentUser?.email || 'field-staff',
       });
-
-      await recognizeBookingRevenueOnRedeem(
-        attachedBand.booking || attachedBand.bookingId,
-        {
-          rfidUid: attachedBand.uid,
-          redeemedBy: staff,
-          redeemedAt: nowIso,
-          redeemedItemName: label,
-          bandDocId: attachedBand.bandDocId,
-          bandBookingId: attachedBand.bandBookingId,
-          bandSuffix: attachedBand.suffix,
-          bandCode: attachedBand.bandCode,
-          slotIndex: attachedBand.slotIndex,
-          slotLabel: attachedBand.slotLabel,
-          guestType: attachedBand.suffix.startsWith('C') ? 'Child' : 'Adult',
-        }
-      );
-
-      logSystemEvent({
-        category: 'nfc',
-        action: 'Station Boat Redeem',
-        summary: `Redeemed ${label} for ${attachedBand.bandCode} (${attachedBand.guestName}) at ${station}`,
-        targetCollection: 'rfid_wristbands',
-        targetId: attachedBand.bandDocId,
-        actorName: staff,
-      });
-
-      playNfcBeep('ok', soundEnabled);
-      setNotice({
-        type: 'success',
-        title: `Redeemed: ${label}`,
-        message: `${attachedBand.guestName} (${attachedBand.bandCode}) checked in.`,
-      });
-    } catch (err: any) {
-      playNfcBeep('err', soundEnabled);
-      setNotice({
-        type: 'error',
-        title: 'Redeem Failed',
-        message: err?.message || 'Unable to redeem boat pass.',
-      });
-    } finally {
-      setIsProcessing(null);
-    }
-  };
-
-  // Redeem a booked tour/activity entitlement on this band
-  const handleRedeemEntitlement = async (entitlementId: string) => {
-    if (!attachedBand || !attachedBand.bookingId || attachedBand.isCancelled) return;
-    if (!attachedBand.isWritten) {
-      playNfcBeep('err', soundEnabled);
-      setNotice({
-        type: 'warning',
-        title: 'Band Not Written Yet',
-        message: 'Write this wristband from the Booking List first before redeeming.',
-      });
-      return;
-    }
-
-    const target = attachedBand.entitlements.find((e) => e.id === entitlementId);
-    if (!target || !target.active) return;
-
-    setIsProcessing(`redeem-${entitlementId}`);
-    const nowIso = new Date().toISOString();
-    const staff = auth.currentUser?.displayName || auth.currentUser?.email || 'Station Staff';
-
-    const updatedEntitlements: RfidEntitlementItem[] = attachedBand.entitlements.map((e) =>
-      e.id === entitlementId
-        ? { ...e, active: false, status: 'inactive', scannedAt: nowIso, scannedBy: staff }
-        : e
-    );
-
-    const historyEntry: BandActionHistoryEntry = {
-      id: `bh_${Date.now()}`,
-      timestamp: nowIso,
-      bandDocId: attachedBand.bandDocId,
-      bandBookingId: attachedBand.bandBookingId,
-      bandSuffix: attachedBand.suffix,
-      uid: attachedBand.uid,
-      bookingId: attachedBand.bookingId,
-      slotIndex: attachedBand.slotIndex,
-      slotLabel: attachedBand.slotLabel,
-      actionType: 'ACTIVITY_REDEEMED',
-      title: `Redeemed: ${target.name}`,
-      details: `${station} · ${target.category}`,
-      pointsDelta: 0,
-      balanceAfter: attachedBand.pointsBalance,
-      staffName: staff,
-    };
-    const prevHistory = Array.isArray(attachedBand.wristband?.bandHistory)
-      ? attachedBand.wristband.bandHistory
-      : [];
-
-    try {
-      await setDoc(
-        doc(db, 'rfid_wristbands', attachedBand.bandDocId),
-        {
-          uid: attachedBand.uid,
-          bookingId: attachedBand.bookingId,
-          bandBookingId: attachedBand.bandBookingId,
-          bandSuffix: attachedBand.suffix,
-          bandCode: attachedBand.bandCode,
-          slotIndex: attachedBand.slotIndex,
-          totalSlots: attachedBand.totalSlots,
-          slotLabel: attachedBand.slotLabel,
-          status: 'active',
-          guestName: attachedBand.guestName,
-          guestPhone: attachedBand.phone,
-          tourTitle: attachedBand.tourTitle,
-          lockerNumber: attachedBand.locker,
-          entitlements: updatedEntitlements,
-          pointsBalance: attachedBand.pointsBalance,
-          bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
-          lastActionAt: nowIso,
-          lastActionSummary: `Redeemed: ${target.name}`,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      if (attachedBand.booking) {
-        await updateDoc(doc(db, 'bookings', attachedBand.bookingId), {
-          redeemed: true,
-          redeemedAt: nowIso,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
-      }
 
       await addDoc(collection(db, 'rfid_logs'), {
-        bandDocId: attachedBand.bandDocId,
-        bandBookingId: attachedBand.bandBookingId,
-        bandSuffix: attachedBand.suffix,
-        bandCode: attachedBand.bandCode,
         uid: attachedBand.uid,
-        customerId: attachedBand.customerId,
+        bandBookingId: getBandBookingIdForDoc(attachedBand),
+        bandCode: getBandCodeForDoc(attachedBand),
         bookingId: attachedBand.bookingId,
-        slotIndex: attachedBand.slotIndex,
-        slotLabel: attachedBand.slotLabel,
         guestName: attachedBand.guestName,
-        checkpoint: station,
-        actionType: 'REDEEM_ACTIVITY',
-        entitlementName: `${target.name} (${attachedBand.bandCode})`,
-        amountDelta: 0,
-        balanceAfter: attachedBand.pointsBalance,
-        result: 'APPROVED',
+        action: `Point Purchase: ${itemSummary} (-${cartSummary.totalPoints} Pts)`,
+        location: 'On-Site Purchase',
         timestamp: nowIso,
-        dateKey: getNfcDateKey(nowIso),
-        monthKey: getNfcMonthKey(nowIso),
-        scannedBy: staff,
+        amount: cartSummary.totalPublishedIdr,
+        points: -cartSummary.totalPoints,
+        status: 'success',
+        category: 'purchase',
+        operatorEmail: auth.currentUser?.email || 'field-staff',
       });
 
-      await recognizeBookingRevenueOnRedeem(
-        attachedBand.booking || attachedBand.bookingId,
-        {
-          rfidUid: attachedBand.uid,
-          redeemedBy: staff,
-          redeemedAt: nowIso,
-          redeemedItemName: target.name,
-          bandDocId: attachedBand.bandDocId,
-          bandBookingId: attachedBand.bandBookingId,
-          bandSuffix: attachedBand.suffix,
-          bandCode: attachedBand.bandCode,
-          slotIndex: attachedBand.slotIndex,
-          slotLabel: attachedBand.slotLabel,
-          guestType: attachedBand.suffix.startsWith('C') ? 'Child' : 'Adult',
+      // Post atomic departmental point-cut auto-journals per purchased product
+      try {
+        const batchTs = Date.now();
+        for (let i = 0; i < cartSummary.lines.length; i++) {
+          const line = cartSummary.lines[i];
+          const divCode = resolveDivisionFromCategory(`${line.product.category} ${line.product.name}`);
+          await executeAtomicNfcTap({
+            idempotencyKey: `purchase_${attachedBand.id}_${line.product.id}_${batchTs}_${i}`,
+            nfcUid: attachedBand.uid || getBandCodeForDoc(attachedBand),
+            bandDocId: attachedBand.id,
+            bookingId: attachedBand.bookingId,
+            divisionCode: divCode,
+            tapMode: 'DEDUCT_POINT',
+            itemName: line.product.name,
+            qty: line.qty,
+            amountIDR: line.subtotalIdr,
+            deductBandBalanceInTransaction: false,
+            staffName: auth.currentUser?.email || 'field-staff',
+          });
         }
-      );
+      } catch {
+        // Non-blocking auto-journal sync
+      }
 
-      logSystemEvent({
-        category: 'nfc',
-        action: 'Station Tour Redeem',
-        summary: `Redeemed "${target.name}" for ${attachedBand.bandCode} (${attachedBand.guestName}) at ${station}`,
-        targetCollection: 'rfid_wristbands',
-        targetId: attachedBand.bandDocId,
-        actorName: staff,
-      });
-
-      playNfcBeep('ok', soundEnabled);
-      setNotice({
+      setCartQty({});
+      setActionFeedback({
         type: 'success',
-        title: `Redeemed: ${target.name}`,
-        message: `${attachedBand.guestName} (${attachedBand.bandCode}) verified and logged.`,
+        title: `Purchase Completed (-${cartSummary.totalPoints.toLocaleString()} Pts)`,
+        detail: `${itemSummary} • Remaining Balance: ${newPointsBalance.toLocaleString()} Pts`,
       });
     } catch (err: any) {
-      playNfcBeep('err', soundEnabled);
-      setNotice({
+      setActionFeedback({
         type: 'error',
-        title: 'Redeem Failed',
-        message: err?.message || 'Unable to redeem item.',
+        title: 'Purchase Failed',
+        detail: err?.message || 'Unable to process point payment.',
       });
     } finally {
-      setIsProcessing(null);
+      setProcessingPurchase(false);
     }
   };
 
-  // Trigger Scan & Pay submission
-  const handlePaySubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!attachedBand || attachedBand.isCancelled) return;
-    const pts = Math.max(0, Math.round(Number(payPointsInput) || 0));
-    if (pts <= 0) {
-      setNotice({
-        type: 'warning',
-        title: 'Enter Amount',
-        message: 'Enter the number of points to deduct for this payment.',
+  // ---------------------------------------------------------------------------
+  // 3. TOP UP HANDLER (Counter Payment & Guest Point Top Up)
+  // ---------------------------------------------------------------------------
+  const parsedTopUpPoints = useMemo(() => {
+    const n = parseInt(topUpPointsInput.replace(/[^0-9]/g, ''), 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [topUpPointsInput]);
+
+  const topUpAmountIdr = useMemo(() => pointsToIdr(parsedTopUpPoints), [parsedTopUpPoints]);
+
+  const parsedCashReceivedIdr = useMemo(() => {
+    const n = parseInt(cashReceivedInput.replace(/[^0-9]/g, ''), 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [cashReceivedInput]);
+
+  const cashChangeDueIdr = useMemo(() => {
+    if (counterPaymentMethod !== 'Cash (IDR)' || parsedCashReceivedIdr <= 0) return 0;
+    return Math.max(0, parsedCashReceivedIdr - topUpAmountIdr);
+  }, [counterPaymentMethod, parsedCashReceivedIdr, topUpAmountIdr]);
+
+  const handleProcessCounterTopUp = async () => {
+    if (!attachedBand) return;
+    if (enforcePhysicalScanOnly && !verifiedByPhysicalScan) {
+      setScanError('Physical band scan required before topping up points.');
+      return;
+    }
+    if (parsedTopUpPoints <= 0) {
+      setActionFeedback({
+        type: 'error',
+        title: 'Invalid Top-Up Amount',
+        detail: 'Enter a valid number of points to top up.',
       });
       return;
     }
 
-    if (attachedBand.pointsBalance < pts) {
-      const shortfall = pts - attachedBand.pointsBalance;
-      setRefillModal({
-        open: true,
-        shortfallPoints: shortfall,
-        pendingPay: {
-          points: pts,
-          itemName: payItemName.trim() || `Station Payment (${station})`,
-          catalogItem: selectedCatalogItem,
-        },
+    setProcessingTopUp(true);
+    setActionFeedback(null);
+    const nowIso = new Date().toISOString();
+
+    try {
+      const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
+      let updatedPoints = 0;
+
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(bandRef);
+        if (!snap.exists()) throw new Error('Wristband record not found.');
+        const data = snap.data() as StoredWristbandDoc;
+        const currentPts = getBandCoinBalance(data);
+        updatedPoints = currentPts + parsedTopUpPoints;
+        const updatedIdr = pointsToIdr(updatedPoints);
+
+        tx.update(bandRef, {
+          pointsBalance: updatedPoints,
+          walletBalance: updatedIdr,
+          balance: updatedIdr,
+          lastActionAt: nowIso,
+          lastActionSummary: `Counter Top-Up: +${parsedTopUpPoints} Pts`,
+        });
       });
-      return;
-    }
 
-    if (requireTapToPay) {
-      startWebNfcListen('confirm_pay');
-      return;
-    }
+      await addDoc(collection(db, 'nfc_transactions'), {
+        type: 'TOP_UP',
+        uid: attachedBand.uid,
+        bandBookingId: getBandBookingIdForDoc(attachedBand),
+        bandCode: getBandCodeForDoc(attachedBand),
+        bookingId: attachedBand.bookingId,
+        guestName: attachedBand.guestName,
+        pointsDelta: parsedTopUpPoints,
+        pointsBalanceAfter: updatedPoints,
+        amountIdr: topUpAmountIdr,
+        paymentMethod: counterPaymentMethod,
+        receiptNote: counterReceiptNote.trim() || undefined,
+        createdAt: nowIso,
+        operatorEmail: auth.currentUser?.email || 'counter-staff',
+      });
 
-    executePointDeduction(pts, payItemName, selectedCatalogItem);
+      await addDoc(collection(db, 'rfid_logs'), {
+        uid: attachedBand.uid,
+        bandBookingId: getBandBookingIdForDoc(attachedBand),
+        bandCode: getBandCodeForDoc(attachedBand),
+        bookingId: attachedBand.bookingId,
+        guestName: attachedBand.guestName,
+        action: `Counter Top-Up: +${parsedTopUpPoints.toLocaleString()} Pts via ${counterPaymentMethod}`,
+        location: 'Counter Top-Up',
+        timestamp: nowIso,
+        amount: topUpAmountIdr,
+        points: parsedTopUpPoints,
+        status: 'success',
+        category: 'topup',
+        operatorEmail: auth.currentUser?.email || 'counter-staff',
+      });
+
+      await addDoc(collection(db, 'accounting_entries'), {
+        date: nowIso.slice(0, 10),
+        createdAt: nowIso,
+        type: 'INCOME',
+        category: 'NFC Counter Top-Up',
+        description: `Band Top-Up +${parsedTopUpPoints} Pts (${getBandCodeForDoc(attachedBand)} - ${attachedBand.guestName}) via ${counterPaymentMethod}`,
+        amount: topUpAmountIdr,
+        paymentMethod: counterPaymentMethod,
+        bookingId: attachedBand.bookingId,
+        reference: getBandBookingIdForDoc(attachedBand),
+        status: 'POSTED',
+      });
+
+      // Post double-entry Cash -> NFC Point Liability auto-journal
+      try {
+        await executeAtomicNfcTap({
+          idempotencyKey: `topup_${attachedBand.id}_${Date.now()}`,
+          nfcUid: attachedBand.uid || getBandCodeForDoc(attachedBand),
+          bandDocId: attachedBand.id,
+          bookingId: attachedBand.bookingId,
+          divisionCode: '00',
+          tapMode: 'TOPUP_POINT',
+          itemName: `Counter Top-Up (${counterPaymentMethod})`,
+          qty: parsedTopUpPoints,
+          amountIDR: topUpAmountIdr,
+          deductBandBalanceInTransaction: false,
+          staffName: auth.currentUser?.email || 'counter-staff',
+        });
+      } catch {
+        // Non-blocking auto-journal sync
+      }
+
+      setCashReceivedInput('');
+      setCounterReceiptNote('');
+      setActionFeedback({
+        type: 'success',
+        title: `Top-Up Successful (+${parsedTopUpPoints.toLocaleString()} Pts)`,
+        detail: `Payment of Rp ${topUpAmountIdr.toLocaleString('id-ID')} received via ${counterPaymentMethod}. New Balance: ${updatedPoints.toLocaleString()} Pts.`,
+      });
+    } catch (err: any) {
+      setActionFeedback({
+        type: 'error',
+        title: 'Top-Up Failed',
+        detail: err?.message || 'Unable to save counter top-up.',
+      });
+    } finally {
+      setProcessingTopUp(false);
+    }
   };
 
-  const resetForNextBand = () => {
-    nfcAbortRef.current?.abort();
-    nfcAbortRef.current = null;
-    setIsScanningNfc(false);
-    setAwaitingPayTap(false);
-    setScannedToken(null);
-    setRemoteWristband(null);
-    setScanInput('');
-    setPayPointsInput('');
-    setPayItemName('');
-    setSelectedCatalogItem(null);
-    setPaymentReceipt(null);
-    setReturnModalOpen(false);
-    setNotice(null);
-    setTimeout(() => scanInputRef.current?.focus(), 60);
-  };
-
-  const chargePoints = Math.max(0, Math.round(Number(payPointsInput) || 0));
-  const remainingAfterPay = attachedBand ? attachedBand.pointsBalance - chargePoints : 0;
-  const isShortBalance = Boolean(attachedBand && chargePoints > attachedBand.pointsBalance);
-
-  const pendingBoatPasses = attachedBand
-    ? [
-        {
-          dir: 'depart' as const,
-          label: 'Boat Departure (Bali → Penida)',
-          status: attachedBand.fastboatDepartStatus,
-        },
-        {
-          dir: 'return' as const,
-          label: 'Boat Return (Penida → Bali)',
-          status: attachedBand.fastboatReturnStatus,
-        },
-      ]
-    : [];
-
-  const quickCatalogItems = useMemo(() => liveCatalog.slice(0, 8), [liveCatalog]);
+  // Active wristbands list for quick test scan in non-restricted Admin/Boss mode only
+  const activeBandsList = useMemo(() => {
+    const allDocs = Array.isArray(wristbands) ? wristbands : [];
+    return allDocs.filter((w) => w.status === 'active').slice(0, 6);
+  }, [wristbands]);
 
   return (
-    <div className="max-w-2xl mx-auto space-y-5 tabular-nums">
-      {/* Minimal Station Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-[#0F172A] tracking-tight">
-            Redeem &amp; Top-Up Station
-          </h1>
-          <p className="text-xs text-[#64748B] mt-0.5">
-            Scan a guest wristband to view their attached tour, redeem passes, top up, or scan &amp; pay.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <select
-            value={station}
-            onChange={(e) => setStation(e.target.value as RefillStation)}
-            aria-label="Station location"
-            className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] outline-none focus:border-[#C2410C] cursor-pointer"
-          >
-            {STATIONS.map((st) => (
-              <option key={st} value={st}>
-                {st}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((s) => !s)}
-            title={soundEnabled ? 'Mute sound' : 'Unmute sound'}
-            className="h-9 w-9 rounded-xl border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#475569] flex items-center justify-center cursor-pointer transition-colors"
-          >
-            {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-          </button>
-
-          {!standalone && (
-            <a
-              href="/station"
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-xl border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-[#0F172A] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
-            >
-              <span>Fullscreen</span>
-              <ExternalLink className="h-3.5 w-3.5 text-[#64748B]" />
-            </a>
-          )}
-        </div>
-      </div>
-
-      {/* Inline Feedback Notice */}
-      {notice && (
-        <div
-          className={cn(
-            'rounded-2xl border px-4 py-3 flex items-start justify-between gap-3 text-xs',
-            notice.type === 'success' && 'bg-emerald-50 border-emerald-200 text-emerald-950',
-            notice.type === 'error' && 'bg-rose-50 border-rose-200 text-rose-950',
-            notice.type === 'warning' && 'bg-amber-50 border-amber-200 text-amber-950',
-            notice.type === 'info' && 'bg-[#F8FAFC] border-[#E2E8F0] text-[#0F172A]'
-          )}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            {notice.type === 'success' && <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />}
-            {notice.type === 'error' && <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />}
-            {notice.type === 'warning' && <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />}
-            {notice.type === 'info' && <Radio className="h-4 w-4 text-[#C2410C] shrink-0 mt-0.5" />}
-            <div className="min-w-0">
-              <p className="font-bold">{notice.title}</p>
-              <p className="opacity-85 mt-0.5">{notice.message}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="h-6 w-6 rounded-lg hover:bg-black/5 flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
+    <div className="w-full max-w-5xl mx-auto">
       {/* =====================================================================
-          STATE 1: READY TO SCAN (SIMPLE FORM — NO UNATTACHED LISTS)
+          STATE A: NO BAND SCANNED YET — SIMPLE BIG-BUTTON HERO (MOBILE & DESKTOP)
          ===================================================================== */}
-      {!scannedToken && (
-        <section className="bg-white rounded-2xl border border-[#EEF2F6] p-6 sm:p-8 space-y-6 shadow-2xs">
-          <div className="text-center space-y-2">
-            <div className="h-14 w-14 rounded-2xl bg-[#FDF4EF] text-[#C2410C] flex items-center justify-center mx-auto">
-              <Radio className="h-7 w-7" />
+      {!attachedBand ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 shadow-xs space-y-6">
+          {/* Clean Centered Heading */}
+          <div className="text-center max-w-lg mx-auto space-y-1.5">
+            <div className="flex items-center justify-center gap-2">
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-950 tracking-tight">
+                Band Reader
+              </h1>
+              {enforcePhysicalScanOnly && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-md">
+                  <Lock className="w-3 h-3" />
+                  Scan Required
+                </span>
+              )}
+              {embedded && onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
-            <h2 className="text-lg font-bold text-[#0F172A]">Scan Guest Wristband</h2>
-            <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-              Tap the wristband on the NFC reader or enter the Band ID below. Only the booking and points attached to that band will be shown.
+            <p className="text-sm text-slate-500 font-medium">
+              Tap a guest wristband to redeem bundled items, purchase with points, or top up on counter.
             </p>
           </div>
 
-          <div className="space-y-3 max-w-md mx-auto">
+          {/* BIG SIMPLE HERO BUTTONS: Tap Band Here + Scan QR Pass */}
+          <div className="max-w-xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-3.5">
             <button
               type="button"
-              onClick={() => startWebNfcListen('lookup')}
-              className={cn(
-                'w-full py-3.5 px-5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer',
-                isScanningNfc
-                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                  : 'bg-[#C2410C] hover:bg-[#9A3412] text-white'
-              )}
+              onClick={handleBigTapBandButton}
+              className={`md:col-span-8 rounded-2xl p-6 sm:p-7 border-2 transition-all cursor-pointer flex flex-col items-center justify-center gap-2.5 text-center shadow-xs ${
+                isWebNfcScanning
+                  ? 'bg-[#F0FDFA] border-[#0F766E] text-[#0F766E]'
+                  : 'bg-[#0F766E] border-[#0F766E] hover:bg-[#115E59] text-white'
+              }`}
             >
-              <ScanLine className="h-4 w-4" />
-              <span>{isScanningNfc ? 'Listening... Tap Band to Phone (Cancel)' : 'Tap NFC Band'}</span>
+              <div
+                className={`h-13 w-13 rounded-2xl flex items-center justify-center ${
+                  isWebNfcScanning ? 'bg-[#0F766E] text-white' : 'bg-white/15 text-white'
+                }`}
+              >
+                <ScanLine className="w-7 h-7" />
+              </div>
+              <div className="text-lg sm:text-xl font-bold tracking-tight">
+                {isWebNfcScanning ? 'Hold Wristband Near Phone...' : 'Tap Band Here'}
+              </div>
+              <p
+                className={`text-xs sm:text-sm font-medium ${
+                  isWebNfcScanning ? 'text-[#115E59]' : 'text-white/90'
+                }`}
+              >
+                {deviceCaps.supportsWebNfc
+                  ? 'Tap this button, then touch the guest NFC wristband'
+                  : 'Tap band on USB reader or scan QR pass'}
+              </p>
             </button>
 
-            <div className="flex items-center gap-3 text-[11px] text-[#94A3B8]">
-              <div className="h-px flex-1 bg-[#EEF2F6]" />
-              <span>or USB reader / Band ID</span>
-              <div className="h-px flex-1 bg-[#EEF2F6]" />
-            </div>
+            <button
+              type="button"
+              onClick={handleOpenQrCamera}
+              className="md:col-span-4 rounded-2xl p-5 sm:p-6 border-2 border-slate-200 bg-white hover:border-slate-900 text-slate-950 transition-all cursor-pointer flex flex-col items-center justify-center gap-2 text-center"
+            >
+              <div className="h-12 w-12 rounded-2xl bg-slate-100 text-slate-900 flex items-center justify-center">
+                <Camera className="w-6 h-6" />
+              </div>
+              <div className="text-base font-bold tracking-tight">Scan QR Pass</div>
+              <p className="text-xs font-medium text-slate-500">
+                Verify band via camera
+              </p>
+            </button>
+          </div>
+
+          {/* Status / Error / Manual Scan Fallback Bar */}
+          <div className="max-w-xl mx-auto space-y-3">
+            {scanHintNotice && !scanError && (
+              <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-medium text-center">
+                {scanHintNotice}
+              </div>
+            )}
+
+            {scanError && (
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>{scanError}</span>
+              </div>
+            )}
 
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                handleScanIdentifier(scanInput, 'manual');
+                handleAttachByScanPayload(scanInput);
               }}
-              className="flex items-center gap-2"
+              className="flex gap-2"
             >
               <input
                 ref={scanInputRef}
                 type="text"
-                autoFocus
                 value={scanInput}
-                onChange={(e) => setScanInput(e.target.value.toUpperCase())}
-                placeholder="Band ID (e.g. 1001 or #REF-A1)"
-                className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white focus:border-[#C2410C] px-3.5 py-2.5 text-sm font-mono font-semibold text-[#0F172A] outline-none transition-colors"
+                onChange={(e) => setScanInput(e.target.value)}
+                placeholder="Or enter Band UID / #Code..."
+                className="flex-1 px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E] tabular-nums"
+                autoFocus
               />
               <button
                 type="submit"
-                disabled={!scanInput.trim()}
-                className="px-4 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap transition-colors"
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold rounded-xl transition-colors cursor-pointer shrink-0"
               >
-                <span>Scan</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+                Open
               </button>
             </form>
-          </div>
-        </section>
-      )}
 
-      {/* =====================================================================
-          STATE 1B: SCANNED BAND HAS NO ATTACHED BOOKING
-         ===================================================================== */}
-      {scannedToken && !attachedBand && (
-        <section className="bg-white rounded-2xl border border-[#EEF2F6] p-6 sm:p-8 text-center space-y-4 shadow-2xs">
-          {isLookingUpRemote ? (
-            <p className="text-sm font-semibold text-[#64748B]">Looking up band {scannedToken.uid}...</p>
-          ) : (
-            <>
-              <div className="h-12 w-12 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto">
-                <AlertTriangle className="h-6 w-6" />
-              </div>
-              <div className="space-y-1">
-                <h2 className="text-base font-bold text-[#0F172A]">
-                  No Booking Attached to This Band
-                </h2>
-                <p className="text-xs text-[#64748B]">
-                  Scanned ID <span className="font-mono font-semibold text-[#0F172A]">{scannedToken.uid}</span> is not linked to an active guest booking yet.
+            {/* Quick Active Bands only for unrestricted Boss/Manager preview */}
+            {!enforcePhysicalScanOnly && activeBandsList.length > 0 && (
+              <div className="pt-2 text-center">
+                <p className="text-[11px] font-semibold text-slate-400 mb-2">
+                  Admin Quick Preview (Active Bands)
                 </p>
+                <div className="flex flex-wrap justify-center gap-1.5">
+                  {activeBandsList.map((b) => {
+                    const code = getBandCodeForDoc(b);
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => handleAttachByScanPayload(b.uid || code)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 bg-slate-50 hover:bg-teal-50 hover:border-teal-300 text-slate-700 transition-colors cursor-pointer tabular-nums"
+                      >
+                        {code} • {b.guestName?.split(' ')[0] || 'Guest'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* =====================================================================
+           STATE B: BAND SCANNED — SIMPLE 3-BUTTON ACTION WORKSPACE (MOBILE & DESKTOP)
+           ===================================================================== */
+        <div className="space-y-4">
+          {/* Guest & Band Summary Bar + 3 Big Mode Buttons: Redeem | Purchase | Top Up */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base sm:text-lg font-bold text-slate-950">
+                      {attachedBand.guestName || 'Caspla Guest'}
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200 tabular-nums">
+                      {getBandCodeForDoc(attachedBand)}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      {attachedBand.slotLabel || `${attachedBand.guestType || 'Adult'} #${attachedBand.slotIndex || 1}`}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {resolvedPackageData.packageTitle} • UID <span className="font-mono">{attachedBand.uid}</span>
+                  </p>
+                </div>
+              </div>
+
+              {/* Points Balance + Scan Next Band */}
+              <div className="flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                <div className="text-left sm:text-right">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Band Points
+                  </div>
+                  <div className="text-lg font-bold text-[#0F766E] tabular-nums leading-tight">
+                    {currentPointsBalance.toLocaleString()} Pts{' '}
+                    <span className="text-xs font-medium text-slate-500">
+                      ({formatPointsAsIdr(currentPointsBalance)})
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleResetBand}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 transition-colors cursor-pointer shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Scan Next</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Big 3-Button Mode Bar: Redeem | Purchase | Top Up */}
+            <div className="grid grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('redeem')}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 py-3.5 px-3 rounded-xl border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  activeTab === 'redeem'
+                    ? 'bg-[#0F766E] border-[#0F766E] text-white shadow-xs'
+                    : 'bg-white border-slate-200 text-slate-800 hover:border-slate-400'
+                }`}
+              >
+                <CheckCircle2 className="w-5 h-5 shrink-0" />
+                <span>Redeem</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('purchase')}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 py-3.5 px-3 rounded-xl border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  activeTab === 'purchase'
+                    ? 'bg-[#0F766E] border-[#0F766E] text-white shadow-xs'
+                    : 'bg-white border-slate-200 text-slate-800 hover:border-slate-400'
+                }`}
+              >
+                <ShoppingBag className="w-5 h-5 shrink-0" />
+                <span>Purchase</span>
+                {cartSummary.totalItems > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[11px] rounded-md tabular-nums ${
+                      activeTab === 'purchase'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-[#0F766E] text-white'
+                    }`}
+                  >
+                    {cartSummary.totalItems}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('topup')}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 py-3.5 px-3 rounded-xl border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  activeTab === 'topup'
+                    ? 'bg-[#0F766E] border-[#0F766E] text-white shadow-xs'
+                    : 'bg-white border-slate-200 text-slate-800 hover:border-slate-400'
+                }`}
+              >
+                <Coins className="w-5 h-5 shrink-0" />
+                <span>Top Up</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Feedback Banner */}
+          {actionFeedback && (
+            <div
+              className={`p-3.5 rounded-2xl border flex items-start justify-between gap-3 ${
+                actionFeedback.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-700'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {actionFeedback.type === 'error' ? (
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                )}
+                <div>
+                  <div className="text-xs sm:text-sm font-bold">{actionFeedback.title}</div>
+                  {actionFeedback.detail && (
+                    <div className="text-xs mt-0.5 opacity-90">{actionFeedback.detail}</div>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
-                onClick={resetForNextBand}
-                className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                onClick={() => setActionFeedback(null)}
+                className="text-xs font-semibold opacity-70 hover:opacity-100 cursor-pointer"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Scan Another Band</span>
+                Dismiss
               </button>
-            </>
+            </div>
           )}
-        </section>
-      )}
 
-      {/* =====================================================================
-          STATE 2: ATTACHED BOOKING & POINTS ONLY (REDEEM · TOP UP · SCAN & PAY)
-         ===================================================================== */}
-      {scannedToken && attachedBand && (
-        <div className="bg-white rounded-2xl border border-[#EEF2F6] shadow-2xs divide-y divide-[#EEF2F6] overflow-hidden">
-          {/* 1. Scanned Guest Identity + Scan Next */}
-          <div className="p-5 flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="text-lg font-bold text-[#0F172A] truncate">
-                  {attachedBand.guestName}
-                </h2>
-                <span
-                  className={cn(
-                    'text-xs font-semibold',
-                    attachedBand.isCancelled ? 'text-rose-600' : 'text-emerald-700'
-                  )}
-                >
-                  {attachedBand.isCancelled ? 'Cancelled' : 'Active Band'}
+          {/* =================================================================
+              MODE 1: REDEEM (Package Booked + Bundled Item List)
+             ================================================================= */}
+          {activeTab === 'redeem' && (
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+              <div className="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0 mt-0.5">
+                    <Package className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                      Package Booking • Bundled Items
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+                      {resolvedPackageData.packageTitle}
+                    </h3>
+                  </div>
+                </div>
+
+                <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-slate-200 text-slate-800 tabular-nums self-start sm:self-auto">
+                  {resolvedPackageData.redeemedCount} / {resolvedPackageData.totalCount} Redeemed
                 </span>
               </div>
-              <div className="text-xs text-[#64748B] mt-0.5 flex items-center gap-1.5 flex-wrap">
-                <span className="font-mono font-semibold text-[#0F172A]">{attachedBand.bandCode}</span>
-                <span aria-hidden="true">·</span>
-                <span>{attachedBand.slotLabel}</span>
-                {attachedBand.date && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{attachedBand.date}</span>
-                  </>
-                )}
-              </div>
-            </div>
 
-            <button
-              type="button"
-              onClick={resetForNextBand}
-              className="px-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F172A] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-            >
-              <RotateCcw className="h-3.5 w-3.5 text-[#64748B]" />
-              <span>Scan Next</span>
-            </button>
-          </div>
-
-          {/* 2. Attached Points Balance + Top Up Button + 1st-Station Coin Prompt */}
-          <div className="p-5 bg-[#F8FAFC]/70 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <div className="text-xs text-[#64748B] flex items-center gap-2">
-                  <span>Coins Balance</span>
-                  {!attachedBand.isCancelled && attachedBand.pointsBalance <= 50 && (
-                    <span className="text-amber-700 font-semibold">· Low balance</span>
-                  )}
-                </div>
-                <div className="flex items-baseline gap-2.5 mt-0.5">
-                  <span className="text-3xl font-bold text-[#0F172A] tracking-tight">
-                    {attachedBand.pointsBalance.toLocaleString()} Coins
-                  </span>
-                  <span className="text-xs text-[#64748B]">
-                    ({formatPrice(attachedBand.pointsBalance * POINT_VALUE_IDR)})
-                  </span>
-                </div>
-              </div>
-
-              {!attachedBand.isCancelled && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setRefillModal({
-                      open: true,
-                      initialAmount: 250,
-                      shortfallPoints: 0,
-                      pendingPay: null,
-                    })
-                  }
-                  className="px-4 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>Add Coins</span>
-                </button>
-              )}
-            </div>
-
-            {/* Step 4: Optional 1st-Station Prompt so guest can spend cashlessly inside */}
-            {!attachedBand.isCancelled && attachedBand.pointsBalance <= 50 && (
-              <div className="rounded-xl border border-[#F5D0BE] bg-[#FDF4EF] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-                <span className="text-[#9A3412] font-medium">
-                  {attachedBand.pointsBalance === 0
-                    ? '0 Coins loaded — ask guest if they want to add coins for cashless purchases inside.'
-                    : 'Low balance — offer quick top-up before entering the next station.'}
-                </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {[100, 250, 500].map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() =>
-                        setRefillModal({
-                          open: true,
-                          initialAmount: amt,
-                          shortfallPoints: 0,
-                          pendingPay: null,
-                        })
-                      }
-                      className="px-2.5 py-1 rounded-lg bg-white border border-[#F5D0BE] hover:border-[#C2410C] text-[#C2410C] font-semibold cursor-pointer transition-colors"
+              <div className="divide-y divide-slate-200">
+                {resolvedPackageData.bundledItems.map((item) => {
+                  const isProcessing = processingId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`p-4 sm:px-5 flex items-center justify-between gap-3 transition-colors ${
+                        item.isRedeemed ? 'bg-slate-50/70' : 'bg-white hover:bg-slate-50/50'
+                      }`}
                     >
-                      +{amt}
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div
+                          className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 mt-0.5 ${
+                            item.isRedeemed
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-teal-50 text-[#0F766E] border border-teal-200'
+                          }`}
+                        >
+                          {item.isRedeemed ? <Check className="w-3.5 h-3.5" /> : '•'}
+                        </div>
+                        <div className="min-w-0">
+                          <div
+                            className={`text-sm sm:text-base font-semibold ${
+                              item.isRedeemed ? 'text-slate-500 line-through' : 'text-slate-900'
+                            }`}
+                          >
+                            {item.label}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-500">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium text-[11px]">
+                              {item.category}
+                            </span>
+                            {item.isRedeemed && item.redeemedAt && (
+                              <span className="text-emerald-700 font-medium tabular-nums">
+                                Redeemed at{' '}
+                                {new Date(item.redeemedAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        {item.isRedeemed ? (
+                          <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Redeemed
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleRedeemBundledItem(item)}
+                            disabled={isProcessing}
+                            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {isProcessing ? (
+                              <>
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                <span>Redeeming...</span>
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>Redeem</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* =================================================================
+              MODE 2: PURCHASE (All Products by Category with Published Rate, Point Payment)
+             ================================================================= */}
+          {activeTab === 'purchase' && (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      Available Products (Published Rate)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Select products by category and process purchase using guest Band Points.
+                    </p>
+                  </div>
+                  <div className="relative w-full sm:w-60">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      placeholder="Search products..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('ALL')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+                      selectedCategory === 'ALL'
+                        ? 'bg-[#0F766E] text-white'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    All Categories
+                  </button>
+                  {CATEGORY_ORDER.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+                        selectedCategory === cat
+                          ? 'bg-[#0F766E] text-white'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {cat}
                     </button>
                   ))}
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* 3. Attached Booked Tour & Redeem Passes */}
-          <div className="p-5 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <span className="text-xs text-[#64748B] block">Attached Booked Tour</span>
-                <h3 className="text-sm font-bold text-[#0F172A] mt-0.5">
-                  {attachedBand.tourTitle}
-                  {attachedBand.packageName ? ` — ${attachedBand.packageName}` : ''}
-                </h3>
-              </div>
-              <Ticket className="h-4 w-4 text-[#C2410C] shrink-0 mt-1" />
-            </div>
-
-            {!attachedBand.isWritten && !attachedBand.isCancelled && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-                <span className="text-amber-900 font-medium">
-                  This wristband is not written yet. Write it before redeeming passes.
-                </span>
-                {onNavigateToWrite && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateToWrite(attachedBand.bookingId, attachedBand.uid)}
-                    className="px-3 py-1.5 rounded-lg bg-[#0F172A] text-white text-xs font-semibold shrink-0 cursor-pointer"
-                  >
-                    Write Band
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="divide-y divide-[#EEF2F6] border border-[#EEF2F6] rounded-xl overflow-hidden">
-              {/* Boat Passes */}
-              {pendingBoatPasses.map((leg) => {
-                const isDone = leg.status === 'redeemed';
-                return (
-                  <div
-                    key={leg.dir}
-                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-white text-xs"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Ship className={cn('h-4 w-4 shrink-0', isDone ? 'text-emerald-600' : 'text-[#C2410C]')} />
-                      <div className="min-w-0">
-                        <p className={cn('font-semibold truncate', isDone ? 'text-[#64748B]' : 'text-[#0F172A]')}>
-                          {leg.label}
-                        </p>
-                      </div>
-                    </div>
-                    {isDone ? (
-                      <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1 shrink-0">
-                        <Check className="h-3.5 w-3.5" />
-                        Redeemed
+              {cartSummary.totalItems > 0 && (
+                <div className="bg-white border-2 border-[#0F766E] rounded-2xl p-4 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <ShoppingBag className="w-4 h-4 text-[#0F766E]" />
+                      <span className="text-sm font-bold text-slate-900">
+                        Selected Purchase ({cartSummary.totalItems} item{cartSummary.totalItems > 1 ? 's' : ''})
                       </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={
-                          attachedBand.isCancelled ||
-                          !attachedBand.isWritten ||
-                          isProcessing === `boat-${leg.dir}`
-                        }
-                        onClick={() => handleRedeemBoatPass(leg.dir)}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                      >
-                        {isProcessing === `boat-${leg.dir}` ? '...' : 'Redeem'}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-
-              {/* Booked Activities / Meals */}
-              {attachedBand.entitlements.map((item) => {
-                const isDone = !item.active;
-                return (
-                  <div
-                    key={item.id}
-                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-white text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className={cn('font-semibold truncate', isDone ? 'text-[#64748B]' : 'text-[#0F172A]')}>
-                        {item.name}
-                      </p>
-                      <p className="text-[11px] text-[#64748B]">{item.category}</p>
                     </div>
-                    {isDone ? (
-                      <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1 shrink-0">
-                        <Check className="h-3.5 w-3.5" />
-                        Redeemed
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={
-                          attachedBand.isCancelled ||
-                          !attachedBand.isWritten ||
-                          isProcessing === `redeem-${item.id}`
-                        }
-                        onClick={() => handleRedeemEntitlement(item.id)}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                      >
-                        {isProcessing === `redeem-${item.id}` ? '...' : 'Redeem'}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 4. Scan & Pay Form (Deduct Points After Payment) */}
-          {!attachedBand.isCancelled && (
-            <div className="p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-[#0F172A]">Scan &amp; Pay (Deduct Points)</h3>
-                  <p className="text-xs text-[#64748B]">
-                    Enter amount or pick an item. Points deduct automatically upon confirmation.
-                  </p>
-                </div>
-                <label className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={requireTapToPay}
-                    onChange={(e) => {
-                      setRequireTapToPay(e.target.checked);
-                      setAwaitingPayTap(false);
-                    }}
-                    className="rounded border-slate-300 text-[#C2410C] focus:ring-[#C2410C] cursor-pointer"
-                  />
-                  <span>Tap band to confirm</span>
-                </label>
-              </div>
-
-              {/* Payment Approved Receipt */}
-              {paymentReceipt ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5">
-                      <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
-                      <div>
-                        <p className="text-xs font-semibold text-emerald-800">
-                          Payment Approved · {paymentReceipt.refId}
-                        </p>
-                        <p className="text-sm font-bold text-[#0F172A] mt-0.5">
-                          -{paymentReceipt.pointsDeducted.toLocaleString()} pts · {paymentReceipt.itemName}
-                        </p>
-                        <p className="text-xs text-[#475569] mt-0.5">
-                          Remaining balance:{' '}
-                          <strong className="text-[#0F172A]">
-                            {paymentReceipt.balanceAfter.toLocaleString()} pts
-                          </strong>{' '}
-                          ({formatPrice(paymentReceipt.balanceAfter * POINT_VALUE_IDR)})
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setPaymentReceipt(null)}
-                      className="px-3.5 py-2 rounded-lg bg-white border border-emerald-200 text-xs font-semibold text-[#0F172A] hover:bg-emerald-100/50 cursor-pointer transition-colors"
+                      onClick={() => setCartQty({})}
+                      className="text-xs font-semibold text-slate-500 hover:text-red-600 cursor-pointer"
                     >
-                      New Payment
-                    </button>
-                    <button
-                      type="button"
-                      onClick={resetForNextBand}
-                      className="px-3.5 py-2 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer transition-colors"
-                    >
-                      Scan Next Band
+                      Clear Selection
                     </button>
                   </div>
-                </div>
-              ) : (
-                <form onSubmit={handlePaySubmit} className="space-y-3.5">
-                  {/* Optional Quick Catalog Item Buttons */}
-                  {quickCatalogItems.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {quickCatalogItems.map((item) => {
-                        const selected = selectedCatalogItem?.id === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedCatalogItem(item);
-                              setPayItemName(item.name);
-                              setPayPointsInput(String(item.pointsCost));
-                              setAwaitingPayTap(false);
-                            }}
-                            className={cn(
-                              'px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer',
-                              selected
-                                ? 'bg-[#FDF4EF] border-[#C2410C] text-[#C2410C] font-semibold'
-                                : 'bg-white border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
-                            )}
-                          >
-                            {item.name} · {item.pointsCost} pts
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
 
-                  {/* Simple 2-Field Form: Amount (Points) + Item/Note */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {cartSummary.lines.map((line) => (
+                      <div
+                        key={line.product.id}
+                        className="flex items-center justify-between text-xs py-1 border-b border-slate-100 last:border-0"
+                      >
+                        <div className="font-medium text-slate-800 truncate pr-2">
+                          {line.qty}× {line.product.name}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                          <span className="text-slate-500">
+                            Rp {line.subtotalIdr.toLocaleString('id-ID')}
+                          </span>
+                          <span className="font-bold text-[#0F766E]">
+                            {line.subtotalPts.toLocaleString()} Pts
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <div>
-                      <label className="text-xs font-medium text-[#475569] block mb-1">
-                        Points to Charge (1 pt = Rp 1.000)
-                      </label>
-                      <div className="relative">
-                        <Coins className="h-4 w-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={payPointsInput}
-                          onChange={(e) => {
-                            setPayPointsInput(e.target.value);
-                            setSelectedCatalogItem(null);
-                            setAwaitingPayTap(false);
-                          }}
-                          placeholder="e.g. 50"
-                          className="w-full pl-9 pr-12 py-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white focus:border-[#C2410C] text-sm font-bold text-[#0F172A] outline-none transition-colors"
-                        />
-                        <span className="text-xs text-[#64748B] absolute right-3 top-1/2 -translate-y-1/2">
-                          pts
+                      <div className="text-xs text-slate-500">
+                        Total Published Rate:{' '}
+                        <strong className="text-slate-800 tabular-nums">
+                          Rp {cartSummary.totalPublishedIdr.toLocaleString('id-ID')}
+                        </strong>
+                      </div>
+                      <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
+                        Point Payment Required:{' '}
+                        <span className="text-[#0F766E]">
+                          {cartSummary.totalPoints.toLocaleString()} Pts
+                        </span>{' '}
+                        <span className="text-xs font-normal text-slate-500">
+                          (Band Balance: {currentPointsBalance.toLocaleString()} Pts)
                         </span>
                       </div>
                     </div>
 
-                    <div>
-                      <label className="text-xs font-medium text-[#475569] block mb-1">
-                        Item / Description (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={payItemName}
-                        onChange={(e) => setPayItemName(e.target.value)}
-                        placeholder="e.g. 2x Coconut, Fin Rental"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white focus:border-[#C2410C] text-sm text-[#0F172A] outline-none transition-colors"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Quick Amount Buttons */}
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {QUICK_PAY_AMOUNTS.map((amt) => (
+                    {hasEnoughPointsForPurchase ? (
                       <button
-                        key={amt}
+                        type="button"
+                        onClick={handleProcessPointPurchase}
+                        disabled={processingPurchase}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {processingPurchase ? (
+                          <>
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                            <span>Processing...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Coins className="w-4 h-4" />
+                            <span>
+                              Pay with Points (-{cartSummary.totalPoints.toLocaleString()} Pts)
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <button
                         type="button"
                         onClick={() => {
-                          setPayPointsInput(String(amt));
-                          setSelectedCatalogItem(null);
-                          setAwaitingPayTap(false);
+                          setTopUpPointsInput(String(pointsShortfall));
+                          setActiveTab('topup');
                         }}
-                        className={cn(
-                          'px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors',
-                          chargePoints === amt
-                            ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                            : 'bg-white text-[#334155] border-[#E2E8F0] hover:bg-[#F8FAFC]'
-                        )}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
                       >
-                        {amt} pts ({amt}k)
+                        <span>Top Up Shortfall (+{pointsShortfall.toLocaleString()} Pts)</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </button>
-                    ))}
+                    )}
                   </div>
 
-                  {/* Live Math Summary */}
-                  {chargePoints > 0 && (
-                    <div className="rounded-xl bg-[#F8FAFC] border border-[#EEF2F6] px-4 py-3 flex items-center justify-between gap-2 text-xs">
-                      <span className="text-[#64748B]">
-                        {attachedBand.pointsBalance.toLocaleString()} pts −{' '}
-                        <strong className="text-[#0F172A]">{chargePoints.toLocaleString()} pts</strong>{' '}
-                        ({formatPrice(chargePoints * POINT_VALUE_IDR)})
-                      </span>
-                      <span
-                        className={cn(
-                          'font-bold',
-                          isShortBalance ? 'text-rose-600' : 'text-emerald-700'
-                        )}
-                      >
-                        {isShortBalance
-                          ? `Short ${(chargePoints - attachedBand.pointsBalance).toLocaleString()} pts`
-                          : `Remaining: ${remainingAfterPay.toLocaleString()} pts`}
+                  {!hasEnoughPointsForPurchase && (
+                    <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+                      <span>
+                        Insufficient points on wristband! Guest needs{' '}
+                        <strong className="tabular-nums">{cartSummary.totalPoints.toLocaleString()} Pts</strong>{' '}
+                        but only has{' '}
+                        <strong className="tabular-nums">{currentPointsBalance.toLocaleString()} Pts</strong>{' '}
+                        (Short {pointsShortfall.toLocaleString()} Pts). Top up points first to complete purchase.
                       </span>
                     </div>
                   )}
+                </div>
+              )}
 
-                  {/* Waiting for Hardware Tap Banner */}
-                  {awaitingPayTap && (
-                    <div className="rounded-xl border border-[#F5D0BE] bg-[#FDF4EF] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 font-semibold text-[#C2410C]">
-                        <ScanLine className="h-4 w-4" />
-                        <span>Tap {attachedBand.bandCode} now to deduct {chargePoints} pts...</span>
+              {catalogLoading ? (
+                <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
+                  Loading published product catalog...
+                </div>
+              ) : productsGroupedByCategory.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
+                  No products match your filter.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {productsGroupedByCategory.map((group) => (
+                    <div
+                      key={group.category}
+                      className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
+                    >
+                      <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-md bg-[#0F766E] text-white text-[11px] font-bold">
+                            {group.category}
+                          </span>
+                          <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                            {group.label}
+                          </h4>
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          Published Rate • Point Cost
+                        </span>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            executePointDeduction(chargePoints, payItemName, selectedCatalogItem)
-                          }
-                          className="px-3 py-1.5 rounded-lg bg-[#C2410C] text-white font-semibold cursor-pointer"
-                        >
-                          Confirm Without Tap
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            nfcAbortRef.current?.abort();
-                            setIsScanningNfc(false);
-                            setAwaitingPayTap(false);
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] text-[#475569] font-semibold cursor-pointer"
-                        >
-                          Cancel
-                        </button>
+
+                      <div className="divide-y divide-slate-100">
+                        {group.items.map((prod) => {
+                          const qty = cartQty[prod.id] || 0;
+                          const publishedRateIdr = Number(
+                            prod.priceIdr || pointsToIdr(prod.pointsCost)
+                          );
+                          const ptsCost = Number(
+                            prod.pointsCost || idrToNfcCoins(publishedRateIdr)
+                          );
+
+                          return (
+                            <div
+                              key={prod.id}
+                              className={`p-3.5 sm:px-4 flex items-center justify-between gap-3 transition-colors ${
+                                qty > 0 ? 'bg-teal-50/40' : 'hover:bg-slate-50/60'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs sm:text-sm font-semibold text-slate-900">
+                                  {prod.name}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 mt-1 text-xs tabular-nums">
+                                  <span className="font-bold text-slate-800">
+                                    Published Rate: Rp {publishedRateIdr.toLocaleString('id-ID')}
+                                  </span>
+                                  <span className="text-slate-300">•</span>
+                                  <span className="px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 font-bold text-[11px]">
+                                    {ptsCost.toLocaleString()} Pts
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="shrink-0">
+                                {qty === 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateProductCartQty(prod.id, 1)}
+                                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl border border-[#0F766E] text-[#0F766E] hover:bg-[#0F766E] hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>Add</span>
+                                  </button>
+                                ) : (
+                                  <div className="inline-flex items-center gap-1.5 bg-white border border-[#0F766E] rounded-xl p-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => updateProductCartQty(prod.id, -1)}
+                                      className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Minus className="w-3.5 h-3.5" />
+                                    </button>
+                                    <span className="w-6 text-center text-xs font-bold text-slate-900 tabular-nums">
+                                      {qty}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateProductCartQty(prod.id, 1)}
+                                      className="w-7 h-7 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
-                  )}
-
-                  {/* Primary Action CTA */}
-                  <button
-                    type="submit"
-                    disabled={isProcessing === 'pay' || chargePoints <= 0}
-                    className={cn(
-                      'w-full py-3.5 px-5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
-                      isShortBalance
-                        ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                        : 'bg-[#C2410C] hover:bg-[#9A3412] text-white'
-                    )}
-                  >
-                    <Wallet className="h-4 w-4" />
-                    <span>
-                      {isProcessing === 'pay'
-                        ? 'Deducting Points...'
-                        : chargePoints <= 0
-                        ? 'Enter Points to Pay'
-                        : isShortBalance
-                        ? `Insufficient Points · Top Up +${(
-                            chargePoints - attachedBand.pointsBalance
-                          ).toLocaleString()} pts & Pay`
-                        : requireTapToPay
-                        ? `Scan Band & Pay (-${chargePoints.toLocaleString()} pts)`
-                        : `Pay & Deduct -${chargePoints.toLocaleString()} pts`}
-                    </span>
-                  </button>
-                </form>
+                  ))}
+                </div>
               )}
             </div>
           )}
-          {/* 5. Steps 8-10: Trip Finish — Return Band, Reimburse Remaining Coins, Clean & Mark Ready */}
-          <div className="p-4 sm:px-5 bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-[#0F172A]">Trip Finished? Return &amp; Clean Band</p>
-              <p className="text-[11px] text-[#64748B]">
-                {attachedBand.pointsBalance > 0
-                  ? `Reimburse remaining ${attachedBand.pointsBalance.toLocaleString()} Coins (${formatPrice(
-                      attachedBand.pointsBalance * POINT_VALUE_IDR
-                    )}), clean NFC data, and mark band Ready in stock.`
-                  : 'Clear NFC data and mark this wristband Ready for reuse in Band Stock.'}
-              </p>
+
+          {/* =================================================================
+              MODE 3: TOP UP (Top up guest points & accept payment on counter)
+             ================================================================= */}
+          {activeTab === 'topup' && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-5">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                    Counter Point Top-Up
+                  </div>
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+                    Top Up Guest Points & Accept Counter Payment
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Conversion rate: <strong>1 Point = Rp 1.000</strong>. Points are credited immediately to the scanned band.
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-2">
+                  1. Select or Enter Top-Up Points
+                </label>
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 mb-3">
+                  {QUICK_TOPUP_POINTS.map((pts) => {
+                    const active = parsedTopUpPoints === pts;
+                    return (
+                      <button
+                        key={pts}
+                        type="button"
+                        onClick={() => setTopUpPointsInput(String(pts))}
+                        className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer tabular-nums ${
+                          active
+                            ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
+                        }`}
+                      >
+                        <div className="text-xs sm:text-sm font-bold">+{pts.toLocaleString()} Pts</div>
+                        <div className={`text-[11px] ${active ? 'text-teal-100' : 'text-slate-500'}`}>
+                          Rp {(pts * 1000).toLocaleString('id-ID')}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Points to Add (Pts)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={topUpPointsInput}
+                      onChange={(e) => setTopUpPointsInput(e.target.value)}
+                      className="w-full px-3.5 py-2.5 text-sm font-bold border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0F766E] tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Counter Payment Amount Due (IDR)
+                    </label>
+                    <div className="w-full px-3.5 py-2.5 text-sm font-bold bg-slate-100 border border-slate-200 rounded-xl text-slate-900 tabular-nums">
+                      Rp {topUpAmountIdr.toLocaleString('id-ID')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-2">
+                  2. Counter Payment Method
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'Cash (IDR)', icon: Banknote },
+                      { id: 'QRIS', icon: QrCode },
+                      { id: 'Card / EDC', icon: CreditCard },
+                      { id: 'Bank Transfer', icon: Wallet },
+                    ] as const
+                  ).map(({ id, icon: Icon }) => {
+                    const active = counterPaymentMethod === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setCounterPaymentMethod(id)}
+                        className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                          active
+                            ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
+                            : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{id}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {counterPaymentMethod === 'Cash (IDR)' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Cash Received from Guest (Optional IDR)
+                      </label>
+                      <input
+                        type="number"
+                        value={cashReceivedInput}
+                        onChange={(e) => setCashReceivedInput(e.target.value)}
+                        placeholder={`e.g. ${topUpAmountIdr}`}
+                        className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Change Due to Guest
+                      </label>
+                      <div className="px-3 py-2 text-xs font-bold bg-white border border-slate-200 rounded-lg text-emerald-700 tabular-nums">
+                        Rp {cashChangeDueIdr.toLocaleString('id-ID')}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-3">
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Counter Receipt / Reference Note (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={counterReceiptNote}
+                    onChange={(e) => setCounterReceiptNote(e.target.value)}
+                    placeholder="e.g. Receipt # or EDC approval code"
+                    className="w-full px-3.5 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-xs text-slate-500 tabular-nums">
+                    Current Balance: <strong>{currentPointsBalance.toLocaleString()} Pts</strong>
+                    {' → '}New Balance:{' '}
+                    <strong className="text-[#0F766E]">
+                      {(currentPointsBalance + parsedTopUpPoints).toLocaleString()} Pts
+                    </strong>
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 tabular-nums">
+                    Collect on Counter: Rp {topUpAmountIdr.toLocaleString('id-ID')} ({counterPaymentMethod})
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {cartSummary.totalItems > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('purchase')}
+                      className="px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      Back to Purchase ({cartSummary.totalItems})
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleProcessCounterTopUp}
+                    disabled={processingTopUp || parsedTopUpPoints <= 0}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {processingTopUp ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Processing Top-Up...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        <span>
+                          Accept Payment & Top Up (+{parsedTopUpPoints.toLocaleString()} Pts)
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setReturnModalOpen(true)}
-              className="px-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-white hover:border-[#C2410C] hover:text-[#C2410C] text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Return, Reimburse &amp; Clean</span>
-            </button>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Mid-Trip Top-Up Modal (wired to same band + auto-completes pending payment on shortfall) */}
-      {attachedBand && (
-        <BandRefillModal
-          isOpen={refillModal.open}
-          onClose={() => setRefillModal({ open: false })}
-          guestName={attachedBand.guestName}
-          bandCode={attachedBand.bandCode}
-          bandDocId={attachedBand.bandDocId}
-          bandBookingId={attachedBand.bandBookingId}
-          bandSuffix={attachedBand.suffix}
-          uid={attachedBand.uid}
-          customerId={attachedBand.customerId}
-          bookingId={attachedBand.bookingId}
-          slotIndex={attachedBand.slotIndex}
-          slotLabel={attachedBand.slotLabel}
-          totalSlots={attachedBand.totalSlots}
-          phone={attachedBand.phone}
-          gtCode={attachedBand.gtCode}
-          tourTitle={attachedBand.tourTitle}
-          locker={attachedBand.locker}
-          entitlements={attachedBand.entitlements}
-          wristband={attachedBand.wristband}
-          currentPoints={attachedBand.pointsBalance}
-          initialAmount={refillModal.initialAmount}
-          shortfallPoints={refillModal.shortfallPoints}
-          pendingItem={
-            refillModal.pendingPay
-              ? {
-                  id: refillModal.pendingPay.catalogItem?.id || 'station-pay',
-                  itemId: refillModal.pendingPay.catalogItem?.itemId || 'station-pay',
-                  sourceCollection:
-                    refillModal.pendingPay.catalogItem?.sourceCollection || 'custom_menu',
-                  category: refillModal.pendingPay.catalogItem?.category || 'Activity',
-                  name: refillModal.pendingPay.itemName,
-                  priceIdr: refillModal.pendingPay.points * POINT_VALUE_IDR,
-                  pointsCost: refillModal.pendingPay.points,
-                }
-              : null
-          }
-          soundEnabled={soundEnabled}
-          onRefillComplete={(newBal, meta) => {
-            setNotice({
-              type: 'success',
-              title: `Added +${meta.addedPoints.toLocaleString()} Coins (${meta.paymentMethod})`,
-              message: `${attachedBand.bandCode} balance is now ${newBal.toLocaleString()} Coins.`,
-            });
-            if (meta.completePendingPurchase && refillModal.pendingPay) {
-              const target = refillModal.pendingPay;
-              executePointDeduction(target.points, target.itemName, target.catalogItem);
-            }
-          }}
-        />
-      )}
+      {/* Camera QR Pass Modal */}
+      {showQrModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-xl border border-slate-200">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Camera className="w-4 h-4 text-[#0F766E]" />
+                <span className="text-sm font-bold text-slate-900">Scan QR Pass</span>
+              </div>
+              <button
+                type="button"
+                onClick={closeQrScanner}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-      {/* Steps 8-10: End-of-Trip Return, Reimburse & Clean NFC Modal */}
-      {attachedBand && (
-        <BandReturnCleanModal
-          isOpen={returnModalOpen}
-          onClose={() => setReturnModalOpen(false)}
-          wristband={
-            attachedBand.wristband || {
-              id: attachedBand.bandDocId,
-              uid: attachedBand.uid,
-              bookingId: attachedBand.bookingId,
-              bandBookingId: attachedBand.bandBookingId,
-              bandSuffix: attachedBand.suffix,
-              bandCode: attachedBand.bandCode,
-              slotIndex: attachedBand.slotIndex,
-              totalSlots: attachedBand.totalSlots,
-              slotLabel: attachedBand.slotLabel,
-              guestName: attachedBand.guestName,
-              guestPhone: attachedBand.phone,
-              gtCode: attachedBand.gtCode,
-              customerId: attachedBand.customerId,
-              tourTitle: attachedBand.tourTitle,
-              paxCount: 1,
-              walletBalance: attachedBand.pointsBalance * POINT_VALUE_IDR,
-              pointsBalance: attachedBand.pointsBalance,
-              lockerNumber: attachedBand.locker,
-              status: 'active',
-            }
-          }
-          registeredBandId={attachedBand.uid}
-          station={station}
-          soundEnabled={soundEnabled}
-          onCompleted={(res) => {
-            resetForNextBand();
-            setNotice({
-              type: 'success',
-              title: `Band ${res.bandId} Cleaned & Ready for Reuse`,
-              message:
-                res.refundedCoins > 0
-                  ? `Reimbursed ${res.refundedCoins.toLocaleString()} Coins (${res.refundMethod}) and returned band to Available stock.`
-                  : 'NFC data cleared and band marked Available in Band Stock.',
-            });
-          }}
-        />
+            <div className="p-4 space-y-3">
+              <div className="rounded-xl overflow-hidden bg-slate-900 aspect-square flex items-center justify-center relative">
+                <video
+                  ref={qrVideoRef}
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover"
+                />
+              </div>
+
+              {qrCameraError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                  {qrCameraError}
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const val = scanInput.trim();
+                  if (val) {
+                    closeQrScanner();
+                    handleAttachByScanPayload(val);
+                  }
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={scanInput}
+                  onChange={(e) => setScanInput(e.target.value)}
+                  placeholder="Enter code from pass..."
+                  className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-xl"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-bold cursor-pointer"
+                >
+                  Open
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

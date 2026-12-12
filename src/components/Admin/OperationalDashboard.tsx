@@ -43,6 +43,7 @@ import {
 } from './nfcHubHelpers';
 import { calculateBandRevenueShare } from '../../plugins/PluginContext';
 import { isSimulatedBookingRecord } from '../../plugins/AccountingPlugin';
+import { evaluateBandRecognition } from '../../lib/commissionEngine';
 import {
   formatAccountingPrice,
   getDefaultAccountingCurrency,
@@ -207,13 +208,6 @@ export default function OperationalDashboard({
       let commissionEligibleIDR = 0;
       let redeemedBands = 0;
 
-      // Check 1-day post-trip no-show rule (consistent with accounting/payouts)
-      const isPastOneDayNoShow =
-        Boolean(tripYmd) &&
-        tripYmd < yesterdayYmd &&
-        b.status !== 'completed' &&
-        (b.paymentStatus === 'paid' || b.status === 'confirmed');
-
       for (const slot of slots) {
         const share = calculateBandRevenueShare(b, {
           bandBookingId: slot.bandBookingId,
@@ -222,15 +216,16 @@ export default function OperationalDashboard({
           slotLabel: slot.label,
           guestType: slot.guestType,
         });
+        const rec = evaluateBandRecognition(b, slot);
         grossIDR += share.bandGrossIDR;
-        if (slot.hasAnyRedemption || slot.redeemed || isPastOneDayNoShow) {
+        if (rec.isRecognized) {
           redeemedBands += 1;
           confirmedGrossIDR += share.bandGrossIDR;
           confirmedNetIDR += share.bandNetIDR;
-          commissionEligibleIDR += share.bandCommission;
+          commissionEligibleIDR += share.bandCommIDR;
         } else {
           pendingIDR += share.bandGrossIDR;
-          commissionPendingIDR += share.bandCommission;
+          commissionPendingIDR += share.bandCommIDR;
         }
       }
 
@@ -678,9 +673,9 @@ export default function OperationalDashboard({
     <div className="space-y-5 tabular-nums text-left">
       {/* Pending Delete Approvals Alert for Boss & Manager */}
       {isMgmt && pendingDeleteRequests.length > 0 && (
-        <div className="bg-white rounded-2xl border border-amber-200 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+        <div className="bg-red-50 rounded-2xl border border-red-200 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+            <div className="h-9 w-9 rounded-xl bg-white border border-red-200 text-red-600 flex items-center justify-center shrink-0">
               <ShieldAlert className="h-4.5 w-4.5" />
             </div>
             <div>
@@ -712,7 +707,7 @@ export default function OperationalDashboard({
             <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
               Business Summary
             </h2>
-            <span className="text-[11px] font-semibold text-[#C2410C] bg-[#FDF4EF] border border-[#F5D0BE] px-2.5 py-0.5 rounded-md">
+            <span className="text-[11px] font-semibold text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] px-2.5 py-0.5 rounded-md">
               {getRoleDisplayLabel(currentUserProfile?.role, currentUserProfile?.email)}
             </span>
             <span className="text-xs text-slate-400 hidden md:inline">· {todayFormatted}</span>
@@ -765,7 +760,7 @@ export default function OperationalDashboard({
                   {Math.abs(businessSummary.todayDeltaPct)}%
                 </span>
               </div>
-              <div className="text-2xl font-bold text-[#C2410C] tracking-tight mt-2 truncate">
+              <div className="text-xl font-bold text-[#0F766E] tracking-tight mt-2 truncate">
                 {formatAccountingPrice(businessSummary.todaySaleGross, currency)}
               </div>
               <p className="text-xs text-slate-500 mt-1">
@@ -799,7 +794,7 @@ export default function OperationalDashboard({
                   Redeemed
                 </span>
               </div>
-              <div className="text-2xl font-bold text-emerald-700 tracking-tight mt-2 truncate">
+              <div className="text-xl font-bold text-emerald-700 tracking-tight mt-2 truncate">
                 {formatAccountingPrice(businessSummary.confirmedNet, currency)}
               </div>
               <p className="text-xs text-slate-500 mt-1">
@@ -829,12 +824,12 @@ export default function OperationalDashboard({
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Pending Revenue
                 </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-red-50 text-red-700">
                   <Clock className="h-3 w-3" />
                   Unredeemed
                 </span>
               </div>
-              <div className="text-2xl font-bold text-amber-700 tracking-tight mt-2 truncate">
+              <div className="text-xl font-bold text-red-600 tracking-tight mt-2 truncate">
                 {formatAccountingPrice(businessSummary.pendingRevenue, currency)}
               </div>
               <p className="text-xs text-slate-500 mt-1">
@@ -865,7 +860,7 @@ export default function OperationalDashboard({
                 </span>
                 <TrendingUp className="h-3.5 w-3.5 text-slate-400" />
               </div>
-              <div className="text-2xl font-bold text-slate-900 tracking-tight mt-2 truncate">
+              <div className="text-xl font-bold text-slate-900 tracking-tight mt-2 truncate">
                 {formatAccountingPrice(businessSummary.totalGross, currency)}
               </div>
               <div className="h-9 w-full mt-1.5">
@@ -887,9 +882,9 @@ export default function OperationalDashboard({
                     <Area
                       type="monotone"
                       dataKey="gross"
-                      stroke="#C2410C"
+                      stroke="#0F766E"
                       strokeWidth={1.75}
-                      fill="#C2410C"
+                      fill="#0F766E"
                       fillOpacity={0.1}
                     />
                   </AreaChart>
@@ -983,7 +978,7 @@ export default function OperationalDashboard({
                       <button
                         type="button"
                         onClick={() => setDetailTopic({ kind: 'channel', channel: ch.id })}
-                        className="text-[11px] font-semibold text-slate-700 hover:text-[#C2410C] inline-flex items-center gap-0.5 cursor-pointer"
+                        className="text-[11px] font-semibold text-slate-700 hover:text-[#0F766E] inline-flex items-center gap-0.5 cursor-pointer"
                       >
                         <span>Details</span>
                         <ChevronRight className="h-3 w-3" />
@@ -1039,9 +1034,9 @@ export default function OperationalDashboard({
                 </div>
               </div>
 
-              <div className="rounded-xl bg-[#FDF4EF] border border-[#F5D0BE] px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="rounded-xl bg-[#F0FDFA] border border-[#99F6E4] px-3.5 py-2.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Coins className="h-4 w-4 text-[#C2410C] shrink-0" />
+                  <Coins className="h-4 w-4 text-[#0F766E] shrink-0" />
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-slate-900 truncate">
                       {todayRefills.count} Band Refills Today
@@ -1056,7 +1051,7 @@ export default function OperationalDashboard({
                   <button
                     type="button"
                     onClick={() => onNavigate('nfc-read')}
-                    className="px-2.5 py-1 rounded-lg bg-[#C2410C] hover:bg-[#9A3412] text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                    className="px-2.5 py-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-semibold cursor-pointer shrink-0"
                   >
                     Refill
                   </button>
@@ -1217,7 +1212,7 @@ export default function OperationalDashboard({
                     </div>
 
                     <div className="flex items-center gap-2.5 shrink-0">
-                      <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded-md">
                         {summary.written}/{summary.required} Bands
                       </span>
                       {canAccessMenu('nfc-write', currentUserProfile) && (
@@ -1310,7 +1305,7 @@ export default function OperationalDashboard({
                         b.status === 'confirmed' || b.status === 'completed'
                           ? 'bg-emerald-50 text-emerald-700'
                           : b.status === 'pending'
-                          ? 'bg-amber-50 text-amber-700'
+                          ? 'bg-red-50 text-red-700'
                           : 'bg-slate-100 text-slate-600'
                       )}
                     >
@@ -1355,7 +1350,7 @@ export default function OperationalDashboard({
             {/* Header */}
             <div className="px-6 py-5 border-b border-slate-100 flex items-start justify-between gap-3">
               <div>
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#C2410C]">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#0F766E]">
                   Business Summary Details
                 </span>
                 <h3 className="text-lg font-bold text-slate-900 mt-0.5">{drawerView.title}</h3>

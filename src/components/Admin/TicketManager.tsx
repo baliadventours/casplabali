@@ -789,7 +789,7 @@ export default function TicketManager() {
                       "text-[11px] font-semibold capitalize px-2 py-0.5 rounded border",
                       t.status === 'open' && "bg-blue-50 text-blue-700 border-blue-200",
                       t.status === 'replied' && "bg-brand-soft text-primary-hover border-brand-border",
-                      t.status === 'pending' && "bg-amber-50 text-amber-700 border-amber-200",
+                      t.status === 'pending' && "bg-red-50 text-red-700 border-red-200",
                       t.status === 'closed' && "bg-slate-100 text-slate-500 border-slate-200"
                     )}>
                       {t.status}

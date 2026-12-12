@@ -223,7 +223,7 @@ export default function GoogleAnalytics() {
 
     return [
       { name: 'Redeemed', value: redeemedCount, color: '#059669' },
-      { name: 'Confirmed', value: confirmedPendingCount, color: '#C2410C' },
+      { name: 'Confirmed', value: confirmedPendingCount, color: '#0F766E' },
       { name: 'Pending', value: awaitingCount, color: '#64748B' },
     ].filter((d) => d.value > 0);
   }, [bookings]);
@@ -455,7 +455,7 @@ export default function GoogleAnalytics() {
                   type="monotone"
                   dataKey="bookings"
                   name="Bookings"
-                  stroke="#C2410C"
+                  stroke="#0F766E"
                   strokeWidth={2}
                   fill="#FFEDD5"
                 />

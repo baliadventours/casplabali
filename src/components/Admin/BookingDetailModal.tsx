@@ -5,7 +5,7 @@ import { cn, resolvePackagePricing } from '../../lib/utils';
 import { Booking, Tour, BookingLog } from '../../types';
 import { COUNTRIES } from '../../constants';
 import { normalizeBookingSourceLabel, resolveCustomerIdFromBooking } from '../../plugins/PluginContext';
-import { canDirectDelete, isStaffDashboardRole } from '../../lib/rbac';
+import { canDirectDelete, canRedeemBand, normalizeRole, NormalizedRole } from '../../lib/rbac';
 import NfcWriteView from './NfcWriteView';
 import NfcReadView from './NfcReadView';
 import { getBookingNfcSummary, StoredWristbandDoc } from './nfcHubHelpers';
@@ -31,6 +31,7 @@ interface BookingDetailModalProps {
   updateBookingStatus: (id: string, status: any) => Promise<void>;
   formatPrice: (price: number) => string;
   userRole?: string;
+  effectiveRole?: NormalizedRole;
   loadingStates?: any;
   onAssignGuide?: (booking: Booking) => void;
 }
@@ -52,6 +53,7 @@ const BookingDetailModal = ({
   updateBookingStatus,
   formatPrice,
   userRole,
+  effectiveRole,
   loadingStates = {},
   onAssignGuide
 }: BookingDetailModalProps) => {
@@ -64,14 +66,18 @@ const BookingDetailModal = ({
 
   if (!booking) return null;
 
-  const canManageBooking = isStaffDashboardRole(userRole) && userRole !== 'supplier' && userRole !== 'agent';
-  const allowDirectDelete = canDirectDelete(userRole);
+  const resolvedRole: NormalizedRole = effectiveRole || normalizeRole(userRole);
+  const canManageBooking =
+    resolvedRole === 'boss' || resolvedRole === 'manager' || resolvedRole === 'reservation';
+  const canWriteBands = canManageBooking;
+  const canRedeemBands = canRedeemBand(resolvedRole);
+  const allowDirectDelete = canDirectDelete(resolvedRole);
   const isAdmin = canManageBooking;
   const customerId = booking.customerId || resolveCustomerIdFromBooking(booking);
   const nfcSummary = getBookingNfcSummary(booking, wristbands);
   const isCancelled = booking.status === 'cancelled';
-  const canWriteBooking = !isCancelled && !nfcSummary.allWritten;
-  const canRedeemBooking = !isCancelled && nfcSummary.slots.some((s) => s.written && !s.redeemed);
+  const canWriteBooking = canWriteBands && !isCancelled && !nfcSummary.allWritten;
+  const canRedeemBooking = canRedeemBands && !isCancelled && nfcSummary.slots.some((s) => s.written && !s.redeemed);
   const firstUnwrittenSlot = nfcSummary.slots.find((s) => !s.written) || nfcSummary.slots[0];
   const firstUnredeemedSlot =
     nfcSummary.slots.find((s) => s.written && !s.redeemed) || null;
@@ -318,60 +324,68 @@ const BookingDetailModal = ({
 
               {/* Quick Operations Bar inside Details */}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-1">
-                  <button
-                    type="button"
-                    disabled={!canWriteBooking}
-                    onClick={() => canWriteBooking && setNfcWriteSlot(firstUnwrittenSlot?.slotIndex || 1)}
-                    title={
-                      canWriteBooking
-                        ? `Write NFC bands (${nfcSummary.written}/${nfcSummary.required})`
-                        : 'All bands written'
-                    }
-                    className={cn(
-                      "px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors tabular-nums",
-                      canWriteBooking
-                        ? "bg-primary text-white hover:bg-primary-hover cursor-pointer"
-                        : "bg-slate-100 text-slate-400 cursor-not-allowed"
+                {(canWriteBands || canRedeemBands) && (
+                  <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-1">
+                    {canWriteBands && (
+                      <button
+                        type="button"
+                        disabled={!canWriteBooking}
+                        onClick={() => canWriteBooking && setNfcWriteSlot(firstUnwrittenSlot?.slotIndex || 1)}
+                        title={
+                          canWriteBooking
+                            ? `Write NFC bands (${nfcSummary.written}/${nfcSummary.required})`
+                            : 'All bands written'
+                        }
+                        className={cn(
+                          "px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors tabular-nums",
+                          canWriteBooking
+                            ? "bg-primary text-white hover:bg-primary-hover cursor-pointer"
+                            : "bg-slate-100 text-slate-400 cursor-not-allowed"
+                        )}
+                      >
+                        <LucideIcons.PenTool className="h-3.5 w-3.5" />
+                        <span>Write ({nfcSummary.written}/{nfcSummary.required})</span>
+                      </button>
                     )}
-                  >
-                    <LucideIcons.PenTool className="h-3.5 w-3.5" />
-                    <span>Write ({nfcSummary.written}/{nfcSummary.required})</span>
-                  </button>
 
-                  <span className="text-slate-300 text-xs select-none">|</span>
-
-                  <button
-                    type="button"
-                    disabled={!canRedeemBooking}
-                    onClick={() =>
-                      canRedeemBooking &&
-                      setNfcRedeemTarget({
-                        slotIndex: firstUnredeemedSlot?.slotIndex || 1,
-                        suffix: firstUnredeemedSlot?.suffix,
-                        uid: firstUnredeemedSlot?.uid,
-                      })
-                    }
-                    title={
-                      canRedeemBooking
-                        ? `Redeem written NFC bands (${nfcSummary.redeemed}/${nfcSummary.written} written)`
-                        : nfcSummary.written === 0
-                        ? 'Write NFC band first before redeeming'
-                        : nfcSummary.allRedeemed
-                        ? 'All bands redeemed'
-                        : 'Write remaining NFC bands before redeeming'
-                    }
-                    className={cn(
-                      "px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors tabular-nums",
-                      canRedeemBooking
-                        ? "bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
-                        : "bg-slate-100 text-slate-400 cursor-not-allowed"
+                    {canWriteBands && canRedeemBands && (
+                      <span className="text-slate-300 text-xs select-none">|</span>
                     )}
-                  >
-                    <LucideIcons.CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>Redeem ({nfcSummary.redeemed}/{nfcSummary.required})</span>
-                  </button>
-                </div>
+
+                    {canRedeemBands && (
+                      <button
+                        type="button"
+                        disabled={!canRedeemBooking}
+                        onClick={() =>
+                          canRedeemBooking &&
+                          setNfcRedeemTarget({
+                            slotIndex: firstUnredeemedSlot?.slotIndex || 1,
+                            suffix: firstUnredeemedSlot?.suffix,
+                            uid: firstUnredeemedSlot?.uid,
+                          })
+                        }
+                        title={
+                          canRedeemBooking
+                            ? `Redeem written NFC bands (${nfcSummary.redeemed}/${nfcSummary.written} written)`
+                            : nfcSummary.written === 0
+                            ? 'Front desk must pair NFC wristband first before redeeming'
+                            : nfcSummary.allRedeemed
+                            ? 'All bands redeemed'
+                            : 'All written bands already redeemed'
+                        }
+                        className={cn(
+                          "px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors tabular-nums",
+                          canRedeemBooking
+                            ? "bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                            : "bg-slate-100 text-slate-400 cursor-not-allowed"
+                        )}
+                      >
+                        <LucideIcons.CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>Redeem ({nfcSummary.redeemed}/{nfcSummary.required})</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <button
                   type="button"
@@ -416,7 +430,7 @@ const BookingDetailModal = ({
                             updateBookingStatus(booking.id, nextStatus);
                           }
                         }}
-                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none"
+                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         <option value="pending">Pending</option>
                         <option value="confirmed">Confirmed</option>
@@ -431,7 +445,7 @@ const BookingDetailModal = ({
                         disabled={!isAdmin}
                         value={booking.paymentStatus || 'pending'}
                         onChange={e => setBooking({ ...booking, paymentStatus: e.target.value as any })}
-                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none"
+                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         <option value="pending">Pending</option>
                         <option value="paid">Paid</option>
@@ -445,7 +459,7 @@ const BookingDetailModal = ({
                         <span className="text-xs font-semibold text-slate-800 truncate">
                           {booking.assignedGuideName || 'Unassigned'}
                         </span>
-                        {onAssignGuide && (
+                        {isAdmin && onAssignGuide && (
                           <button
                             type="button"
                             onClick={() => onAssignGuide(booking)}
@@ -468,8 +482,8 @@ const BookingDetailModal = ({
                   </div>
                   <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden tabular-nums">
                     {nfcSummary.slots.map((slot) => {
-                      const slotCanWrite = !isCancelled && !slot.written;
-                      const slotCanRedeem = !isCancelled && slot.written && !slot.redeemed;
+                      const slotCanWrite = canWriteBands && !isCancelled && !slot.written;
+                      const slotCanRedeem = canRedeemBands && !isCancelled && slot.written && !slot.redeemed;
                       return (
                         <div
                           key={slot.bandBookingId}
@@ -487,7 +501,9 @@ const BookingDetailModal = ({
                             <div className="text-[11px] text-slate-500 mt-0.5 truncate">
                               {slot.written
                                 ? `Written${slot.uid ? ` · ${slot.uid}` : ''}`
-                                : 'Not written yet — write band to enable redeem'}
+                                : canWriteBands
+                                ? 'Not written yet — write band to enable redeem'
+                                : 'Not written yet — reservation pairing required'}
                               {' · '}
                               {slot.redeemed
                                 ? 'Redeemed'
@@ -498,47 +514,53 @@ const BookingDetailModal = ({
                           </div>
 
                           <div className="inline-flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={!slotCanWrite}
-                              onClick={() => slotCanWrite && setNfcWriteSlot(slot.slotIndex)}
-                              className={cn(
-                                "px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors",
-                                slotCanWrite
-                                  ? "bg-primary hover:bg-primary-hover text-white cursor-pointer"
-                                  : "bg-slate-100 text-slate-400 border border-slate-200/70 cursor-not-allowed"
-                              )}
-                            >
-                              Write
-                            </button>
-                            <span className="text-slate-300 text-xs select-none">|</span>
-                            <button
-                              type="button"
-                              disabled={!slotCanRedeem}
-                              title={
-                                !slot.written
-                                  ? 'Write NFC wristband first before redeeming'
-                                  : slot.redeemed
-                                  ? 'Band already redeemed'
-                                  : `Redeem ${slot.label}`
-                              }
-                              onClick={() =>
-                                slotCanRedeem &&
-                                setNfcRedeemTarget({
-                                  slotIndex: slot.slotIndex,
-                                  suffix: slot.suffix,
-                                  uid: slot.uid,
-                                })
-                              }
-                              className={cn(
-                                "px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors",
-                                slotCanRedeem
-                                  ? "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-                                  : "bg-slate-100 text-slate-400 border border-slate-200/70 cursor-not-allowed"
-                              )}
-                            >
-                              Redeem
-                            </button>
+                            {canWriteBands && (
+                              <button
+                                type="button"
+                                disabled={!slotCanWrite}
+                                onClick={() => slotCanWrite && setNfcWriteSlot(slot.slotIndex)}
+                                className={cn(
+                                  "px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors",
+                                  slotCanWrite
+                                    ? "bg-primary hover:bg-primary-hover text-white cursor-pointer"
+                                    : "bg-slate-100 text-slate-400 border border-slate-200/70 cursor-not-allowed"
+                                )}
+                              >
+                                Write
+                              </button>
+                            )}
+                            {canWriteBands && canRedeemBands && (
+                              <span className="text-slate-300 text-xs select-none">|</span>
+                            )}
+                            {canRedeemBands && (
+                              <button
+                                type="button"
+                                disabled={!slotCanRedeem}
+                                title={
+                                  !slot.written
+                                    ? 'Reservation desk must pair NFC wristband first'
+                                    : slot.redeemed
+                                    ? 'Band already redeemed'
+                                    : `Redeem ${slot.label}`
+                                }
+                                onClick={() =>
+                                  slotCanRedeem &&
+                                  setNfcRedeemTarget({
+                                    slotIndex: slot.slotIndex,
+                                    suffix: slot.suffix,
+                                    uid: slot.uid,
+                                  })
+                                }
+                                className={cn(
+                                  "px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors",
+                                  slotCanRedeem
+                                    ? "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                                    : "bg-slate-100 text-slate-400 border border-slate-200/70 cursor-not-allowed"
+                                )}
+                              >
+                                Redeem
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -844,7 +866,7 @@ const BookingDetailModal = ({
           </motion.div>
 
           {/* Clean NFC Write Modal triggered directly from Booking Details */}
-          {nfcWriteSlot !== null && (
+          {canWriteBands && nfcWriteSlot !== null && (
             <div
               className="fixed inset-0 z-[220] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
               onClick={() => setNfcWriteSlot(null)}
@@ -866,6 +888,7 @@ const BookingDetailModal = ({
                 <NfcWriteView
                   bookings={allBookingsForNfc}
                   wristbands={wristbands}
+                  effectiveRole={resolvedRole}
                   initialBookingId={booking.id}
                   initialSlotIndex={nfcWriteSlot}
                   focusedBookingOnly
@@ -876,7 +899,7 @@ const BookingDetailModal = ({
           )}
 
           {/* Clean NFC Redeem / Read Modal triggered directly from Booking Details */}
-          {nfcRedeemTarget !== null && (
+          {canRedeemBands && nfcRedeemTarget !== null && (
             <div
               className="fixed inset-0 z-[220] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
               onClick={() => setNfcRedeemTarget(null)}
@@ -905,15 +928,20 @@ const BookingDetailModal = ({
                 <NfcReadView
                   bookings={allBookingsForNfc}
                   wristbands={wristbands}
+                  effectiveRole={resolvedRole}
                   initialBookingId={booking.id}
                   initialSlotIndex={nfcRedeemTarget.slotIndex}
                   initialSuffix={nfcRedeemTarget.suffix}
                   initialUid={nfcRedeemTarget.uid}
-                  onNavigateToWrite={() => {
-                    const slot = nfcRedeemTarget.slotIndex;
-                    setNfcRedeemTarget(null);
-                    setNfcWriteSlot(slot);
-                  }}
+                  onNavigateToWrite={
+                    canWriteBands
+                      ? () => {
+                          const slot = nfcRedeemTarget.slotIndex;
+                          setNfcRedeemTarget(null);
+                          setNfcWriteSlot(slot);
+                        }
+                      : undefined
+                  }
                 />
               </div>
             </div>

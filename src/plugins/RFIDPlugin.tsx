@@ -38,6 +38,7 @@ import {
   RfidEntitlementItem,
   issueRfidAndSyncBookingToLedger,
   recognizeBookingRevenueOnRedeem,
+  recordNfcLedgerEvent,
   normalizeBookingSourceLabel,
 } from './PluginContext';
 import CasplaFastboatGate from '../components/Admin/CasplaFastboatGate';
@@ -47,6 +48,14 @@ import CasplaReportingSuite from '../components/Admin/CasplaReportingSuite';
 import RfidHardwareWriterModal from '../components/Admin/RfidHardwareWriterModal';
 import EntitySearchCombobox from '../components/Admin/EntitySearchCombobox';
 import { useEntityDirectory } from '../lib/useEntityDirectory';
+import { toIDR } from '../components/Admin/Accounting/accountingTypes';
+import {
+  getBandCoinBalance,
+  getNfcDateKey,
+  getNfcMonthKey,
+  idrToNfcCoins,
+  NFC_COIN_VALUE_IDR,
+} from '../components/Admin/nfcHubHelpers';
 
 interface RFIDPluginProps {
   bookings: Booking[];
@@ -303,6 +312,28 @@ export default function RFIDPlugin({ bookings }: RFIDPluginProps) {
       }).catch(() => {});
     }
 
+    if (target.sourceBookingId && target.sourceBookingId !== band.bookingId) {
+      const extraBookingId = target.sourceBookingId;
+      await updateDoc(doc(db, 'bookings', extraBookingId), {
+        redeemed: true,
+        redeemedAt: nowIso,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      await recognizeBookingRevenueOnRedeem(extraBookingId, {
+        rfidUid: band.uid,
+        redeemedBy: 'Staff Terminal #1',
+        redeemedAt: nowIso,
+        redeemedItemName: target.name,
+        bandDocId: band.id,
+        bandBookingId: target.sourceBandBookingId || `${extraBookingId}-A1`,
+        bandSuffix: 'A1',
+        bandCode: target.sourceBandCode || `#${extraBookingId.slice(-6).toUpperCase()}-A1`,
+        slotIndex: 1,
+        slotLabel: 'Adult #1',
+        guestType: 'Adult',
+      }).catch(() => {});
+    }
+
     setLastTapFeedback({
       status: 'success',
       title: `SCANNED & MARKED INACTIVE: ${target.name.toUpperCase()}`,
@@ -339,22 +370,71 @@ export default function RFIDPlugin({ bookings }: RFIDPluginProps) {
   // Removed simulator checkpoint handler in favor of real entitlement & hardware RFID writing
 
   const handleTopUpBand = async (band: RfidWristband, amount: number) => {
-    const nextBalance = Number((band.walletBalance + amount).toFixed(2));
+    const amountIDR = toIDR(amount);
+    const addedCoins = idrToNfcCoins(amountIDR);
+    if (addedCoins <= 0) return;
+    const currentCoins = getBandCoinBalance(band as any);
+    const nextCoins = currentCoins + addedCoins;
+    const nextWalletIDR = nextCoins * NFC_COIN_VALUE_IDR;
+    const nowIso = new Date().toISOString();
+    const bandAny = band as any;
+    const bandCode =
+      bandAny.bandCode || (band.bookingId ? `#${band.bookingId.slice(-6).toUpperCase()}-A1` : band.uid);
+
     await updateDoc(doc(db, 'rfid_wristbands', band.id), {
-      walletBalance: nextBalance,
+      pointsBalance: nextCoins,
+      walletBalance: nextWalletIDR,
+      lastActionAt: nowIso,
+      lastActionSummary: `Top-Up +${addedCoins} coins`,
+      updatedAt: serverTimestamp(),
+    });
+    await addDoc(collection(db, 'nfc_transactions'), {
+      dateTime: nowIso,
+      dateKey: getNfcDateKey(nowIso),
+      monthKey: getNfcMonthKey(nowIso),
+      category: 'MANUAL_TOPUP',
+      gtCode: bandAny.gtCode || '',
+      phone: band.guestPhone || '',
+      nfcCardId: band.uid,
+      bandDocId: band.id,
+      bandBookingId: bandAny.bandBookingId || band.bookingId || band.id,
+      bandCode,
+      bookingId: band.bookingId || '',
+      guestName: band.guestName,
+      merchant: 'Admin Cashless Desk',
+      points: addedCoins,
+      pointsAfter: nextCoins,
+      gtRefNumber: bandCode,
+      status: 'SUCCESSFUL',
+      remarks: `Desk Top-Up +${addedCoins.toLocaleString()} Coins`,
+      staffName: 'Admin Cashless Desk',
     });
     await addDoc(collection(db, 'rfid_logs'), {
       uid: band.uid,
+      bandDocId: band.id,
+      bandCode,
+      bookingId: band.bookingId || '',
       customerId: band.customerId || '',
       guestName: band.guestName,
       checkpoint: 'Admin Cashless Desk',
-      actionType: 'WALLET_TOPUP',
-      amountDelta: amount,
-      balanceAfter: nextBalance,
+      actionType: 'POINTS_TOPUP',
+      amountDelta: addedCoins,
+      balanceAfter: nextCoins,
       result: 'APPROVED',
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
+      dateKey: getNfcDateKey(nowIso),
+      monthKey: getNfcMonthKey(nowIso),
       createdAt: serverTimestamp(),
     });
+    await recordNfcLedgerEvent({
+      id: `rfid_desk_topup_${band.id}_${Date.now()}`,
+      bookingId: band.bookingId,
+      bandCode,
+      guestName: band.guestName,
+      kind: 'topup',
+      amountIDR: addedCoins * NFC_COIN_VALUE_IDR,
+      description: `Admin Desk Coin Top-Up: ${band.guestName} (+${addedCoins.toLocaleString()} Coins)`,
+    }).catch(() => {});
   };
 
   const handleToggleFreezeBand = async (band: RfidWristband) => {

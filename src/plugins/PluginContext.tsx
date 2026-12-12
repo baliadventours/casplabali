@@ -11,6 +11,7 @@ import {
   deleteDoc,
   query,
   where,
+  runTransaction,
   serverTimestamp,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -24,6 +25,7 @@ import {
   resolveBandGuestTypeAndNumber,
 } from '../components/Admin/nfcHubHelpers';
 import { evaluateBandRecognition } from '../lib/commissionEngine';
+import { CASPLA_V31_PARSED_IMPORT, deriveBundledRedeemableItems } from '../lib/casplaPdfCatalogData';
 
 export type PluginId = 'accounting' | 'crm' | 'kiosk' | 'rfid' | 'pos' | 'ota';
 
@@ -43,11 +45,17 @@ export interface RfidEntitlementItem {
   id: string;
   name: string;
   category: 'Activity' | 'Add-On' | 'Extra' | 'Transport' | 'Meal';
+  checkpointCategory?: string;
+  sequence?: number;
   quantity: number;
   active: boolean; // true = Ready to scan; false = Inactive (already taken/scanned by staff)
   status: 'active' | 'inactive';
   scannedAt?: string;
   scannedBy?: string;
+  /** Optional link to an extra POS booking so redeeming this entitlement recognizes that booking's revenue & commission */
+  sourceBookingId?: string;
+  sourceBandBookingId?: string;
+  sourceBandCode?: string;
 }
 
 export interface PluginDefinition {
@@ -293,10 +301,124 @@ export function normalizeBookingSourceLabel(rawSource?: string, paymentMethod?: 
  * Each entitlement starts as `active: true, status: 'active'`.
  * When staff scan the RFID wristband for that item, it becomes `active: false, status: 'inactive'`.
  */
+export interface CatalogCheckpointSource {
+  id?: string;
+  itemId?: string;
+  name?: string;
+  title?: string;
+  redeemableItems?: Array<{
+    id?: string;
+    label: string;
+    redeemable?: boolean;
+    category?: string;
+    order?: number;
+  }>;
+  packages?: Array<{
+    name?: string;
+    redeemableItems?: Array<{
+      id?: string;
+      label: string;
+      redeemable?: boolean;
+      category?: string;
+      order?: number;
+    }>;
+  }>;
+}
+
+function mapCheckpointCategory(
+  rawCat?: string,
+  fallbackCat: RfidEntitlementItem['category'] = 'Activity'
+): RfidEntitlementItem['category'] {
+  if (!rawCat) return fallbackCat;
+  const c = rawCat.toLowerCase();
+  if (c === 'meal') return 'Meal';
+  if (c === 'transport' || c === 'gate') return 'Transport';
+  if (c === 'equipment' || c === 'add-on' || c === 'addon') return 'Add-On';
+  if (c === 'activity') return 'Activity';
+  return fallbackCat;
+}
+
+function resolveCheckpointsForBookedItem(
+  itemId: string | undefined,
+  title: string | undefined,
+  packageName: string | undefined,
+  directCheckpoints: any[] | undefined,
+  catalogProducts?: CatalogCheckpointSource[],
+  itemCategory: string = 'tour'
+) {
+  if (Array.isArray(directCheckpoints) && directCheckpoints.length > 0) {
+    const validDirect = directCheckpoints
+      .filter((c) => c && c.label && c.redeemable !== false)
+      .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+    if (
+      validDirect.length > 1 ||
+      (validDirect.length === 1 &&
+        String(validDirect[0].label || '').trim().toLowerCase() !== String(title || '').trim().toLowerCase())
+    ) {
+      return validDirect;
+    }
+  }
+
+  const normId = String(itemId || '').trim();
+  const normTitle = String(title || '').trim().toLowerCase();
+  const match = Array.isArray(catalogProducts)
+    ? catalogProducts.find(
+        (cp) =>
+          (normId && (cp.itemId === normId || cp.id === normId)) ||
+          (normTitle &&
+            ((cp.title || '').trim().toLowerCase() === normTitle ||
+              (cp.name || '').trim().toLowerCase() === normTitle))
+      )
+    : undefined;
+
+  if (match) {
+    const pkgMatch =
+      packageName && Array.isArray(match.packages)
+        ? match.packages.find(
+            (p) => (p.name || '').trim().toLowerCase() === packageName.trim().toLowerCase()
+          )
+        : undefined;
+    const sourceList =
+      Array.isArray(pkgMatch?.redeemableItems) && pkgMatch!.redeemableItems!.length > 0
+        ? pkgMatch!.redeemableItems!
+        : Array.isArray(match.redeemableItems)
+        ? match.redeemableItems
+        : [];
+    const filteredSource = sourceList
+      .filter((c) => c && c.label && c.redeemable !== false)
+      .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+    if (filteredSource.length > 1) {
+      return filteredSource;
+    }
+  }
+
+  // Fallback for Tour / Package bookings: check built-in Caspla PDF catalog or derive bundled items
+  const isTourOrPackage =
+    itemCategory === 'tour' ||
+    /package|tour|trip|safari|penida|explorer|escape|d1|1d|2d|3d/i.test(`${title || ''} ${packageName || ''}`);
+
+  if (isTourOrPackage) {
+    const pdfMatch = CASPLA_V31_PARSED_IMPORT.tours.find(
+      (t) =>
+        (normId && t.id === normId) ||
+        (normTitle && t.title.trim().toLowerCase() === normTitle)
+    );
+    if (pdfMatch && Array.isArray(pdfMatch.redeemableItems) && pdfMatch.redeemableItems.length > 0) {
+      return pdfMatch.redeemableItems;
+    }
+    return deriveBundledRedeemableItems(
+      `${title || ''} ${packageName || ''}`.trim(),
+      pdfMatch?.inclusions
+    );
+  }
+
+  return [];
+}
+
 export function buildEntitlementsFromBooking(
   booking: Partial<Booking>,
   extraStrings?: string[],
-  options?: { perBand?: boolean }
+  options?: { perBand?: boolean; catalogProducts?: CatalogCheckpointSource[] }
 ): RfidEntitlementItem[] {
   const perBand = Boolean(options?.perBand);
   const pax = perBand
@@ -304,6 +426,7 @@ export function buildEntitlementsFromBooking(
     : Number(booking.participants?.adults || 1) + Number(booking.participants?.children || 0);
   const items: RfidEntitlementItem[] = [];
   const seenKeys = new Set<string>();
+  let sequenceCounter = 1;
 
   // 1. Unified Multi-Category Booked Items (Tour, Activity, Meal, Rental, Merchandise)
   if (Array.isArray(booking.bookedItems) && booking.bookedItems.length > 0) {
@@ -319,28 +442,81 @@ export function buildEntitlementsFromBooking(
           ? 'Activity'
           : 'Add-On';
 
-      const pkgSuffix = bi.packageName ? ` (${bi.packageName})` : bi.subtitle ? ` (${bi.subtitle})` : '';
-      items.push({
-        id: `item-${bi.category}-${bi.itemId || idx}`,
-        name: `${bi.title}${pkgSuffix}${bi.timeSlot ? ` [${bi.timeSlot}]` : ''}`,
-        category: mappedCategory,
-        quantity: perBand && bi.category === 'tour' ? 1 : Number(bi.quantity || 1),
-        active: true,
-        status: 'active',
-      });
+      const checkpoints = resolveCheckpointsForBookedItem(
+        bi.itemId,
+        bi.title,
+        bi.packageName,
+        bi.redeemableItems,
+        options?.catalogProducts,
+        bi.category || 'tour'
+      );
+
+      if (checkpoints.length > 0) {
+        checkpoints.forEach((cp, cpIdx) => {
+          items.push({
+            id: `cp-${bi.category}-${bi.itemId || idx}-${cp.id || cpIdx + 1}`,
+            name: String(cp.label).trim(),
+            category: mapCheckpointCategory(cp.category, mappedCategory),
+            checkpointCategory: cp.category || mappedCategory,
+            sequence: sequenceCounter++,
+            quantity: perBand && bi.category === 'tour' ? 1 : Number(bi.quantity || 1),
+            active: true,
+            status: 'active',
+          });
+        });
+      } else {
+        const pkgSuffix = bi.packageName ? ` (${bi.packageName})` : bi.subtitle ? ` (${bi.subtitle})` : '';
+        items.push({
+          id: `item-${bi.category}-${bi.itemId || idx}`,
+          name: `${bi.title}${pkgSuffix}${bi.timeSlot ? ` [${bi.timeSlot}]` : ''}`,
+          category: mappedCategory,
+          checkpointCategory: mappedCategory,
+          sequence: sequenceCounter++,
+          quantity: perBand && bi.category === 'tour' ? 1 : Number(bi.quantity || 1),
+          active: true,
+          status: 'active',
+        });
+      }
     });
   } else if (booking.tourTitle) {
     // Fallback for single-tour bookings without bookedItems array
     const dedupeKey = `tour::${booking.tourTitle.trim().toLowerCase()}::${(booking.packageName || '').trim().toLowerCase()}`;
     seenKeys.add(dedupeKey);
-    items.push({
-      id: `act-main-${booking.tourId || 'tour'}`,
-      name: `${booking.tourTitle}${booking.packageName ? ` (${booking.packageName})` : ''}`,
-      category: 'Activity',
-      quantity: pax,
-      active: true,
-      status: 'active',
-    });
+
+    const checkpoints = resolveCheckpointsForBookedItem(
+      booking.tourId,
+      booking.tourTitle,
+      booking.packageName,
+      undefined,
+      options?.catalogProducts,
+      'tour'
+    );
+
+    if (checkpoints.length > 0) {
+      checkpoints.forEach((cp, cpIdx) => {
+        items.push({
+          id: `cp-tour-${booking.tourId || 'main'}-${cp.id || cpIdx + 1}`,
+          name: String(cp.label).trim(),
+          category: mapCheckpointCategory(cp.category, 'Activity'),
+          checkpointCategory: cp.category || 'Activity',
+          sequence: sequenceCounter++,
+          quantity: pax,
+          active: true,
+          status: 'active',
+        });
+      });
+    } else {
+      items.push({
+        id: `act-main-${booking.tourId || 'tour'}`,
+        name: `${booking.tourTitle}${booking.packageName ? ` (${booking.packageName})` : ''}`,
+        category: 'Activity',
+        checkpointCategory: 'Activity',
+        sequence: sequenceCounter++,
+        quantity: pax,
+        active: true,
+        status: 'active',
+      });
+    }
 
     // Only include legacy selectedAddOns when bookedItems was NOT used
     if (Array.isArray(booking.selectedAddOns) && booking.selectedAddOns.length > 0) {
@@ -352,6 +528,8 @@ export function buildEntitlementsFromBooking(
           id: `addon-${addon.id || idx}`,
           name: addon.name,
           category: 'Add-On',
+          checkpointCategory: 'Add-On',
+          sequence: sequenceCounter++,
           quantity: perBand ? 1 : addon.quantity || 1,
           active: true,
           status: 'active',
@@ -366,6 +544,8 @@ export function buildEntitlementsFromBooking(
       id: `trans-${booking.selectedTransport.id || 'pickup'}`,
       name: `Transport: ${booking.selectedTransport.name}`,
       category: 'Transport',
+      checkpointCategory: 'Transport',
+      sequence: sequenceCounter++,
       quantity: 1,
       active: true,
       status: 'active',
@@ -380,6 +560,8 @@ export function buildEntitlementsFromBooking(
         id: `extra-${idx}-${Date.now()}`,
         name: ext,
         category: 'Extra',
+        checkpointCategory: 'Extra',
+        sequence: sequenceCounter++,
         quantity: 1,
         active: true,
         status: 'active',
@@ -470,6 +652,7 @@ export async function issueRfidAndSyncBookingToLedger(
     pointsToAdd?: number;
     bandEntitlements?: RfidEntitlementItem[];
     bandHistoryEntry?: Record<string, any>;
+    catalogProducts?: CatalogCheckpointSource[];
   }
 ): Promise<{
   rfidUid: string;
@@ -579,6 +762,7 @@ export async function issueRfidAndSyncBookingToLedger(
   // Per-band entitlements: each band holds its own 1-guest copy (never merged across bands)
   const defaultPerBandEntitlements = buildEntitlementsFromBooking(booking, options?.extraItems, {
     perBand: true,
+    catalogProducts: options?.catalogProducts,
   });
   let entitlements: RfidEntitlementItem[];
   if (Array.isArray(options?.bandEntitlements)) {
@@ -906,58 +1090,8 @@ export async function issueRfidAndSyncBookingToLedger(
       });
     }
 
-    // 4. Upsert Customer Record in CRM (`crm_contacts/{customerId}`)
-    //    NEVER overwrite or remove an existing guest's locked referring agent!
-    const crmRef = doc(db, 'crm_contacts', customerId);
-    const existingCrmSnap = await getDoc(crmRef).catch(() => null);
-    const existingCrm = existingCrmSnap?.exists() ? (existingCrmSnap.data() as any) : null;
-
-    const existingLockedAgentId = String(existingCrm?.lockedAgentId || existingCrm?.agentId || '').trim();
-    const existingLockedAgentName = String(existingCrm?.lockedAgentName || existingCrm?.agentName || '').trim();
-    const incomingHasRealAgent = Boolean(
-      !isWalkIn && (booking.agentId || (booking.agentName && !/^ota\s*-/i.test(booking.agentName)))
-    );
-
-    const finalLockedAgentId =
-      existingLockedAgentId || (incomingHasRealAgent ? booking.agentId || '' : '');
-    const finalLockedAgentName =
-      existingLockedAgentName || (incomingHasRealAgent ? booking.agentName || '' : '');
-    const finalAgencyName =
-      existingCrm?.agentAgencyName || (incomingHasRealAgent ? booking.agentAgencyName || '' : '');
-
-    await setDoc(
-      crmRef,
-      {
-        customerId,
-        fullName: booking.customerData?.fullName || 'Guest',
-        email: booking.customerData?.email || '',
-        phone: booking.customerData?.phone || '',
-        country:
-          booking.customerData?.country ||
-          booking.customerData?.nationality ||
-          '',
-        nationality:
-          booking.customerData?.nationality ||
-          booking.customerData?.country ||
-          '',
-        segment: gross >= 250 ? 'VIP' : 'Explorer',
-        lifetimeSpend: gross,
-        lastBookingDate: booking.date || nowIso.split('T')[0],
-        lastTourTitle: booking.tourTitle || 'Bundled Booking',
-        waiverSigned: true,
-        dietaryNotes: booking.customerData?.specialRequirements || '',
-        rfidTagUid: rfidUid,
-        ...(finalLockedAgentId ? { agentId: finalLockedAgentId, lockedAgentId: finalLockedAgentId } : {}),
-        ...(finalLockedAgentName
-          ? { agentName: finalLockedAgentName, lockedAgentName: finalLockedAgentName }
-          : { agentName: null }),
-        ...(finalAgencyName ? { agentAgencyName: finalAgencyName } : {}),
-        isWalkIn: finalLockedAgentName ? false : isWalkIn,
-        source: finalLockedAgentName ? `Agent: ${finalLockedAgentName}` : bookingSource,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    // 4. Upsert Customer Record in CRM (`crm_contacts/{customerId}`) via shared helper
+    await upsertCrmContactFromBooking(booking, { rfidUid, customerIdOverride: customerId });
   } catch (err) {
     console.warn('[PluginContext] issueRfidAndSyncBookingToLedger warning:', err);
   }
@@ -972,6 +1106,134 @@ export async function issueRfidAndSyncBookingToLedger(
     bandCode,
     pointsBalance: updatedPointsBalance,
   };
+}
+
+/**
+ * Canonical CRM Contact upsert used across ALL booking channels
+ * (Website Checkout, Manual Booking, OTA Import, Beach Club & Pier POS, and NFC Band Issuance).
+ * Preserves existing non-empty contact info and NEVER overwrites or removes a locked referring agent.
+ */
+export async function upsertCrmContactFromBooking(
+  booking: Partial<Booking> & { id?: string },
+  opts?: { rfidUid?: string; customerIdOverride?: string }
+): Promise<string | null> {
+  try {
+    const rawName = String(booking.customerData?.fullName || '').trim();
+    const rawEmail = String(booking.customerData?.email || '').trim();
+    const rawPhone = String(booking.customerData?.phone || '').trim();
+    const lowerName = rawName.toLowerCase();
+    const isAnonymousWalkIn =
+      !rawEmail &&
+      !rawPhone &&
+      (!rawName ||
+        lowerName === 'walk-in guest' ||
+        lowerName === 'walk in guest' ||
+        lowerName === 'walk-in' ||
+        lowerName === 'guest');
+    if (isAnonymousWalkIn && !booking.customerId && !opts?.customerIdOverride) {
+      return null;
+    }
+
+    const customerId =
+      opts?.customerIdOverride || booking.customerId || resolveCustomerIdFromBooking(booking);
+    const nowIso = new Date().toISOString();
+    const gross = Math.max(0, Number(booking.totalAmount || 0));
+    const bookingSource = normalizeBookingSourceLabel(
+      booking.bookingSource,
+      booking.paymentMethod
+    );
+    const hasExplicitAgent = Boolean(
+      booking.agentId ||
+        (booking.agentName && !/^ota\s*-/i.test(String(booking.agentName).trim()))
+    );
+    const isWalkIn = Boolean(booking.isWalkIn) && !hasExplicitAgent;
+
+    const crmRef = doc(db, 'crm_contacts', customerId);
+    const existingCrmSnap = await getDoc(crmRef).catch(() => null);
+    const existingCrm = existingCrmSnap?.exists() ? (existingCrmSnap.data() as any) : null;
+
+    const existingLockedAgentId = String(existingCrm?.lockedAgentId || existingCrm?.agentId || '').trim();
+    const existingLockedAgentName = String(existingCrm?.lockedAgentName || existingCrm?.agentName || '').trim();
+    const incomingHasRealAgent = Boolean(!isWalkIn && hasExplicitAgent);
+
+    const finalLockedAgentId =
+      existingLockedAgentId || (incomingHasRealAgent ? booking.agentId || '' : '');
+    const finalLockedAgentName =
+      existingLockedAgentName || (incomingHasRealAgent ? booking.agentName || '' : '');
+    const finalAgencyName =
+      existingCrm?.agentAgencyName || (incomingHasRealAgent ? booking.agentAgencyName || '' : '');
+
+    const prevBookingIds: string[] = Array.isArray(existingCrm?.bookingIds)
+      ? existingCrm.bookingIds
+      : [];
+    const nextBookingIds =
+      booking.id && !prevBookingIds.includes(booking.id)
+        ? [...prevBookingIds, booking.id]
+        : prevBookingIds;
+    const isNewBookingForContact = Boolean(booking.id && !prevBookingIds.includes(booking.id));
+    const prevSpend = Number(existingCrm?.lifetimeSpend || 0);
+    const nextLifetimeSpend = isNewBookingForContact
+      ? prevSpend + gross
+      : Math.max(prevSpend, gross);
+
+    const bestName =
+      rawName && lowerName !== 'walk-in guest' && lowerName !== 'guest'
+        ? rawName
+        : existingCrm?.fullName || rawName || 'Guest';
+    const bestEmail = rawEmail || existingCrm?.email || '';
+    const bestPhone = rawPhone || existingCrm?.phone || '';
+    const bestCountry =
+      booking.customerData?.country ||
+      booking.customerData?.nationality ||
+      existingCrm?.country ||
+      existingCrm?.nationality ||
+      '';
+    const bestNationality =
+      booking.customerData?.nationality ||
+      booking.customerData?.country ||
+      existingCrm?.nationality ||
+      existingCrm?.country ||
+      '';
+
+    await setDoc(
+      crmRef,
+      {
+        customerId,
+        fullName: bestName,
+        email: bestEmail,
+        phone: bestPhone,
+        country: bestCountry,
+        nationality: bestNationality,
+        segment: nextLifetimeSpend >= 3500000 || (nextLifetimeSpend < 10000 && nextLifetimeSpend >= 250) ? 'VIP' : 'Explorer',
+        lifetimeSpend: nextLifetimeSpend,
+        bookingIds: nextBookingIds,
+        bookingCount: Math.max(nextBookingIds.length, Number(existingCrm?.bookingCount || 0) || 1),
+        lastBookingDate: booking.date || nowIso.split('T')[0],
+        lastTourTitle: booking.tourTitle || existingCrm?.lastTourTitle || 'Bundled Booking',
+        waiverSigned: existingCrm?.waiverSigned ?? true,
+        dietaryNotes: booking.customerData?.specialRequirements || existingCrm?.dietaryNotes || '',
+        ...(opts?.rfidUid || booking.rfidUid
+          ? { rfidTagUid: opts?.rfidUid || booking.rfidUid }
+          : existingCrm?.rfidTagUid
+          ? { rfidTagUid: existingCrm.rfidTagUid }
+          : {}),
+        ...(finalLockedAgentId ? { agentId: finalLockedAgentId, lockedAgentId: finalLockedAgentId } : {}),
+        ...(finalLockedAgentName
+          ? { agentName: finalLockedAgentName, lockedAgentName: finalLockedAgentName }
+          : { agentName: existingCrm?.agentName ?? null }),
+        ...(finalAgencyName ? { agentAgencyName: finalAgencyName } : {}),
+        isWalkIn: finalLockedAgentName ? false : isWalkIn,
+        source: finalLockedAgentName ? `Agent: ${finalLockedAgentName}` : existingCrm?.source || bookingSource,
+        updatedAt: serverTimestamp(),
+        ...(!existingCrm ? { createdAt: serverTimestamp() } : {}),
+      },
+      { merge: true }
+    );
+    return customerId;
+  } catch (err) {
+    console.warn('[PluginContext] upsertCrmContactFromBooking warning:', err);
+    return null;
+  }
 }
 
 export interface BandRevenueShare {
@@ -1288,6 +1550,7 @@ export async function recognizeBookingRevenueOnRedeem(
   bandBookingId: string;
   grossIDR: number;
   netIDR: number;
+  cogsAmountIDR?: number;
 }> {
   const bookingId = typeof bookingOrId === 'string' ? bookingOrId : bookingOrId.id;
   if (!bookingId) {
@@ -1477,6 +1740,61 @@ export async function recognizeBookingRevenueOnRedeem(
     });
   }
 
+  // Compute real per-band Cost of Goods Sold (COGS) from bookedItems, booking.cogsIDR, or source tour
+  let totalBookingCogsIDR = 0;
+  if (Array.isArray(bookingData.bookedItems) && bookingData.bookedItems.length > 0) {
+    totalBookingCogsIDR = bookingData.bookedItems.reduce(
+      (sum, bi) => sum + Math.max(0, Number((bi as any).cogsIDR || 0)) * Math.max(1, Number(bi.quantity || 1)),
+      0
+    );
+  }
+  if (totalBookingCogsIDR <= 0 && Number((bookingData as any).cogsIDR || 0) > 0) {
+    totalBookingCogsIDR = Number((bookingData as any).cogsIDR || 0);
+  }
+  if (
+    totalBookingCogsIDR <= 0 &&
+    bookingData.tourId &&
+    bookingData.tourId !== 'pos-walkin'
+  ) {
+    try {
+      const tourSnap = await getDoc(doc(db, 'tours', bookingData.tourId));
+      if (tourSnap.exists()) {
+        const unitCogs = Number((tourSnap.data() as any)?.cogsIDR || 0);
+        if (unitCogs > 0) {
+          totalBookingCogsIDR = unitCogs * Math.max(1, share.totalSlots);
+        }
+      }
+    } catch {
+      // non-blocking
+    }
+  }
+  const shareRatio =
+    share.bookingGross > 0
+      ? share.bandGross / share.bookingGross
+      : 1 / Math.max(1, share.totalSlots);
+  const bandCogsIDR = Math.round(totalBookingCogsIDR * shareRatio);
+  const isEntryInIDR = grossIDR === Math.round(gross) || gross >= 50000;
+  const bandCogs = isEntryInIDR
+    ? bandCogsIDR
+    : Number((bandCogsIDR / 15500).toFixed(2));
+
+  if (bandCogs > 0) {
+    lines.push(
+      {
+        accountCode: '5000',
+        accountName: 'Cost of Goods Sold (COGS — Product & Operations Cost)',
+        debit: bandCogs,
+        credit: 0,
+      },
+      {
+        accountCode: '1300',
+        accountName: 'Operational Inventory & Supplier Cost Clearing',
+        debit: 0,
+        credit: bandCogs,
+      }
+    );
+  }
+
   const totalDebit = Number(lines.reduce((s, l) => s + l.debit, 0).toFixed(2));
   const totalCredit = Number(lines.reduce((s, l) => s + l.credit, 0).toFixed(2));
 
@@ -1522,8 +1840,9 @@ export async function recognizeBookingRevenueOnRedeem(
       bookingTotalAmount: share.bookingGross,
       netRevenue: netRevenueBeforeComm,
       taxAmount: tax,
-      cogsAmount: 0,
-      netMargin: Number((netRevenueBeforeComm - commissionAmount).toFixed(2)),
+      cogsAmount: bandCogs,
+      cogsAmountIDR: bandCogsIDR,
+      netMargin: Number((netRevenueBeforeComm - commissionAmount - bandCogs).toFixed(2)),
       tourId: bookingData.tourId || '',
       tourTitle: bookingData.tourTitle || '',
       department: 'Tour & Activity Operations',
@@ -1537,12 +1856,20 @@ export async function recognizeBookingRevenueOnRedeem(
   );
 
   // 3. Post incoming PER-BAND revenue transaction to Accounting Banking & Journal
+  const pmLower = String(bookingData.paymentMethod || '').toLowerCase();
+  const isCashOrBand =
+    pmLower.includes('cash') ||
+    pmLower.includes('rfid') ||
+    pmLower.includes('nfc') ||
+    pmLower.includes('band');
   await setDoc(
     doc(db, 'accounting_transactions', `tx_in_${entryKey}`),
     {
       date: bookingDate,
-      account: bookingData.paymentMethod?.toLowerCase().includes('cash')
+      account: isCashOrBand
         ? 'Cash on Hand / Counter Desk'
+        : hasAgent || isOta
+        ? 'Agent & OTA Settlement Clearing'
         : 'Bank Operating Account (BCA)',
       category: hasAgent
         ? 'Agent Referral Band Revenue'
@@ -1645,18 +1972,258 @@ export async function recognizeBookingRevenueOnRedeem(
     deleteDoc(doc(db, 'accounting_bills', `bill_comm_${entryKey}`)).catch(() => {});
   }
 
-  return { ok: true, bookingId, bandBookingId: entryKey, grossIDR, netIDR };
+  return { ok: true, bookingId, bandBookingId: entryKey, grossIDR, netIDR, cogsAmountIDR: bandCogsIDR };
 }
 
 /**
- * Records incremental Band Point Purchases, Top-Ups, or Point Balance Withdrawals in Accounting Ledger.
+ * Shared atomic inventory deduction helper across Website, Manual Booking, OTA Import & POS.
+ * - Decrements physical `stockCount` (clamped >= 0) on `rentals` & `merchandise`.
+ * - Increments `bookedCount` on `inventory/{tourId}_{date}_{timeSlot}` for Tour seat capacity.
+ * - Idempotent via `bookings/{id}.inventoryDeducted` so retries never double-deduct.
+ */
+export async function deductInventoryForBooking(
+  booking: Partial<Booking> & { id?: string },
+  opts?: { skipTourSeats?: boolean; force?: boolean }
+): Promise<{ deductedItems: number; reservedTourSeats: number }> {
+  if (!opts?.force && (booking as any)?.inventoryDeducted === true) {
+    return { deductedItems: 0, reservedTourSeats: 0 };
+  }
+
+  const totalPax = Math.max(
+    1,
+    Number(booking.participants?.adults || 0) + Number(booking.participants?.children || 0)
+  );
+  const defaultDate = String(booking.date || new Date().toISOString().split('T')[0]).slice(0, 10);
+  const defaultSlot = String(booking.timeSlot || (booking as any).time || 'daily').trim() || 'daily';
+
+  const items =
+    Array.isArray(booking.bookedItems) && booking.bookedItems.length > 0
+      ? booking.bookedItems
+      : booking.tourId && booking.tourId !== 'pos-walkin'
+      ? [
+          {
+            id: booking.tourId,
+            itemId: booking.tourId,
+            category: 'tour' as const,
+            title: booking.tourTitle || 'Tour',
+            quantity: totalPax,
+            unitPrice: 0,
+            subtotal: 0,
+            date: defaultDate,
+            timeSlot: defaultSlot,
+          },
+        ]
+      : [];
+
+  let deductedItems = 0;
+  let reservedTourSeats = 0;
+
+  for (const item of items) {
+    const qty = Math.max(1, Number(item.quantity || 1));
+    const rawId = String(item.itemId || item.id || '').trim();
+    if (!rawId || rawId === 'pos-walkin') continue;
+
+    if (item.category === 'rental' || item.category === 'merchandise') {
+      const colName = item.category === 'rental' ? 'rentals' : 'merchandise';
+      const cleanDocId = rawId.replace(/^(rental_|rentals_|merch_|merchandise_)/, '');
+      if (!cleanDocId) continue;
+      try {
+        const prodRef = doc(db, colName, cleanDocId);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(prodRef);
+          if (!snap.exists()) return;
+          const data = snap.data() as any;
+          if (typeof data.stockCount === 'number' && !Number.isNaN(data.stockCount)) {
+            tx.update(prodRef, {
+              stockCount: Math.max(0, data.stockCount - qty),
+              updatedAt: serverTimestamp(),
+            });
+            deductedItems += qty;
+          }
+        });
+      } catch (err) {
+        console.warn(`[InventorySync] Failed to deduct stock for ${colName}/${cleanDocId}:`, err);
+      }
+    } else if (!opts?.skipTourSeats && item.category === 'tour') {
+      const cleanTourId = rawId.replace(/^tour_/, '');
+      const dateKey = String(item.date || defaultDate).slice(0, 10);
+      const slotKey = String(item.timeSlot || defaultSlot).trim() || 'daily';
+      const invId = `${cleanTourId}_${dateKey}_${slotKey}`;
+      try {
+        let maxCap = 50;
+        const tourSnap = await getDoc(doc(db, 'tours', cleanTourId)).catch(() => null);
+        if (tourSnap?.exists()) {
+          const td = tourSnap.data() as any;
+          maxCap = Number((slotKey !== 'daily' && td.slotCapacity) || td.maxCapacity || 50);
+        }
+        const invRef = doc(db, 'inventory', invId);
+        await runTransaction(db, async (tx) => {
+          const invSnap = await tx.get(invRef);
+          if (invSnap.exists()) {
+            const cur = Number((invSnap.data() as any).bookedCount || 0);
+            tx.update(invRef, {
+              bookedCount: Math.max(0, cur + qty),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(invRef, {
+              tourId: cleanTourId,
+              date: dateKey,
+              timeSlot: slotKey,
+              bookedCount: qty,
+              maxCapacity: maxCap,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
+        reservedTourSeats += qty;
+      } catch (err) {
+        console.warn(`[InventorySync] Failed to reserve tour seats for ${invId}:`, err);
+      }
+    }
+  }
+
+  if (booking.id) {
+    await setDoc(
+      doc(db, 'bookings', booking.id),
+      {
+        inventoryDeducted: true,
+        inventoryDeductedAt: serverTimestamp(),
+      },
+      { merge: true }
+    ).catch(() => {});
+  }
+
+  return { deductedItems, reservedTourSeats };
+}
+
+/**
+ * Shared atomic inventory release helper when a booking is cancelled.
+ * Restores physical `stockCount` on `rentals`/`merchandise` and releases `inventory` seats.
+ * Idempotent via `bookings/{id}.inventoryReleased`.
+ */
+export async function releaseInventoryForBooking(
+  booking: Partial<Booking> & { id: string }
+): Promise<{ releasedItems: number; releasedTourSeats: number }> {
+  if (!booking.id) return { releasedItems: 0, releasedTourSeats: 0 };
+  if ((booking as any).inventoryReleased === true) {
+    return { releasedItems: 0, releasedTourSeats: 0 };
+  }
+
+  try {
+    const liveSnap = await getDoc(doc(db, 'bookings', booking.id));
+    if (liveSnap.exists() && (liveSnap.data() as any)?.inventoryReleased === true) {
+      return { releasedItems: 0, releasedTourSeats: 0 };
+    }
+  } catch {
+    // continue with passed booking object
+  }
+
+  const totalPax = Math.max(
+    1,
+    Number(booking.participants?.adults || 0) + Number(booking.participants?.children || 0)
+  );
+  const defaultDate = String(booking.date || new Date().toISOString().split('T')[0]).slice(0, 10);
+  const defaultSlot = String(booking.timeSlot || (booking as any).time || 'daily').trim() || 'daily';
+
+  const items =
+    Array.isArray(booking.bookedItems) && booking.bookedItems.length > 0
+      ? booking.bookedItems
+      : booking.tourId && booking.tourId !== 'pos-walkin'
+      ? [
+          {
+            id: booking.tourId,
+            itemId: booking.tourId,
+            category: 'tour' as const,
+            title: booking.tourTitle || 'Tour',
+            quantity: totalPax,
+            unitPrice: 0,
+            subtotal: 0,
+            date: defaultDate,
+            timeSlot: defaultSlot,
+          },
+        ]
+      : [];
+
+  let releasedItems = 0;
+  let releasedTourSeats = 0;
+
+  for (const item of items) {
+    const qty = Math.max(1, Number(item.quantity || 1));
+    const rawId = String(item.itemId || item.id || '').trim();
+    if (!rawId || rawId === 'pos-walkin') continue;
+
+    if (item.category === 'rental' || item.category === 'merchandise') {
+      const colName = item.category === 'rental' ? 'rentals' : 'merchandise';
+      const cleanDocId = rawId.replace(/^(rental_|rentals_|merch_|merchandise_)/, '');
+      if (!cleanDocId) continue;
+      try {
+        const prodRef = doc(db, colName, cleanDocId);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(prodRef);
+          if (!snap.exists()) return;
+          const data = snap.data() as any;
+          if (typeof data.stockCount === 'number' && !Number.isNaN(data.stockCount)) {
+            tx.update(prodRef, {
+              stockCount: data.stockCount + qty,
+              updatedAt: serverTimestamp(),
+            });
+            releasedItems += qty;
+          }
+        });
+      } catch (err) {
+        console.warn(`[InventorySync] Failed to release stock for ${colName}/${cleanDocId}:`, err);
+      }
+    } else if (item.category === 'tour') {
+      const cleanTourId = rawId.replace(/^tour_/, '');
+      const dateKey = String(item.date || defaultDate).slice(0, 10);
+      const slotKey = String(item.timeSlot || defaultSlot).trim() || 'daily';
+      const invId = `${cleanTourId}_${dateKey}_${slotKey}`;
+      try {
+        const invRef = doc(db, 'inventory', invId);
+        await runTransaction(db, async (tx) => {
+          const invSnap = await tx.get(invRef);
+          if (!invSnap.exists()) return;
+          const cur = Number((invSnap.data() as any).bookedCount || 0);
+          tx.update(invRef, {
+            bookedCount: Math.max(0, cur - qty),
+            updatedAt: serverTimestamp(),
+          });
+          releasedTourSeats += qty;
+        });
+      } catch (err) {
+        console.warn(`[InventorySync] Failed to release tour seats for ${invId}:`, err);
+      }
+    }
+  }
+
+  await setDoc(
+    doc(db, 'bookings', booking.id),
+    {
+      inventoryReleased: true,
+      inventoryReleasedAt: serverTimestamp(),
+    },
+    { merge: true }
+  ).catch(() => {});
+
+  return { releasedItems, releasedTourSeats };
+}
+
+/**
+ * Records incremental Band Point Top-Ups, Cashless Purchases, POS Float Settlements,
+ * or Point Balance Withdrawals in Accounting Ledger with zero double-counting:
+ * - `topup`: Credits Guest Prepaid Float (`RFID Wristband Cashless Float`, incoming)
+ * - `withdrawal`: Debits Guest Prepaid Float on band return/refund (outgoing)
+ * - `float_settlement`: Debits Guest Prepaid Float when POS creates a booking paid by Band (outgoing)
+ * - `purchase_revenue`: Station Scan & Pay purchase -> Debits Guest Prepaid Float (outgoing) AND
+ *   records Earned On-Site Revenue (`Cash on Hand / Counter Desk`, incoming) + balanced Journal Entry.
  */
 export async function recordNfcLedgerEvent(params: {
   id: string;
   bookingId?: string;
   bandCode?: string;
   guestName?: string;
-  kind: 'topup' | 'purchase_revenue' | 'withdrawal';
+  kind: 'topup' | 'purchase_revenue' | 'float_settlement' | 'withdrawal';
   amountIDR: number;
   description: string;
   account?: string;
@@ -1665,31 +2232,134 @@ export async function recordNfcLedgerEvent(params: {
   if (amt <= 0) return;
 
   const today = new Date().toISOString().split('T')[0];
-  const isIncoming = params.kind !== 'withdrawal';
+  const refCode = params.bandCode || params.id.slice(-8).toUpperCase();
 
+  if (params.kind === 'topup') {
+    await setDoc(
+      doc(db, 'accounting_transactions', params.id),
+      {
+        date: today,
+        account: 'RFID Wristband Cashless Float',
+        category: 'NFC Wristband Points Top-Up',
+        description: params.description,
+        reference: refCode,
+        bookingId: params.bookingId || null,
+        amountIDR: amt,
+        type: 'incoming',
+        status: 'reconciled',
+        sourceModule: 'RFID_Wallet',
+        isUserCreated: true,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return;
+  }
+
+  if (params.kind === 'withdrawal' || params.kind === 'float_settlement') {
+    await setDoc(
+      doc(db, 'accounting_transactions', params.id),
+      {
+        date: today,
+        account: 'RFID Wristband Cashless Float',
+        category:
+          params.kind === 'withdrawal'
+            ? 'NFC Point Balance Withdrawal'
+            : 'NFC Float Settlement (POS Band Spend)',
+        description: params.description,
+        reference: refCode,
+        bookingId: params.bookingId || null,
+        amountIDR: amt,
+        type: 'outgoing',
+        status: 'reconciled',
+        sourceModule: 'RFID_Wallet',
+        isUserCreated: true,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return;
+  }
+
+  // `purchase_revenue`: Station Scan & Pay / Band Reader cashless purchase
+  // 1) Deduct from RFID Wristband Cashless Float (reduces guest prepaid liability)
+  await setDoc(
+    doc(db, 'accounting_transactions', `${params.id}_float`),
+    {
+      date: today,
+      account: 'RFID Wristband Cashless Float',
+      category: 'NFC Float Settlement (Coins Spent)',
+      description: `Float Settlement: ${params.description}`,
+      reference: refCode,
+      bookingId: params.bookingId || null,
+      amountIDR: amt,
+      type: 'outgoing',
+      status: 'reconciled',
+      sourceModule: 'RFID_Wallet',
+      isUserCreated: true,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  // 2) Recognize earned On-Site Cashless Revenue
   await setDoc(
     doc(db, 'accounting_transactions', params.id),
     {
       date: today,
-      account:
-        params.account ||
-        (params.kind === 'purchase_revenue'
-          ? 'RFID Wristband Cashless Float'
-          : 'Cash on Hand / Counter Desk'),
-      category:
-        params.kind === 'withdrawal'
-          ? 'NFC Point Balance Withdrawal'
-          : params.kind === 'topup'
-          ? 'NFC Wristband Points Top-Up'
-          : 'NFC On-Site Tour & Product Revenue',
+      account: params.account || 'Cash on Hand / Counter Desk',
+      category: 'NFC On-Site Cashless Revenue',
       description: params.description,
-      reference: params.bandCode || params.id.slice(-8).toUpperCase(),
+      reference: refCode,
       bookingId: params.bookingId || null,
       amountIDR: amt,
-      type: isIncoming ? 'incoming' : 'outgoing',
+      type: 'incoming',
       status: 'reconciled',
-      sourceModule: params.kind === 'purchase_revenue' ? 'POS' : 'RFID_Wallet',
+      sourceModule: 'POS',
       isUserCreated: true,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  // 3) Balanced Double-Entry Journal Entry (Debit 2010 Float Liability, Credit 4100 Revenue + 2200 VAT)
+  const taxIDR = Math.round(amt - amt / 1.11);
+  const netRevIDR = Math.max(0, amt - taxIDR);
+  await setDoc(
+    doc(db, 'accounting_entries', `je_${params.id}`),
+    {
+      referenceId: refCode,
+      date: today,
+      sourceModule: 'POS',
+      description: params.description,
+      grossAmount: amt,
+      netRevenue: netRevIDR,
+      taxAmount: taxIDR,
+      status: 'posted',
+      lines: [
+        {
+          accountCode: '2010',
+          accountName: 'RFID Wristband Cashless Float (Prepaid Liability Settled)',
+          debitIDR: amt,
+          creditIDR: 0,
+        },
+        {
+          accountCode: '4100',
+          accountName: 'On-Site NFC Cashless POS Revenue',
+          debitIDR: 0,
+          creditIDR: netRevIDR,
+        },
+        ...(taxIDR > 0
+          ? [
+              {
+                accountCode: '2200',
+                accountName: 'VAT / PPN Payable (11%)',
+                debitIDR: 0,
+                creditIDR: taxIDR,
+              },
+            ]
+          : []),
+      ],
       updatedAt: serverTimestamp(),
     },
     { merge: true }

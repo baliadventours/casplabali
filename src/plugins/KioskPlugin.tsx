@@ -28,7 +28,14 @@ import {
 import QRCode from 'react-qr-code';
 import { db } from '../lib/firebase';
 import { Booking, Tour } from '../types';
-import { usePlugins, issueRfidAndSyncBookingToLedger } from './PluginContext';
+import {
+  usePlugins,
+  issueRfidAndSyncBookingToLedger,
+  deductInventoryForBooking,
+  recordNfcLedgerEvent,
+  upsertCrmContactFromBooking,
+} from './PluginContext';
+import { toIDR } from '../components/Admin/Accounting/accountingTypes';
 
 interface KioskPluginProps {
   bookings?: Booking[];
@@ -264,21 +271,10 @@ export default function KioskPlugin({
           quantity: 1,
         }));
 
-      // 1. Save Digital Waiver Record
-      await addDoc(collection(db, 'waivers'), {
-        bookingId: bookingRef,
-        guestName: activeGuestName,
-        email: activeGuestEmail,
-        paxCount: activePax,
-        tourTitle: activeTourTitle,
-        rfidUid,
-        walletTopUp,
-        upsellAddons: selectedAddons,
-        signedAt: signedAtIso,
-        createdAt: serverTimestamp(),
-      });
+      // 1. Build target booking and persist Walk-In booking FIRST so Firestore doc ID is real
+      const walletTopUpIDR = toIDR(walletTopUp || 0);
+      const pointsToAdd = Math.max(0, Math.round(walletTopUpIDR / 1000));
 
-      // 2. If Walk-In mode, create a confirmed Walk-In Booking first
       let targetBooking: Partial<Booking> & { id: string } = selectedBooking
         ? {
             ...selectedBooking,
@@ -309,32 +305,74 @@ export default function KioskPlugin({
             paymentStatus: 'paid',
             paymentId: bookingRef,
             bookingSource: 'Walk-In / Kiosk',
+            isWalkIn: true,
           };
 
       if (!selectedBooking) {
-        await addDoc(collection(db, 'bookings'), {
-          ...targetBooking,
+        const { id: _tempId, ...bookingPayload } = targetBooking;
+        const createdRef = await addDoc(collection(db, 'bookings'), {
+          ...bookingPayload,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        targetBooking = {
+          ...targetBooking,
+          id: createdRef.id,
+        };
+        await deductInventoryForBooking(targetBooking);
       }
+
+      // 2. Save Digital Waiver Record linked to the real Firestore booking ID
+      await addDoc(collection(db, 'waivers'), {
+        bookingId: targetBooking.id,
+        guestName: activeGuestName,
+        email: activeGuestEmail,
+        paxCount: activePax,
+        tourTitle: activeTourTitle,
+        rfidUid,
+        walletTopUp: walletTopUpIDR,
+        upsellAddons: selectedAddons,
+        signedAt: signedAtIso,
+        createdAt: serverTimestamp(),
+      });
 
       // 3. Issue RFID Wristband with Customer ID & mapped Activities/Add-Ons/Extras + Sync to Accounting
       const issued = await issueRfidAndSyncBookingToLedger(targetBooking, {
-        walletTopUp,
+        walletTopUp: walletTopUpIDR,
+        pointsToAdd,
         lockerNumber,
         customRfidUid: rfidUid,
       });
 
-      // 4. Log RFID Activation Tap
+      // 4. Sync Guest to CRM Contact Database
+      await upsertCrmContactFromBooking(targetBooking, {
+        rfidUid: issued.rfidUid,
+        customerIdOverride: issued.customerId,
+      });
+
+      // 5. Post Guest Cashless Float liability entry if guest pre-loaded wallet credit
+      if (walletTopUpIDR > 0) {
+        await recordNfcLedgerEvent({
+          id: `kiosk_topup_${targetBooking.id}`,
+          bookingId: targetBooking.id,
+          bandCode: issued.bandCode || issued.rfidUid,
+          guestName: activeGuestName,
+          kind: 'topup',
+          amountIDR: walletTopUpIDR,
+          description: `Self-Service Kiosk initial cashless wallet top-up (${pointsToAdd} pts)`,
+        });
+      }
+
+      // 6. Log RFID Activation Tap
       await addDoc(collection(db, 'rfid_logs'), {
         uid: issued.rfidUid,
         customerId: issued.customerId,
+        bookingId: targetBooking.id,
         guestName: activeGuestName,
         checkpoint: 'Self-Service Arrival Kiosk',
         actionType: 'BAND_PAIRED',
-        amountDelta: walletTopUp,
-        balanceAfter: walletTopUp,
+        amountDelta: walletTopUpIDR,
+        balanceAfter: walletTopUpIDR,
         result: 'APPROVED',
         timestamp: signedAtIso,
         createdAt: serverTimestamp(),

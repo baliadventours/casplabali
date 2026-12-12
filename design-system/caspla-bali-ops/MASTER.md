@@ -19,33 +19,33 @@
 
 | Role | Light Hex | Dark Hex | CSS Variable | Tailwind Token |
 |------|-----------|----------|--------------|----------------|
-| Primary / Brand (Crest Terracotta) | `#C2410C` | `#C2410C` | `--primary-color` | `--color-primary` |
-| Primary Hover (Crimson Terracotta) | `#9A3412` | `#EA580C` | `--primary-hover` | `--color-primary-hover` |
-| Brand Highlight (Bali Gold) | `#D97706` | `#F59E0B` | `--brand-amber` | `--color-brand-amber` |
-| Brand Soft Tint | `#FDF4EF` | `#2A1610` | `--brand-soft` | `--color-brand-soft` |
-| Brand Soft Border | `#F5D0BE` | `#5C2818` | `--brand-border` | `--color-brand-border` |
+| Primary / Brand (Lagoon Teal) | `#0F766E` | `#14B8A6` | `--primary-color` | `--color-primary` |
+| Primary Hover (Deep Lagoon) | `#115E59` | `#0D9488` | `--primary-hover` | `--color-primary-hover` |
+| Brand Highlight (Amber Alert) | `#D97706` | `#F59E0B` | `--brand-amber` | `--color-brand-amber` |
+| Brand Soft Tint | `#F0FDFA` | `#0F2928` | `--brand-soft` | `--color-brand-soft` |
+| Brand Soft Border | `#99F6E4` | `#134E4A` | `--brand-border` | `--color-brand-border` |
 | Secondary | `#0F172A` | `#F8FAFC` | `--secondary-color` | `--color-secondary` |
-| Background Canvas | `#FFFFFF` | `#090D16` | `--bg-canvas` | `--color-background` |
-| Surface | `#F8FAFC` | `#0F172A` | `--bg-surface` | `--color-surface` |
+| Background Canvas | `#F8FAFC` | `#090D16` | `--bg-canvas` | `--color-background` |
+| Surface | `#F1F5F9` | `#0F172A` | `--bg-surface` | `--color-surface` |
 | Card | `#FFFFFF` | `#0F172A` | `--bg-card` | `--color-card` |
 | Foreground | `#0F172A` | `#F8FAFC` | `--text-primary` | `--color-foreground` |
-| Muted Surface | `#F4F6F9` | `#1E293B` | `--bg-muted` | `--color-muted` |
+| Muted Surface | `#F1F5F9` | `#1E293B` | `--bg-muted` | `--color-muted` |
 | Muted Foreground | `#64748B` | `#94A3B8` | `--text-muted` | `--color-muted-foreground` |
-| Border Subtle (Whisper Hairline) | `#EEF2F6` | `#1E293B` | `--border-subtle` | `--color-border` |
-| Border Strong | `#E2E8F0` | `#334155` | `--border-strong` | `--color-border-strong` |
+| Border Subtle (Whisper Hairline) | `#E2E8F0` | `#1E293B` | `--border-subtle` | `--color-border` |
+| Border Strong | `#CBD5E1` | `#334155` | `--border-strong` | `--color-border-strong` |
 | Destructive | `#E11D48` | `#F43F5E` | `--destructive-color` | `--color-destructive` |
 | Success | `#059669` | `#10B981` | `--success-color` | `--color-success` |
-| Warning | `#D97706` | `#F59E0B` | `--warning-color` | `--color-warning` |
-| Focus Ring | `#C2410C` | `#EA580C` | `--focus-ring` | `outline-2` |
+| Warning | `#DC2626` | `#F87171` | `--warning-color` | `--color-warning` |
+| Focus Ring | `#0F766E` | `#14B8A6` | `--focus-ring` | `outline-2` |
 
-**Color Notes:** Derived from the Caspla Bali Group crest & wordmark (`#C2410C` Crest Terracotta & `#D97706` Bali Gold) paired with the HELM Intelligence soft surface architecture (`#FFFFFF` main canvas, `#F8FAFC` sidebar surface, `#FDF4EF` soft active navigation/filter pills with `#C2410C` text/icon, and `1px solid #EEF2F6` whisper hairline borders).
+**Color Notes:** Refined Coastal Lagoon Teal (`#0F766E` primary, `#F0FDFA` soft surface, `#99F6E4` crisp accent border) paired with high-contrast Slate Ink (`#0F172A`) on `#F8FAFC` / `#FFFFFF` hairline-bordered surfaces. Red (`#DC2626` / `bg-red-50` / `text-red-700`) is used consistently for all warnings and attention alerts, and Emerald (`#059669`) for verified/ready states.
 
 ### Typography (Unified Single Font System)
 
-- **Unified Font Family:** `DM Sans` (used across all headings, body text, buttons, inputs, and numeric tables)
+- **Unified Font Family:** `Google Sans` (used across all headings, body text, buttons, inputs, and numeric tables)
 - **Active Weights:** `400` (Regular), `500` (Medium), `600` (SemiBold), `700` (Bold)
 - **Numeric Discipline:** `font-variant-numeric: tabular-nums` on all prices, IDs, dates, and financial tables
-- **KPI Card Hierarchy:** `11px` uppercase `tracking-wider` micro-label (`#64748B`), `26px–28px` bold accent numeral (`#C2410C`) with inline trend delta (`↑ 12.5%` in `#059669`), and `12px` quiet comparison caption (`#94A3B8`).
+- **KPI Card Hierarchy:** `11px` uppercase `tracking-wider` micro-label (`#64748B`), `20px–24px` bold accent numeral (`#0F172A` / `#0F766E`) with crisp contrast, and `12px` quiet comparison caption (`#64748B`).
 
 ### Spacing & Radius Variables
 

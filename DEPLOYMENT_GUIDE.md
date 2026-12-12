@@ -1,92 +1,88 @@
-# Bali Adventours - Fresh Deployment & Setup Guide
+# Vercel + Supabase Migration & Fresh Deployment Guide
 
-This guide will walk you through setting up a new production instance of Bali Adventours on **Vercel** with a fresh **Firebase** database.
-
----
-
-## 1. Firebase Setup (Database & Auth)
-
-### Create a Project
-1. Go to the [Firebase Console](https://console.firebase.google.com/).
-2. Click **Add project** and name it (e.g., `bali-adventours-prod`).
-3. (Optional) Enable Google Analytics.
-
-### Set up Authentication
-1. Go to **Build > Authentication** and click **Get Started**.
-2. Go to **Sign-in method** and enable **Google**.
-3. Go to **Settings > Authorized domains**.
-4. Add your Vercel deployment domain (e.g., `bali-adventours.vercel.app`) and your custom domain if applicable.
-
-### Set up Firestore Database
-1. Go to **Build > Firestore Database** and click **Create database**.
-2. Select **Production mode**.
-3. Choose a location close to your users (e.g., `asia-southeast1` for Indonesia/Bali).
-4. **Important**: If you want multiple databases or non-default ID, note down the `Database ID`. Usually, it's `(default)`.
-
-### Generate Service Account Key (For Backend)
-1. Go to **Project Settings** (gear icon) > **Service accounts**.
-2. Click **Generate new private key**.
-3. This downloads a `.json` file. **Open this file** and copy its entire content. You will need it for the `FIREBASE_SERVICE_ACCOUNT` environment variable.
+This guide prepares a fresh **Supabase (PostgreSQL + Auth + Storage + Realtime)** backend and **Vercel** deployment for Caspla Bali Group (replacing GCP & Firebase with zero legacy data migration).
 
 ---
 
-## 2. Vercel Deployment
+## 1. Create & Initialize Supabase Database
 
-### Project Configuration
-1. Import your repository into [Vercel](https://vercel.com/).
-2. **Build Settings**:
-   - Framework Preset: `Other` or `Vite`.
-   - Build Command: `npm run build`.
-   - Output Directory: `dist`.
-   - Install Command: `npm install`.
+1. Go to the [Supabase Dashboard](https://supabase.com/dashboard) and click **New Project**.
+   - **Region**: Choose **Southeast Asia (Singapore)** (`ap-southeast-1`) for lowest latency to Bali / Indonesia.
+2. Open **SQL Editor** in Supabase and run the three files in this exact order:
+   1. `supabase/migrations/0001_initial_schema.sql` — Creates all 55 tables, indexes, `auth.users -> public.users` sync trigger, immutable agent-referral lock triggers, atomic inventory RPCs, and Storage buckets (`media`, `vouchers`, `waivers`).
+   2. `supabase/migrations/0002_rls_policies.sql` — Enables Row Level Security on every table, deploys 6-role RBAC (`boss`, `manager`, `reservation`, `field`, `accounting`, `tour_operation`, plus `supplier`, `agent`, `customer`), locks Storage buckets, and enables Realtime on operational tables.
+   3. `supabase/seed.sql` — Inserts default accounting accounts (including `RFID Wristband Cashless Float`), default commission tiers, and baseline settings.
 
-### Environment Variables
-Add the following variables in your Vercel Project Settings (**Settings > Environment Variables**):
-
-| Variable | Description |
-| :--- | :--- |
-| `VITE_FIREBASE_API_KEY` | From Firebase Project Settings (General > Web Apps) |
-| `VITE_FIREBASE_AUTH_DOMAIN` | e.g. `your-project.firebaseapp.com` |
-| `VITE_FIREBASE_PROJECT_ID` | Your Firebase Project ID |
-| `VITE_FIREBASE_STORAGE_BUCKET` | e.g. `your-project.firebasestorage.app` |
-| `VITE_FIREBASE_MESSAGING_SENDER_ID` | 12-digit number from project settings |
-| `VITE_FIREBASE_APP_ID` | From Project Settings > Web Apps |
-| `VITE_FIREBASE_FIRESTORE_DATABASE_ID` | Set to `(default)` or your custom DB ID |
-| `FIREBASE_PROJECT_ID` | Same as above (for Backend) |
-| `FIREBASE_DATABASE_ID` | Same as above (for Backend) |
-| `FIREBASE_SERVICE_ACCOUNT` | **FULL JSON CONTENT** of the downloaded key file |
-| `GEMINI_API_KEY` | Get this from [Google AI Studio](https://aistudio.google.com/app/apikey) |
-| `ADMIN_EMAIL` | The email that will have Admin access (matching your Google Login) |
-| `VITE_CURRENCY_API_KEY` | (Optional) From [exchangerate-api.com](https://www.exchangerate-api.com/) |
-| `WHAPI_TOKEN` | (Optional) From [Whapi.cloud](https://whapi.cloud/) for WhatsApp automation |
-| `RESEND_API_KEY` | (Optional) From [Resend.com](https://resend.com/) for email notifications |
+   *(Alternatively, with Supabase CLI installed locally: `supabase link --project-ref <ref> && supabase db push` followed by running `supabase/seed.sql`.)*
 
 ---
 
-## 3. Initial Configuration (Hydrating the Data)
+## 2. Configure Supabase Authentication
 
-Once the site is live:
-1. Log in using your Google account (ensure your email matches `ADMIN_EMAIL`).
-2. Navigate to `/admin`.
-3. Go to **Settings** and configure your site name, currency, and WhatsApp templates.
-4. Use the **AI Tour Builder** to start generating content, or use the **Backup/Restore** tool if you have an existing data export.
-
----
-
-## 4. Requirement Checklist
-- [ ] **Node.js**: v18 or newer.
-- [ ] **Firebase Plan**: **Blaze (Pay-as-you-go)** is recommended if you expect high traffic or use certain Firebase features, though it works on the Spark plan for low usage.
-- [ ] **Firestore Rules**: Ensure you deploy the `firestore.rules` file from this project to your new database using the Firebase CLI: `firebase deploy --only firestore:rules`.
-
-## 5. Dynamic SEO & Vercel SSR
-The project is configured with a **Dynamic SEO Engine** located in `server.ts`. 
-
-To ensure search engines and social media bots (like Facebook/WhatsApp) see the correct meta tags and images for each tour/blog post, the `vercel.json` and `api/ssr.ts` files automatically route requests through this engine.
-
-**Key benefits of the current setup:**
-- **Dynamic Meta Tags:** Every tour page will have its own unique title, description, and preview image in the HTML source.
-- **Improved Performance:** The server preloads featured tours and categories, injecting them directly into the page to eliminate the "loading flicker" on initial visit.
-- **Crawlability:** Bots get a fully hydrated HTML shell without needing to execute heavy JavaScript.
+1. Go to **Authentication > Providers**:
+   - Enable **Email** (for Superadmin-provisioned staff/agent logins).
+   - Enable **Google** (add your Google OAuth Client ID & Secret from Google Cloud Console if using Google Sign-In).
+2. Go to **Authentication > URL Configuration**:
+   - **Site URL**: `https://your-domain.vercel.app` (or custom domain)
+   - **Redirect URLs**: Add:
+     - `https://your-domain.vercel.app/**`
+     - `https://*-your-team.vercel.app/**` (for Vercel Preview branches)
+     - `http://localhost:3000/**`
+3. Sign in once with `baliadventours@gmail.com` — the database trigger automatically assigns the **`boss`** (Superadmin) role in `public.users`.
 
 ---
 
+## 3. Set Up Environment Variables on Vercel
+
+In **Vercel Dashboard > Project Settings > Environment Variables**, add the following keys (set for **Production**, **Preview**, and **Development** as appropriate):
+
+### Required — Supabase & Core App
+
+| Variable | Visibility | Where to Find It |
+| :--- | :--- | :--- |
+| `VITE_SUPABASE_URL` | **Public (Client)** | Supabase > Project Settings > API > **Project URL** |
+| `VITE_SUPABASE_ANON_KEY` | **Public (Client)** | Supabase > Project Settings > API > **anon / public** key |
+| `SUPABASE_URL` | **Server Only** | Same Project URL (used by Vercel `/api/*` & SSR) |
+| `SUPABASE_SERVICE_ROLE_KEY` | **Server Secret** | Supabase > Project Settings > API > **service_role** key *(never prefix with `VITE_`)* |
+| `DATABASE_URL` | **Server Secret** | Supabase > Connect > **Transaction Pooler** URI (port `6543`, `?pgbouncer=true`) |
+| `DIRECT_URL` | **Server Secret** | Supabase > Connect > **Direct Connection** URI (port `5432`, for migrations) |
+| `APP_URL` | **Server Only** | Your live Vercel URL (e.g. `https://app.casplabali.com`) |
+| `VITE_APP_URL` | **Public (Client)** | Same live Vercel URL |
+| `ADMIN_EMAIL` | **Server Only** | `baliadventours@gmail.com` |
+| `VITE_ADMIN_EMAIL` | **Public (Client)** | `baliadventours@gmail.com` |
+
+### Optional — Integrations (Carry Over from Existing Setup)
+
+| Variable | Visibility | Purpose |
+| :--- | :--- | :--- |
+| `GEMINI_API_KEY` | **Server Secret** | AI Tour Builder & Chatbot |
+| `DEFAULT_EMAIL_PROVIDER` | **Server Only** | `resend` (or `sendgrid`, `brevo`, `mailjet`, `gmail`) |
+| `RESEND_API_KEY` | **Server Secret** | Transactional booking & voucher emails |
+| `SENDER_EMAIL` | **Server Only** | Verified sender address |
+| `SENDER_NAME` | **Server Only** | Display name on outgoing emails |
+| `OPENWA_API_KEY` / `OPENWA_BASE_URL` | **Server Secret** | OpenWA WhatsApp automation |
+| `WHAPI_TOKEN` | **Server Secret** | Whapi.cloud WhatsApp token |
+| `WABA_ACCESS_TOKEN` / `WABA_PHONE_NUMBER_ID` | **Server Secret** | Meta WhatsApp Business Cloud API |
+| `VITE_CURRENCY_API_KEY` | **Public (Client)** | Live FX rates (`exchangerate-api.com`) |
+
+### Remove Legacy GCP / Firebase Variables on Cutover
+Once application queries are cut over from Firebase to Supabase, delete these old Vercel variables:
+`FIREBASE_PROJECT_ID`, `FIREBASE_DATABASE_ID`, `FIREBASE_SERVICE_ACCOUNT`, and all `VITE_FIREBASE_*` keys.
+
+---
+
+## 4. Vercel Build Settings
+
+- **Framework Preset**: `Vite` (or `Other`)
+- **Build Command**: `npm run build`
+- **Output Directory**: `dist`
+- **Node.js Version**: `20.x` (or `22.x`)
+
+---
+
+## 5. Verification Checklist After Running SQL
+
+1. In Supabase **Table Editor**, confirm all 55 tables exist and show the green **RLS Enabled** shield.
+2. In Supabase **Storage**, confirm buckets `media` (public), `vouchers` (private), and `waivers` (private) exist.
+3. In **Accounting Accounts** (`public.accounting_accounts`), confirm the 5 seeded accounts (including `RFID Wristband Cashless Float`) are present.
+4. When you are ready for the next phase, instruct the coding assistant to swap the frontend/backend Firebase SDK calls over to `@supabase/supabase-js` using these tables and RPCs.

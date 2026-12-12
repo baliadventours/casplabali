@@ -558,7 +558,7 @@ export default function NfcScanActivityView({
               <Bar
                 dataKey="total"
                 name="Total Scans"
-                fill="#C2410C"
+                fill="#0F766E"
                 radius={[6, 6, 0, 0]}
               />
               <Bar

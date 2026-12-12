@@ -713,3 +713,57 @@ export function buildWifiString(fields: {
     fields.auth === 'nopass' ? '' : escape(fields.password)
   };H:${fields.hidden ? 'true' : 'false'};;`;
 }
+
+export function attachHidKeyboardScanner(options: {
+  onScan: (scannedCode: string) => void;
+  minLength?: number;
+  maxIntervalMs?: number;
+}): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const minLen = options.minLength ?? 4;
+  const maxInterval = options.maxIntervalMs ?? 80;
+  let buffer = '';
+  let lastKeyTime = 0;
+
+  const onKeyDown = (ev: KeyboardEvent) => {
+    const target = ev.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    if (ev.key === 'Enter') {
+      if (buffer.length >= minLen && now - lastKeyTime <= maxInterval * 3) {
+        const finalCode = buffer.trim();
+        buffer = '';
+        if (finalCode) {
+          ev.preventDefault();
+          options.onScan(finalCode);
+        }
+      } else {
+        buffer = '';
+      }
+      return;
+    }
+
+    if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (now - lastKeyTime > maxInterval) {
+        buffer = '';
+      }
+      buffer += ev.key;
+      lastKeyTime = now;
+    }
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  return () => {
+    window.removeEventListener('keydown', onKeyDown);
+  };
+}
+

@@ -7,6 +7,7 @@ import {
   deleteDoc,
   doc,
   query,
+  where,
   limit,
   serverTimestamp,
 } from 'firebase/firestore';
@@ -40,6 +41,7 @@ import {
   resolveCustomerIdFromBooking,
   calculateBandRevenueShare,
 } from './PluginContext';
+import { isSimulatedBookingRecord } from './AccountingPlugin';
 import {
   AccountingCurrency,
   formatAccountingPrice,
@@ -164,9 +166,10 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
   const [activeTab, setActiveTab] = useState<'directory' | 'agents' | 'pipeline' | 'chat'>('directory');
   const [currency, setCurrency] = useState<AccountingCurrency>('IDR');
 
-  const [manualContacts, setManualContacts] = useState<CrmContact[]>([]);
+  const [crmContacts, setCrmContacts] = useState<CrmContact[]>([]);
   const [deals, setDeals] = useState<CrmDeal[]>([]);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
+  const [agentUsers, setAgentUsers] = useState<AgentProfile[]>([]);
   const [wristbands, setWristbands] = useState<StoredWristbandDoc[]>([]);
   const [chatInquiries, setChatInquiries] = useState<any[]>([]);
   const [inquiryFilter, setInquiryFilter] = useState<string>('all');
@@ -235,31 +238,6 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
     setTierDrafts(commissionTiers);
   }, [commissionTiers]);
 
-  // Automatically purge any simulated bookings from `bookings` collection if present
-  useEffect(() => {
-    bookings.forEach((b) => {
-      const email = String(b.customerData?.email || '').trim().toLowerCase();
-      const name = String(b.customerData?.fullName || '').trim().toLowerCase();
-      const idLower = String(b.id || '').trim().toLowerCase();
-      if (
-        SIMULATED_EMAILS.has(email) ||
-        name === 'oliver bennett' ||
-        name === 'hannah müller' ||
-        name === 'lucas dubois' ||
-        name === 'mia anderson' ||
-        name === 'alex rivera' ||
-        idLower.includes('8rti3w')
-      ) {
-        deleteDoc(doc(db, 'bookings', b.id)).catch(() => {});
-        deleteDoc(doc(db, 'rfid_wristbands', `rfid_${b.id}`)).catch(() => {});
-        deleteDoc(doc(db, 'accounting_entries', `je_${b.id}`)).catch(() => {});
-        deleteDoc(doc(db, 'accounting_transactions', `tx_in_${b.id}`)).catch(() => {});
-        deleteDoc(doc(db, 'accounting_transactions', `tx_comm_${b.id}`)).catch(() => {});
-        deleteDoc(doc(db, 'accounting_bills', `bill_comm_${b.id}`)).catch(() => {});
-      }
-    });
-  }, [bookings]);
-
   useEffect(() => {
     const unsubContacts = onSnapshot(
       collection(db, 'crm_contacts'),
@@ -267,17 +245,14 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
         const valid: CrmContact[] = [];
         snap.docs.forEach((d) => {
           const data = { id: d.id, ...(d.data() as any) };
-          if (isLegacySeededContact(data)) {
-            deleteDoc(doc(db, 'crm_contacts', d.id)).catch(() => {});
-          } else if (data.isManualCrmContact) {
-            valid.push({
-              ...data,
-              customerId: data.customerId || d.id,
-              lifetimeSpendIDR: toIDR(data.lifetimeSpendIDR ?? data.lifetimeSpend ?? 0),
-            });
-          }
+          if (isLegacySeededContact(data)) return;
+          valid.push({
+            ...data,
+            customerId: data.customerId || d.id,
+            lifetimeSpendIDR: toIDR(data.lifetimeSpendIDR ?? data.lifetimeSpend ?? 0),
+          });
         });
-        setManualContacts(valid);
+        setCrmContacts(valid);
       },
       (err) => console.warn('[CRMPlugin] contacts listener:', err.message)
     );
@@ -288,41 +263,50 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
         const validDeals: CrmDeal[] = [];
         snap.docs.forEach((d) => {
           const data = { id: d.id, ...(d.data() as any) };
-          if (isLegacySeededDeal(data)) {
-            deleteDoc(doc(db, 'crm_deals', d.id)).catch(() => {});
-          } else {
-            validDeals.push({
-              ...data,
-              estimatedValueIDR: toIDR(data.estimatedValueIDR ?? data.estimatedValue ?? 0),
-            });
-          }
+          if (isLegacySeededDeal(data)) return;
+          validDeals.push({
+            ...data,
+            estimatedValueIDR: toIDR(data.estimatedValueIDR ?? data.estimatedValue ?? 0),
+          });
         });
         setDeals(validDeals);
       },
       (err) => console.warn('[CRMPlugin] deals listener:', err.message)
     );
 
-    // Purge legacy seeded automations if any exist
-    const unsubAuto = onSnapshot(
-      collection(db, 'crm_automations'),
-      (snap) => {
-        snap.docs.forEach((d) => {
-          if (
-            ['auto-waiver-24h', 'auto-rfid-welcome', 'auto-photo-delivery', 'auto-vip-winback'].includes(
-              d.id
-            )
-          ) {
-            deleteDoc(doc(db, 'crm_automations', d.id)).catch(() => {});
-          }
-        });
-      },
-      () => {}
-    );
-
     const unsubAgents = onSnapshot(
       collection(db, 'agents'),
       (snap) => setAgents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))),
       (err) => console.warn('[CRMPlugin] agents listener:', err.message)
+    );
+
+    const unsubAgentUsers = onSnapshot(
+      query(collection(db, 'users'), where('role', '==', 'agent')),
+      (snap) => {
+        const mapped: AgentProfile[] = snap.docs.map((d) => {
+          const data = d.data() as any;
+          return {
+            id: d.id,
+            name: data.displayName || data.name || data.email || 'Partner Agent',
+            agencyName: data.agencyName || data.companyName || 'Registered Agent Account',
+            phone: data.phone || data.phoneNumber || '',
+            email: data.email || '',
+            commissionType: data.commissionType || 'percentage',
+            commissionRate: typeof data.commissionRate === 'number' ? data.commissionRate : undefined,
+            fixedCommissionPerProductIDR:
+              typeof data.fixedCommissionPerProductIDR === 'number'
+                ? data.fixedCommissionPerProductIDR
+                : undefined,
+            customCommissionIDR:
+              typeof data.customCommissionIDR === 'number' ? data.customCommissionIDR : undefined,
+            tierMode: data.tierMode || 'auto',
+            tierId: data.tierId || undefined,
+            status: data.status === 'inactive' ? 'inactive' : 'active',
+          };
+        });
+        setAgentUsers(mapped);
+      },
+      (err) => console.warn('[CRMPlugin] agent users listener:', err.message)
     );
 
     const unsubWristbands = onSnapshot(
@@ -337,8 +321,8 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
     return () => {
       unsubContacts();
       unsubDeals();
-      unsubAuto();
       unsubAgents();
+      unsubAgentUsers();
       unsubWristbands();
     };
   }, []);
@@ -359,20 +343,85 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
     return () => unsubInquiries();
   }, [inquiriesProp]);
 
-  // Build unified 360° Traveler Profiles directly from live bookings + manual CRM contacts
+  // Unified agent directory merging `agents` + login-enabled `users (role === 'agent')`
+  const unifiedAgents = useMemo<AgentProfile[]>(() => {
+    const merged: AgentProfile[] = [];
+    const seenIds = new Set<string>();
+    const seenEmails = new Set<string>();
+    const seenNames = new Set<string>();
+
+    const register = (ag: AgentProfile) => {
+      const idKey = String(ag.id || '').trim();
+      const emailKey = String(ag.email || '').trim().toLowerCase();
+      const nameKey = String(ag.name || '').trim().toLowerCase();
+
+      const existingIdx = merged.findIndex(
+        (m) =>
+          (idKey && m.id === idKey) ||
+          (emailKey && m.email && m.email.trim().toLowerCase() === emailKey) ||
+          (nameKey && m.name.trim().toLowerCase() === nameKey)
+      );
+
+      if (existingIdx >= 0) {
+        const prev = merged[existingIdx];
+        merged[existingIdx] = {
+          ...prev,
+          email: prev.email || ag.email,
+          phone: prev.phone || ag.phone,
+          agencyName: prev.agencyName || ag.agencyName,
+        };
+        return;
+      }
+
+      if (idKey) seenIds.add(idKey);
+      if (emailKey) seenEmails.add(emailKey);
+      if (nameKey) seenNames.add(nameKey);
+      merged.push(ag);
+    };
+
+    agents.forEach(register);
+    agentUsers.forEach(register);
+    return merged;
+  }, [agents, agentUsers]);
+
+  // Build unified 360° Traveler Profiles directly from live bookings + CRM contacts
   const unifiedContacts = useMemo<CrmContact[]>(() => {
     const map = new Map<string, CrmContact>();
+    const emailIndex = new Map<string, string>();
+    const phoneIndex = new Map<string, string>();
 
-    // 1. Aggregate all real bookings by Customer ID (`CUS-XXXXXX`)
+    const normalizePhone = (p?: string) => {
+      const digits = String(p || '').replace(/\D/g, '');
+      return digits.length >= 7 ? digits : '';
+    };
+
+    const resolveKey = (custId: string, email?: string, phone?: string): string => {
+      const eKey = String(email || '').trim().toLowerCase();
+      const pKey = normalizePhone(phone);
+      if (custId && map.has(custId)) return custId;
+      if (eKey && emailIndex.has(eKey)) return emailIndex.get(eKey)!;
+      if (pKey && phoneIndex.has(pKey)) return phoneIndex.get(pKey)!;
+      return custId;
+    };
+
+    const indexContact = (key: string, email?: string, phone?: string) => {
+      const eKey = String(email || '').trim().toLowerCase();
+      const pKey = normalizePhone(phone);
+      if (eKey) emailIndex.set(eKey, key);
+      if (pKey) phoneIndex.set(pKey, key);
+    };
+
+    // 1. Aggregate all real bookings unified by customerId / normalized email / normalized phone
     bookings
-      .filter((b) => b.status !== 'cancelled')
+      .filter((b) => b.status !== 'cancelled' && !isSimulatedBookingRecord(b))
       .forEach((b) => {
         const email = String(b.customerData?.email || '').trim().toLowerCase();
         if (SIMULATED_EMAILS.has(email)) return;
 
-        const custId = b.customerId || resolveCustomerIdFromBooking(b);
+        const rawCustId = b.customerId || resolveCustomerIdFromBooking(b);
+        const key = resolveKey(rawCustId, b.customerData?.email, b.customerData?.phone);
         const spendIDR = toIDR(b.totalAmount || 0);
-        const existing = map.get(custId);
+        const existing = map.get(key);
 
         const itemTitles =
           Array.isArray(b.bookedItems) && b.bookedItems.length > 0
@@ -382,6 +431,12 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
         if (existing) {
           existing.lifetimeSpendIDR += spendIDR;
           existing.bookingsCount += 1;
+          if (!existing.email && b.customerData?.email) existing.email = b.customerData.email;
+          if (!existing.phone && b.customerData?.phone) existing.phone = b.customerData.phone;
+          if ((existing.nationality === '—' || !existing.nationality) && (b.customerData?.country || b.customerData?.nationality)) {
+            existing.nationality = b.customerData?.country || b.customerData?.nationality || '—';
+          }
+          if (!existing.rfidTagUid && b.rfidUid) existing.rfidTagUid = b.rfidUid;
           if ((b.date || '') > existing.lastBookingDate) {
             existing.lastBookingDate = b.date || existing.lastBookingDate;
             existing.lastTourTitle = itemTitles;
@@ -398,11 +453,12 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
               : existing.lifetimeSpendIDR >= 3500000
               ? 'VIP'
               : 'Explorer';
+          indexContact(key, existing.email, existing.phone);
         } else {
           const referredByAgent = isAgentReferredBooking(b);
-          map.set(custId, {
-            id: custId,
-            customerId: custId,
+          const created: CrmContact = {
+            id: key,
+            customerId: key,
             fullName: b.customerData?.fullName || 'Guest Traveler',
             email: b.customerData?.email || '',
             phone: b.customerData?.phone || '',
@@ -421,21 +477,45 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
               : b.isWalkIn
               ? 'Walk-In Guest'
               : b.bookingSource || 'Direct',
-          });
+          };
+          map.set(key, created);
+          indexContact(key, created.email, created.phone);
         }
       });
 
-    // 2. Include manually added CRM contacts
-    manualContacts.forEach((mc) => {
-      if (!map.has(mc.customerId)) {
-        map.set(mc.customerId, mc);
+    // 2. Merge CRM contacts (preserving notes, RFID tag, locked agent, and adding standalone CRM contacts)
+    crmContacts.forEach((mc) => {
+      const key = resolveKey(mc.customerId, mc.email, mc.phone);
+      const existing = map.get(key);
+      if (existing) {
+        if (!existing.dietaryNotes && mc.dietaryNotes) existing.dietaryNotes = mc.dietaryNotes;
+        if (!existing.rfidTagUid && mc.rfidTagUid) existing.rfidTagUid = mc.rfidTagUid;
+        if (!existing.email && mc.email) existing.email = mc.email;
+        if (!existing.phone && mc.phone) existing.phone = mc.phone;
+        if ((existing.nationality === '—' || !existing.nationality) && mc.nationality && mc.nationality !== '—') {
+          existing.nationality = mc.nationality;
+        }
+        const lockedAgent = (mc as any).lockedAgentName || mc.agentName;
+        if (!existing.agentName && lockedAgent) {
+          existing.agentName = lockedAgent;
+          existing.isWalkIn = false;
+          existing.source = `Agent: ${lockedAgent}`;
+        }
+        indexContact(key, existing.email, existing.phone);
+      } else if (mc.isManualCrmContact || mc.bookingsCount > 0 || mc.lifetimeSpendIDR > 0) {
+        map.set(key, {
+          ...mc,
+          id: key,
+          customerId: key,
+        });
+        indexContact(key, mc.email, mc.phone);
       }
     });
 
     return Array.from(map.values()).sort((a, b) => b.lifetimeSpendIDR - a.lifetimeSpendIDR);
-  }, [bookings, manualContacts]);
+  }, [bookings, crmContacts]);
 
-  // Compute Agent Performance Summary + Live Commission Tiers from `agents`, `bookings`, and `wristbands`
+  // Compute Agent Performance Summary + Live Commission Tiers from unified agents, `bookings`, and `wristbands`
   const agentStats = useMemo(() => {
     const map = new Map<
       string,
@@ -463,12 +543,17 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
         netRevenueIDR: number;
       }
     >();
+    const idToKey = new Map<string, string>();
 
-    agents.forEach((ag) => {
-      const perf = computeAgentPerformance({ id: ag.id, name: ag.name }, bookings, wristbands);
+    const realBookings = bookings.filter((b) => !isSimulatedBookingRecord(b));
+
+    unifiedAgents.forEach((ag) => {
+      const perf = computeAgentPerformance({ id: ag.id, name: ag.name }, realBookings, wristbands);
       const tier = resolveAgentTier(ag, perf, commissionTiers);
       const nextTier = getNextAgentTier(tier, commissionTiers);
-      map.set(ag.name.trim().toLowerCase(), {
+      const key = ag.name.trim().toLowerCase();
+      if (ag.id) idToKey.set(ag.id, key);
+      map.set(key, {
         id: ag.id,
         isRegistered: true,
         profile: ag,
@@ -494,10 +579,11 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
       });
     });
 
-    bookings
+    realBookings
       .filter((b) => isAgentReferredBooking(b))
       .forEach((b) => {
-        const key = (b.agentName || '').trim().toLowerCase();
+        const keyById = b.agentId ? idToKey.get(b.agentId) : undefined;
+        const key = keyById || (b.agentName || '').trim().toLowerCase();
         if (!key) return;
         const grossIDR = toIDR(b.totalAmount || 0);
         const commPct = Number(b.agentCommissionPercent || 0);
@@ -527,7 +613,7 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
         if (!cur) {
           const perf = computeAgentPerformance(
             { id: b.agentId || key, name: b.agentName || 'Agent' },
-            bookings,
+            realBookings,
             wristbands
           );
           const tier = resolveAgentTier(null, perf, commissionTiers);
@@ -566,7 +652,7 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
       });
 
     return Array.from(map.values()).sort((a, b) => b.grossSalesIDR - a.grossSalesIDR);
-  }, [agents, bookings, wristbands, commissionTiers]);
+  }, [unifiedAgents, bookings, wristbands, commissionTiers]);
 
   const filteredContacts = unifiedContacts.filter((c) => {
     const matchesSegment = selectedSegment === 'All' || c.segment === selectedSegment;

@@ -11,6 +11,7 @@ interface AccountingItemsProps {
   items: AccountingItem[];
   currency: AccountingCurrency;
   onAddItem: (item: Omit<AccountingItem, 'id' | 'salesCount'>) => Promise<void>;
+  onUpdateItemCogs?: (item: AccountingItem, cogsIDR: number) => Promise<void>;
   onSyncFromCatalog: () => Promise<void>;
   isSyncing: boolean;
 }
@@ -29,12 +30,16 @@ export default function AccountingItems({
   items,
   currency,
   onAddItem,
+  onUpdateItemCogs,
   onSyncFromCatalog,
   isSyncing,
 }: AccountingItemsProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'All' | AccountingProductCategory>('All');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingCogsItemId, setEditingCogsItemId] = useState<string | null>(null);
+  const [editingCogsValue, setEditingCogsValue] = useState<string>('');
+  const [savingCogsId, setSavingCogsId] = useState<string | null>(null);
 
   // Form state for adding custom accounting item
   const [formName, setFormName] = useState('');
@@ -42,6 +47,20 @@ export default function AccountingItems({
   const [formCategory, setFormCategory] = useState<AccountingProductCategory>('Tour Package');
   const [formSalePrice, setFormSalePrice] = useState<string>('');
   const [formCogs, setFormCogs] = useState<string>('');
+
+  const handleSaveInlineCogs = async (item: AccountingItem) => {
+    if (!onUpdateItemCogs) return;
+    setSavingCogsId(item.id);
+    try {
+      await onUpdateItemCogs(item, Math.max(0, Number(editingCogsValue) || 0));
+      setEditingCogsItemId(null);
+      setEditingCogsValue('');
+    } catch (err) {
+      console.error('Failed to update item COGS:', err);
+    } finally {
+      setSavingCogsId(null);
+    }
+  };
 
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
@@ -156,12 +175,32 @@ export default function AccountingItems({
             <tbody className="divide-y divide-slate-100">
               {filteredItems.map((item) => {
                 const revenueIDR = item.totalRevenueIDR ?? item.salePriceIDR * (item.salesCount || 0);
+                const marginPct =
+                  item.salePriceIDR > 0 && item.purchasePriceIDR > 0
+                    ? Math.round(((item.salePriceIDR - item.purchasePriceIDR) / item.salePriceIDR) * 100)
+                    : null;
+                const isEditingCogs = editingCogsItemId === item.id;
                 return (
                   <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-3 font-mono text-[11px] font-bold text-slate-700 whitespace-nowrap">
                       {item.code}
                     </td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-900">{item.name}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-semibold text-slate-900">{item.name}</div>
+                      {typeof item.stockCount === 'number' && (
+                        <span
+                          className={`inline-block mt-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded tabular-nums ${
+                            item.stockCount <= 0
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : item.stockCount <= 5
+                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {item.stockCount <= 0 ? 'Out of stock' : `Stock: ${item.stockCount}`}
+                        </span>
+                      )}
+                    </td>
                     <td className="py-2.5 px-3">
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 whitespace-nowrap">
                         {item.category}
@@ -170,8 +209,64 @@ export default function AccountingItems({
                     <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                       {formatAccountingPrice(item.salePriceIDR, currency)}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-slate-500 tabular-nums whitespace-nowrap">
-                      {formatAccountingPrice(item.purchasePriceIDR, currency)}
+                    <td className="py-2.5 px-3 text-right font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                      {isEditingCogs ? (
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <input
+                            type="number"
+                            min="0"
+                            step="1000"
+                            value={editingCogsValue}
+                            onChange={(e) => setEditingCogsValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveInlineCogs(item);
+                              if (e.key === 'Escape') setEditingCogsItemId(null);
+                            }}
+                            autoFocus
+                            className="w-24 px-2 py-1 text-right text-xs font-mono bg-white border border-slate-300 rounded focus:border-slate-900 outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingCogsId === item.id}
+                            onClick={() => handleSaveInlineCogs(item)}
+                            className="p-1 rounded bg-slate-900 text-white hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+                            title="Save COGS"
+                          >
+                            <Icons.Check className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCogsItemId(null)}
+                            className="p-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                            title="Cancel"
+                          >
+                            <Icons.X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!onUpdateItemCogs) return;
+                            setEditingCogsItemId(item.id);
+                            setEditingCogsValue(String(item.purchasePriceIDR || 0));
+                          }}
+                          className={`inline-flex items-center gap-1.5 justify-end group ${
+                            onUpdateItemCogs ? 'cursor-pointer hover:text-slate-900' : 'cursor-default'
+                          }`}
+                          title={onUpdateItemCogs ? 'Click to edit unit COGS (syncs to product catalog)' : undefined}
+                        >
+                          <span>{formatAccountingPrice(item.purchasePriceIDR, currency)}</span>
+                          {marginPct !== null && (
+                            <span className="text-[10px] font-sans font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                              {marginPct}%
+                            </span>
+                          )}
+                          {onUpdateItemCogs && (
+                            <Icons.Pencil className="h-3 w-3 text-slate-300 group-hover:text-slate-600" />
+                          )}
+                        </button>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-800 tabular-nums">
                       {item.salesCount || 0}

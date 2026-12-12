@@ -9,6 +9,7 @@ import {
   issueRfidAndSyncBookingToLedger,
   normalizeBookingSourceLabel,
   resolveCustomerIdFromBooking,
+  deductInventoryForBooking,
   BookingSourceChannel,
 } from '../../plugins/PluginContext';
 import {
@@ -663,6 +664,14 @@ export default function OtaImportModal({
         formData.bookingReference?.trim() || `IMP-${Date.now().toString().slice(-6)}`;
       const finalCustomerId = customerId.trim() || `CUS-${Date.now().toString().slice(-6)}`;
 
+      const matchedPkg = selectedTour.packages?.find((p) => p.name === selectedPackageName);
+      const otaCheckpoints =
+        Array.isArray(matchedPkg?.redeemableItems) && matchedPkg.redeemableItems.length > 0
+          ? matchedPkg.redeemableItems
+          : Array.isArray(selectedTour.redeemableItems) && selectedTour.redeemableItems.length > 0
+          ? selectedTour.redeemableItems
+          : undefined;
+
       const paxCount = Math.max(1, (formData.adults || 1) + (formData.children || 0));
       const finalBookedItems: BookedLineItem[] =
         matchedItems.length > 0
@@ -679,6 +688,7 @@ export default function OtaImportModal({
                 subtotal: Number(formData.totalAmount || 100),
                 date: formData.date || new Date().toISOString().split('T')[0],
                 timeSlot,
+                ...(otaCheckpoints ? { redeemableItems: otaCheckpoints } : {}),
               },
             ];
 
@@ -806,6 +816,7 @@ export default function OtaImportModal({
       const docRef = await addDoc(collection(db, 'bookings'), bookingData);
       const fullBooking: Booking = { id: docRef.id, ...bookingData };
 
+      await deductInventoryForBooking(fullBooking).catch(() => {});
       const rfidResult = await issueRfidAndSyncBookingToLedger(fullBooking);
 
       setCreatedBookingForRfid({

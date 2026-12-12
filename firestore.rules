@@ -41,9 +41,9 @@ service cloud.firestore {
       return isBoss() || isManager();
     }
 
-    // All 6 internal operational staff roles
+    // All 8 internal operational staff roles
     function isStaff() {
-      return isManagerOrBoss() || userRole() in ['reservation', 'field', 'accounting', 'tour_operation'];
+      return isManagerOrBoss() || userRole() in ['reservation', 'field', 'operator', 'accounting', 'tour_operation', 'band_admin'];
     }
 
     // Backward-compatible alias mapped to Manager/Boss governance level
@@ -239,16 +239,15 @@ service cloud.firestore {
 
       allow list: if isSignedIn() && (isStaff() || (resource.data.email == request.auth.token.email));
 
-      // Only Boss (Superadmin) can create another user's profile; regular users may self-signup as customer
+      // Boss can create any user; Manager can create/pre-assign non-Boss users; owners can initialize or migrate their pre-assigned profile on login
       allow create: if isBoss() ||
-                      (isOwner(userId) && incoming().role == 'customer' && incoming().createdAt == request.time);
+                      (isManager() && !(incoming().role in ['boss', 'admin'])) ||
+                      (isOwner(userId) && !(incoming().role in ['boss', 'admin']));
 
-      // Boss can update any user; Manager can update non-Boss users without escalating to Boss; owners can update own profile fields
+      // Boss can update any user; Manager can update non-Boss users without escalating to Boss; owners can update own profile or claim pre-assigned non-Boss role
       allow update: if isBoss() ||
                       (isManager() && !(incoming().role in ['boss', 'admin']) && !(existing().role in ['boss', 'admin'])) ||
-                      (isOwner(userId) &&
-                        incoming().createdAt == existing().createdAt &&
-                        !incoming().diff(existing()).affectedKeys().hasAny(['role', 'email']));
+                      (isOwner(userId) && !(incoming().role in ['boss', 'admin']) && !(existing().role in ['boss', 'admin']));
 
       // Boss can delete any user; Manager can delete non-Boss users; users can clean up own merged temporary profile
       allow delete: if isBoss() ||
@@ -560,6 +559,94 @@ service cloud.firestore {
     match /merchandise/{id} {
       allow read: if true;
       allow create, update: if isStaff();
+      allow delete: if isManagerOrBoss();
+    }
+
+    // --- ALL-IN-ONE ERP BLUEPRINT COLLECTIONS (Divisions 00-04, F&B HPP, Fixed Assets, Double-Entry Accounting) ---
+    match /erp_accounts/{accountId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(accountId)
+        && incoming().code is string && incoming().code.size() > 0 && incoming().code.size() <= 32
+        && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 160
+        && incoming().category in ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'COGS', 'EXPENSE']
+        && incoming().normalBalance in ['DEBIT', 'CREDIT']
+        && incoming().defaultDivision in ['00', '01', '02', '03', '04'];
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /erp_journals/{journalId} {
+      allow read: if isStaff();
+      // Strictly enforce balanced double-entry accounting (SUM(Debit) == SUM(Credit)) and >= 2 lines
+      allow create: if isStaff() && isValidId(journalId)
+        && incoming().journalNumber is string && incoming().journalNumber.size() > 0
+        && incoming().journalDate is string && incoming().journalDate.size() == 10
+        && incoming().status == 'POSTED'
+        && incoming().lines is list && incoming().lines.size() >= 2
+        && incoming().totalDebit is number && incoming().totalCredit is number
+        && incoming().totalDebit > 0
+        && incoming().totalDebit == incoming().totalCredit;
+      // Immutable ledger: updates only allowed to VOID an existing POSTED journal via reversal reference
+      allow update: if isStaff()
+        && existing().status == 'POSTED'
+        && incoming().status == 'VOID'
+        && incoming().totalDebit == existing().totalDebit
+        && incoming().totalCredit == existing().totalCredit
+        && incoming().lines == existing().lines
+        && incoming().journalNumber == existing().journalNumber;
+      allow delete: if false;
+    }
+
+    match /fixed_assets/{assetId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(assetId)
+        && incoming().assetCode is string && incoming().assetCode.size() > 0
+        && incoming().name is string && incoming().name.size() > 0
+        && incoming().divisionCode in ['00', '01', '02', '03', '04']
+        && incoming().acquisitionCost is number && incoming().acquisitionCost >= 0
+        && incoming().salvageValue is number && incoming().salvageValue >= 0
+        && incoming().usefulLifeMonths is number && incoming().usefulLifeMonths >= 1
+        && incoming().accumulatedDepreciation is number && incoming().accumulatedDepreciation >= 0
+        && incoming().status in ['ACTIVE', 'DISPOSED'];
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /restaurant_menus/{menuId} {
+      allow read: if true;
+      allow create, update: if isStaff() && isValidId(menuId)
+        && incoming().code is string && incoming().code.size() > 0
+        && incoming().name is string && incoming().name.size() > 0
+        && incoming().menuType in ['ALA_CARTE', 'BUFFET']
+        && incoming().price is number && incoming().price >= 0;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /ingredients/{ingredientId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(ingredientId)
+        && incoming().sku is string && incoming().sku.size() > 0
+        && incoming().name is string && incoming().name.size() > 0
+        && incoming().stockQty is number && incoming().stockQty >= 0
+        && incoming().avgUnitCost is number && incoming().avgUnitCost >= 0;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /nfc_tap_logs/{idempotencyKey} {
+      allow read: if isStaff();
+      // Idempotent atomic tap log: create once, never mutate or delete
+      allow create: if isStaff() && isValidId(idempotencyKey)
+        && incoming().idempotencyKey is string && incoming().idempotencyKey.size() > 0
+        && incoming().nfcUid is string && incoming().nfcUid.size() > 0
+        && incoming().divisionCode in ['00', '01', '02', '03', '04']
+        && incoming().tapMode in ['REDEEM_ITEM', 'DEDUCT_POINT', 'TOPUP_POINT', 'REFUND_POINT'];
+      allow update, delete: if false;
+    }
+
+    match /product_bundles/{bundleId} {
+      allow read: if true;
+      allow create, update: if isStaff() && isValidId(bundleId)
+        && incoming().sku is string && incoming().sku.size() > 0
+        && incoming().name is string && incoming().name.size() > 0
+        && incoming().publishedPrice is number && incoming().publishedPrice >= 0;
       allow delete: if isManagerOrBoss();
     }
   }

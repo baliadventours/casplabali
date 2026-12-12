@@ -1,0 +1,26 @@
+# Supabase CLI Configuration — Caspla Bali Group
+project_id = "caspla-bali-ops"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 15
+
+[auth]
+enabled = true
+site_url = "https://your-app.vercel.app"
+additional_redirect_urls = [
+  "http://localhost:3000/**",
+  "https://*.vercel.app/**"
+]
+enable_signup = true
+
+[storage]
+enabled = true
+file_size_limit = "10MiB"

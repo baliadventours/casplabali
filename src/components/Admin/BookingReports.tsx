@@ -34,6 +34,7 @@ import {
 import { isSimulatedBookingRecord } from '../../plugins/AccountingPlugin';
 import { calculateBandRevenueShare } from '../../plugins/PluginContext';
 import { buildGuestWristbandSlots, StoredWristbandDoc } from './nfcHubHelpers';
+import { evaluateBandRecognition } from '../../lib/commissionEngine';
 import { isManagerOrBoss, normalizeRole } from '../../lib/rbac';
 import EntitySearchCombobox from './EntitySearchCombobox';
 
@@ -158,8 +159,8 @@ export default function BookingReports({
           });
           if (share.commissionPercent > 0) commissionPercent = share.commissionPercent;
           totalSalesIDR += share.bandGrossIDR;
-          const isRedeemed = Boolean(slot.hasAnyRedemption || slot.redeemed);
-          if (isRedeemed) {
+          const rec = evaluateBandRecognition(b, slot);
+          if (rec.isRecognized) {
             redeemedBands += 1;
             redeemedGrossIDR += share.bandGrossIDR;
             redeemedCommissionIDR += share.bandCommIDR;

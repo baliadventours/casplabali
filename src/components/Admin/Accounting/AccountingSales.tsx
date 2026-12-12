@@ -48,7 +48,7 @@ export default function AccountingSales({
     });
   }, [activeBandRows, searchTerm, statusFilter]);
 
-  // Aggregate customers by unified Customer ID (CUS-XXXXXX) or email (Redeemed Bands)
+  // Aggregate customers by unified Customer ID (CUS-XXXXXX), normalized email, normalized phone, or name (Redeemed Bands)
   const customersList = useMemo(() => {
     const map = new Map<
       string,
@@ -65,11 +65,46 @@ export default function AccountingSales({
         lastDate: string;
       }
     >();
+    const customerIdToKey = new Map<string, string>();
+    const emailToKey = new Map<string, string>();
+    const phoneToKey = new Map<string, string>();
+    const nameToKey = new Map<string, string>();
+
     invoices.forEach((inv) => {
-      const key = inv.customerId || inv.customerEmail || inv.customerName;
+      const cleanCustomerId = String(inv.customerId || '').trim().toUpperCase();
+      const validCustomerId =
+        cleanCustomerId && cleanCustomerId !== '—' && cleanCustomerId !== '-' ? cleanCustomerId : '';
+      const cleanEmail = String(inv.customerEmail || '').trim().toLowerCase();
+      const validEmail = cleanEmail && cleanEmail !== '—' && cleanEmail.includes('@') ? cleanEmail : '';
+      const cleanPhone = String(inv.phone || '').replace(/[^\d+]/g, '');
+      const validPhone = cleanPhone.length >= 7 ? cleanPhone : '';
+      const cleanName = String(inv.customerName || '').trim().toLowerCase();
+      const isGenericWalkIn =
+        !cleanName || cleanName === 'walk-in guest' || cleanName === 'guest' || cleanName === 'anonymous';
+
+      let key =
+        (validCustomerId && customerIdToKey.get(validCustomerId)) ||
+        (validEmail && emailToKey.get(validEmail)) ||
+        (validPhone && phoneToKey.get(validPhone)) ||
+        (!isGenericWalkIn && nameToKey.get(cleanName)) ||
+        '';
+
+      if (!key) {
+        key =
+          (validCustomerId ? `cid:${validCustomerId}` : '') ||
+          (validEmail ? `email:${validEmail}` : '') ||
+          (validPhone ? `phone:${validPhone}` : '') ||
+          (!isGenericWalkIn ? `name:${cleanName}` : `row:${inv.id}`);
+      }
+
+      if (validCustomerId) customerIdToKey.set(validCustomerId, key);
+      if (validEmail) emailToKey.set(validEmail, key);
+      if (validPhone) phoneToKey.set(validPhone, key);
+      if (!isGenericWalkIn) nameToKey.set(cleanName, key);
+
       const existing = map.get(key) || {
-        customerId: inv.customerId || '—',
-        name: inv.customerName,
+        customerId: validCustomerId || '—',
+        name: inv.customerName || 'Walk-In Guest',
         email: inv.customerEmail || '—',
         phone: inv.phone || '—',
         country: inv.country || '—',
@@ -79,6 +114,19 @@ export default function AccountingSales({
         bandCount: 0,
         lastDate: inv.date,
       };
+      if (existing.customerId === '—' && validCustomerId) existing.customerId = validCustomerId;
+      if ((existing.email === '—' || !existing.email) && validEmail) existing.email = inv.customerEmail;
+      if ((existing.phone === '—' || !existing.phone) && validPhone) existing.phone = inv.phone || '—';
+      if ((existing.country === '—' || !existing.country) && inv.country && inv.country !== '—') {
+        existing.country = inv.country;
+      }
+      if (
+        (existing.name === 'Walk-In Guest' || existing.name === 'Guest') &&
+        inv.customerName &&
+        inv.customerName !== 'Walk-In Guest'
+      ) {
+        existing.name = inv.customerName;
+      }
       existing.grossIDR += inv.totalAmountIDR || 0;
       existing.commissionIDR += inv.commissionAmountIDR || 0;
       existing.netIDR += inv.netAmountIDR ?? inv.totalAmountIDR ?? 0;

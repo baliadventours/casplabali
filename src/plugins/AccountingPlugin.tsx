@@ -3,15 +3,18 @@ import {
   collection,
   onSnapshot,
   doc,
+  getDoc,
   setDoc,
+  updateDoc,
   addDoc,
   deleteDoc,
   serverTimestamp,
   query,
+  where,
   orderBy,
   limit,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, auth } from '../lib/firebase';
 import { Booking, Tour, AgentProfile, UserProfile } from '../types';
 import * as Icons from 'lucide-react';
 import { canDirectDelete } from '../lib/rbac';
@@ -36,6 +39,8 @@ import AccountingSales from '../components/Admin/Accounting/AccountingSales';
 import AccountingPurchases from '../components/Admin/Accounting/AccountingPurchases';
 import AccountingBanking from '../components/Admin/Accounting/AccountingBanking';
 import AccountingReports from '../components/Admin/Accounting/AccountingReports';
+import DepartmentalAccountingSuite from '../components/Admin/DepartmentalAccountingSuite';
+import FixedAssetsDepreciation from '../components/Admin/FixedAssetsDepreciation';
 import {
   calculateBandRevenueShare,
   recognizeBookingRevenueOnRedeem,
@@ -54,7 +59,15 @@ interface AccountingPluginProps {
   onRequestDelete?: (target: DeleteRequestTarget) => void;
 }
 
-type AccountingTopTab = 'dashboard' | 'sales' | 'purchases' | 'items' | 'banking' | 'reports';
+type AccountingTopTab =
+  | 'dashboard'
+  | 'divisions'
+  | 'assets'
+  | 'sales'
+  | 'purchases'
+  | 'items'
+  | 'banking'
+  | 'reports';
 
 const SIMULATED_GUEST_NAMES = [
   'lucas dubois',
@@ -224,6 +237,7 @@ export default function AccountingPlugin({
   const [rawTransactions, setRawTransactions] = useState<AccountingTransaction[]>([]);
   const [rawJournalEntries, setRawJournalEntries] = useState<AccountingJournalEntry[]>([]);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
+  const [userAgents, setUserAgents] = useState<AgentProfile[]>([]);
 
   // Live Inventory Collections (Activities, Meals, Rentals, Merchandise, Add-Ons)
   const [activities, setActivities] = useState<any[]>([]);
@@ -320,6 +334,32 @@ export default function AccountingPlugin({
         (err) => console.warn('agents listener:', err)
       ),
       onSnapshot(
+        query(collection(db, 'users'), where('role', '==', 'agent')),
+        (snap) => {
+          setUserAgents(
+            snap.docs.map((d) => {
+              const data = d.data() as any;
+              return {
+                id: d.id,
+                name: data.displayName || data.name || data.email?.split('@')[0] || 'Agent',
+                agencyName: data.companyName || data.agencyName || '',
+                phone: data.whatsapp || data.phone || '',
+                email: data.email || '',
+                commissionType: data.commissionType || 'percentage',
+                commissionRate: Number(data.commissionRate ?? 15),
+                fixedCommissionPerProductIDR: Number(data.fixedCommissionPerProductIDR ?? 100000),
+                customCommissionIDR: Number(data.customCommissionIDR ?? 0),
+                tierMode: data.tierMode || 'auto',
+                tierId: data.tierId || undefined,
+                tierName: data.tierName || undefined,
+                status: data.status || 'active',
+              } as AgentProfile;
+            })
+          );
+        },
+        (err) => console.warn('agent users listener:', err)
+      ),
+      onSnapshot(
         collection(db, 'activities'),
         (snap) => setActivities(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))),
         (err) => console.warn('activities listener:', err)
@@ -360,6 +400,34 @@ export default function AccountingPlugin({
 
     return () => unsubs.forEach((u) => u());
   }, []);
+
+  // Merge standalone `agents` records with login-enabled `users` where role === 'agent'
+  const unifiedAgents = useMemo<AgentProfile[]>(() => {
+    const byId = new Map<string, AgentProfile>();
+    const seenEmails = new Set<string>();
+    const seenNames = new Set<string>();
+
+    agents.forEach((a) => {
+      byId.set(a.id, a);
+      const emailKey = String(a.email || '').trim().toLowerCase();
+      const nameKey = String(a.name || '').trim().toLowerCase();
+      if (emailKey) seenEmails.add(emailKey);
+      if (nameKey) seenNames.add(nameKey);
+    });
+
+    userAgents.forEach((ua) => {
+      const emailKey = String(ua.email || '').trim().toLowerCase();
+      const nameKey = String(ua.name || '').trim().toLowerCase();
+      if (byId.has(ua.id)) return;
+      if (emailKey && seenEmails.has(emailKey)) return;
+      if (!emailKey && nameKey && seenNames.has(nameKey)) return;
+      byId.set(ua.id, ua);
+      if (emailKey) seenEmails.add(emailKey);
+      if (nameKey) seenNames.add(nameKey);
+    });
+
+    return Array.from(byId.values());
+  }, [agents, userAgents]);
 
   // Filter out simulated & cancelled bookings
   const validBookings = useMemo(
@@ -443,6 +511,37 @@ export default function AccountingPlugin({
     let pendingBandsCount = 0;
     let noShowPendingBandsCount = 0;
 
+    // Live COGS lookup across all product collections so historical & live bookings reflect true unit costs
+    const cogsById = new Map<string, number>();
+    const cogsByTitle = new Map<string, number>();
+    const registerCogs = (raw: any) => {
+      const c = Math.max(0, Number(raw?.cogsIDR ?? raw?.purchasePriceIDR ?? 0));
+      if (c <= 0) return;
+      if (raw?.id) cogsById.set(String(raw.id), c);
+      const t = String(raw?.title || raw?.name || '').trim().toLowerCase();
+      if (t) cogsByTitle.set(t, c);
+    };
+    tours.forEach(registerCogs);
+    activities.forEach(registerCogs);
+    meals.forEach(registerCogs);
+    rentals.forEach(registerCogs);
+    merchandise.forEach(registerCogs);
+    globalAddOns.forEach(registerCogs);
+    customItems.forEach(registerCogs);
+
+    const lookupUnitCogs = (id?: string, title?: string): number => {
+      if (id) {
+        const cleanId = String(id).replace(/^(tour_|activity_|meal_|rental_|rentals_|merch_|merchandise_)/, '');
+        if (cogsById.has(cleanId)) return cogsById.get(cleanId)!;
+        if (cogsById.has(String(id))) return cogsById.get(String(id))!;
+      }
+      if (title) {
+        const key = title.trim().toLowerCase();
+        if (cogsByTitle.has(key)) return cogsByTitle.get(key)!;
+      }
+      return 0;
+    };
+
     const mapCategoryLabel = (cat?: string): AccountingProductCategory => {
       const c = (cat || '').toLowerCase();
       if (c.includes('activity')) return 'Activity';
@@ -492,6 +591,22 @@ export default function AccountingPlugin({
         const subtotal = Math.round(amountIDR / 1.11);
         const tax = amountIDR - subtotal;
         const shareRatio = share.bookingGross > 0 ? share.bandGross / share.bookingGross : 1 / totalSlots;
+
+        let bookingCogsIDR = 0;
+        if (dedupedBookedItems.length > 0) {
+          bookingCogsIDR = dedupedBookedItems.reduce((sum, bi) => {
+            const unitCogs =
+              Math.max(0, Number((bi as any).cogsIDR || 0)) || lookupUnitCogs(bi.itemId || bi.id, bi.title);
+            return sum + unitCogs * Math.max(1, Number(bi.quantity || 1));
+          }, 0);
+        }
+        if (bookingCogsIDR <= 0 && Number((b as any).cogsIDR || 0) > 0) {
+          bookingCogsIDR = Number((b as any).cogsIDR || 0);
+        }
+        if (bookingCogsIDR <= 0 && (b.tourId || b.tourTitle)) {
+          bookingCogsIDR = lookupUnitCogs(b.tourId, b.tourTitle) * totalSlots;
+        }
+        const bandCogsIDR = Math.round(bookingCogsIDR * shareRatio);
 
         totalSalesGrossIDR += amountIDR;
         totalSalesCommissionIDR += commIDR;
@@ -569,6 +684,7 @@ export default function AccountingPlugin({
           agentName: b.agentName || null,
           commissionPercent: share.commissionPercent,
           commissionAmountIDR: commIDR,
+          cogsAmountIDR: bandCogsIDR,
           netAmountIDR: netIDR,
           paymentMethod: b.paymentMethod || 'Direct',
           bookingSource:
@@ -614,15 +730,25 @@ export default function AccountingPlugin({
       });
     });
 
+    // Include non-booking Station Scan & Pay cashless purchases in confirmed revenue totals
+    const stationCashlessRevenueIDR = persistedNonBookingTransactions
+      .filter(
+        (tx) =>
+          tx.type === 'incoming' &&
+          tx.sourceModule === 'POS' &&
+          String(tx.category || '').toLowerCase().includes('nfc')
+      )
+      .reduce((sum, tx) => sum + Math.max(0, Number(tx.amountIDR || 0)), 0);
+
     const summary: AccountingRevenueSummary = {
-      totalSalesGrossIDR,
+      totalSalesGrossIDR: totalSalesGrossIDR + stationCashlessRevenueIDR,
       totalSalesCommissionIDR,
-      totalSalesNetIDR,
+      totalSalesNetIDR: totalSalesNetIDR + stationCashlessRevenueIDR,
       totalBookingsCount: validBookings.length,
       totalBandsCount,
-      redeemedGrossIDR,
+      redeemedGrossIDR: redeemedGrossIDR + stationCashlessRevenueIDR,
       redeemedCommissionIDR,
-      redeemedNetRevenueIDR,
+      redeemedNetRevenueIDR: redeemedNetRevenueIDR + stationCashlessRevenueIDR,
       redeemedBandsCount,
       noShowRecognizedBandsCount,
       pendingRevenueGrossIDR,
@@ -638,7 +764,18 @@ export default function AccountingPlugin({
       revenueSummary: summary,
       redeemedBandSlotsByBooking: redeemedSlotsMap,
     };
-  }, [validBookings, wristbands]);
+  }, [
+    validBookings,
+    wristbands,
+    persistedNonBookingTransactions,
+    tours,
+    activities,
+    meals,
+    rentals,
+    merchandise,
+    globalAddOns,
+    customItems,
+  ]);
 
   // 1b. Reconciled Ledger Transactions: Live per-band recognized inflows (Redeemed OR No-Show +1 Day) + manual/bill/RFID transactions
   const transactions = useMemo<AccountingTransaction[]>(() => {
@@ -646,7 +783,8 @@ export default function AccountingPlugin({
       .filter((inv) => (inv.totalAmountIDR || 0) > 0)
       .map((inv) => {
         const pm = String(inv.paymentMethod || '').toLowerCase();
-        const isCash = pm.includes('cash') || pm.includes('pos') || inv.isWalkIn;
+        const isRfidBand = pm.includes('rfid') || pm.includes('nfc') || pm.includes('band');
+        const isCash = pm.includes('cash') || pm.includes('pos') || isRfidBand || inv.isWalkIn;
         const isAgentOrOta = Boolean(inv.agentName) || (inv.commissionAmountIDR || 0) > 0;
         const accountName = isCash
           ? 'Cash on Hand / Counter Desk'
@@ -830,6 +968,12 @@ export default function AccountingPlugin({
         isActive: raw.status ? raw.status === 'published' || raw.status === 'active' : true,
         sourceId: raw.id,
         sourceCollection,
+        stockCount:
+          (sourceCollection === 'rentals' || sourceCollection === 'merchandise') &&
+          typeof raw.stockCount === 'number' &&
+          !Number.isNaN(raw.stockCount)
+            ? Math.max(0, raw.stockCount)
+            : undefined,
       };
     };
 
@@ -1006,10 +1150,16 @@ export default function AccountingPlugin({
       const catName = (tx.category || '').toLowerCase();
 
       let target = baseAccounts[0];
-      if (acctName.includes('cash') || acctName.includes('kas')) {
-        target = baseAccounts[1];
-      } else if (acctName.includes('rfid') || acctName.includes('nfc') || tx.sourceModule === 'RFID_Wallet') {
+      // Check RFID/NFC Float FIRST because "cashless" contains the substring "cash"
+      if (
+        tx.sourceModule === 'RFID_Wallet' ||
+        acctName.includes('rfid') ||
+        acctName.includes('nfc') ||
+        acctName.includes('float')
+      ) {
         target = baseAccounts[3];
+      } else if (acctName.includes('cash') || acctName.includes('kas')) {
+        target = baseAccounts[1];
       } else if (
         acctName.includes('clearing') ||
         acctName.includes('agent') ||
@@ -1118,6 +1268,29 @@ export default function AccountingPlugin({
     });
   };
 
+  // Inline COGS update that writes directly back to the product's source collection
+  const handleUpdateItemCogs = async (item: AccountingItem, newCogsIDR: number) => {
+    const cleanCogs = Math.max(0, Math.round(Number(newCogsIDR) || 0));
+    const col = item.sourceCollection || 'accounting_items';
+    const docId = col === 'accounting_items' ? item.id : item.sourceId;
+    if (!docId) return;
+
+    await updateDoc(doc(db, col, docId), {
+      cogsIDR: cleanCogs,
+      ...(col === 'accounting_items' ? { purchasePriceIDR: cleanCogs } : {}),
+      updatedAt: serverTimestamp(),
+    });
+
+    logSystemEvent({
+      category: 'accounting',
+      action: 'Product COGS Updated',
+      summary: `Updated unit COGS for "${item.name}" (${col}) to ${cleanCogs.toLocaleString()} IDR`,
+      targetCollection: col,
+      targetId: docId,
+    });
+    setSyncToast(`Updated COGS for "${item.name}" to Rp ${cleanCogs.toLocaleString('id-ID')}.`);
+  };
+
   // Add Vendor / Commission Bill
   const handleAddBill = async (bill: Omit<AccountingBill, 'id' | 'paidAmountIDR'>) => {
     const ref = await addDoc(collection(db, 'accounting_bills'), {
@@ -1135,15 +1308,34 @@ export default function AccountingPlugin({
     });
   };
 
-  // Settle / Mark Bill Paid
+  // Settle / Mark Bill Paid (with two-way sync to Agent Payouts & Booking Commission Status)
   const handlePayBill = async (bill: AccountingBill) => {
     const nowDate = new Date().toISOString().split('T')[0];
+    const isAgentCommissionBill =
+      bill.vendorCategory === 'Agent Commission' || String(bill.id || '').startsWith('bill_comm_');
+    const bandBookingId =
+      (bill as any).bandBookingId ||
+      (String(bill.id || '').startsWith('bill_comm_')
+        ? String(bill.id).replace(/^bill_comm_/, '')
+        : '');
+    const payoutId = isAgentCommissionBill ? (bill as any).payoutId || `payout_${bill.id}` : undefined;
+    const matchedAgent = isAgentCommissionBill
+      ? unifiedAgents.find(
+          (a) =>
+            (bill.agentId && a.id === bill.agentId) ||
+            String(a.name || '').trim().toLowerCase() === String(bill.vendorName || '').trim().toLowerCase()
+        )
+      : undefined;
+    const resolvedAgentId = bill.agentId || matchedAgent?.id || null;
+
     await setDoc(
       doc(db, 'accounting_bills', bill.id),
       {
         ...bill,
+        agentId: resolvedAgentId || bill.agentId || null,
         status: 'paid',
         paidAmountIDR: bill.amountIDR,
+        ...(payoutId ? { payoutId } : {}),
         paidAt: serverTimestamp(),
       },
       { merge: true }
@@ -1154,7 +1346,7 @@ export default function AccountingPlugin({
       {
         date: nowDate,
         account:
-          bill.vendorCategory === 'Agent Commission'
+          isAgentCommissionBill
             ? 'Agent & OTA Settlement Clearing'
             : 'Bank Operating Account (BCA)',
         category: bill.vendorCategory || 'Bill Settlement',
@@ -1164,8 +1356,9 @@ export default function AccountingPlugin({
         amountIDR: bill.amountIDR,
         bookingId: bill.bookingId || null,
         customerId: bill.customerId || null,
-        agentId: bill.agentId || null,
+        agentId: resolvedAgentId,
         agentName: bill.vendorName,
+        ...(payoutId ? { payoutId } : {}),
         status: 'reconciled',
         sourceModule: 'Commission_Settlement',
         isUserCreated: true,
@@ -1174,10 +1367,83 @@ export default function AccountingPlugin({
       { merge: true }
     );
 
+    // Two-way settlement sync: mirror paid Agent Commission bills into `payouts` & `bookings.paidCommissionBands`
+    if (isAgentCommissionBill && payoutId) {
+      const processedBy =
+        currentUserProfile?.displayName ||
+        currentUserProfile?.email ||
+        auth.currentUser?.email ||
+        'Admin';
+
+      await setDoc(
+        doc(db, 'payouts', payoutId),
+        {
+          payoutType: 'agent_commission',
+          agentId: resolvedAgentId || 'unknown',
+          agentName: bill.vendorName,
+          amountIDR: bill.amountIDR,
+          amount: bill.amountIDR,
+          currency: 'IDR',
+          status: 'paid',
+          paymentMethod: 'Bank Transfer',
+          referenceNote: bill.billNumber,
+          bookingIds: bill.bookingId ? [bill.bookingId] : [],
+          bandBookingIds: bandBookingId ? [bandBookingId] : [],
+          bandsCount: 1,
+          sourceBillId: bill.id,
+          processedBy,
+          createdAt: serverTimestamp(),
+          processedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch((err) => console.warn('[Accounting] Failed to mirror commission bill to payouts:', err));
+
+      if (bill.bookingId) {
+        try {
+          const bookingRef = doc(db, 'bookings', bill.bookingId);
+          const bookingSnap = await getDoc(bookingRef);
+          const liveBooking = bookingSnap.exists()
+            ? ({ id: bookingSnap.id, ...(bookingSnap.data() as any) } as Booking)
+            : bookings.find((b) => b.id === bill.bookingId);
+
+          if (liveBooking) {
+            const prevPaid: string[] = Array.isArray((liveBooking as any).paidCommissionBands)
+              ? (liveBooking as any).paidCommissionBands
+              : [];
+            const nextPaid = Array.from(
+              new Set([...prevPaid, ...(bandBookingId ? [bandBookingId] : [])])
+            );
+            const totalSlots = Math.max(
+              1,
+              buildGuestWristbandSlots(liveBooking, wristbands).length
+            );
+            const allBandsPaid = bandBookingId ? nextPaid.length >= totalSlots : true;
+
+            await updateDoc(bookingRef, {
+              paidCommissionBands: nextPaid,
+              lastPayoutId: payoutId,
+              lastPayoutAt: serverTimestamp(),
+              ...(allBandsPaid
+                ? {
+                    agentPayoutStatus: 'paid',
+                    payoutStatus: 'paid',
+                    agentCommissionStatus: 'paid',
+                    paidAt: serverTimestamp(),
+                  }
+                : {}),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          console.warn('[Accounting] Failed to sync paidCommissionBands onto booking:', err);
+        }
+      }
+    }
+
     logSystemEvent({
       category: 'accounting',
-      action: 'Vendor Bill Paid',
-      summary: `Settled ${bill.billNumber} — ${bill.vendorName} (${bill.amountIDR.toLocaleString()} IDR)`,
+      action: isAgentCommissionBill ? 'Agent Commission Bill Settled' : 'Vendor Bill Paid',
+      summary: `Settled ${bill.billNumber} — ${bill.vendorName} (${bill.amountIDR.toLocaleString()} IDR)${payoutId ? ` · Synced to Payout ${payoutId}` : ''}`,
       targetCollection: 'accounting_bills',
       targetId: bill.id,
     });
@@ -1228,6 +1494,8 @@ export default function AccountingPlugin({
 
   const navTabs: { id: AccountingTopTab; label: string; badge?: number; icon: React.ElementType }[] = [
     { id: 'dashboard', label: 'Overview', icon: Icons.LayoutDashboard },
+    { id: 'divisions', label: 'Divisions & Journals', icon: Icons.Layers },
+    { id: 'assets', label: 'Fixed Assets', icon: Icons.Building2 },
     { id: 'sales', label: 'Sales & Invoices', badge: invoices.length, icon: Icons.FileSpreadsheet },
     {
       id: 'purchases',
@@ -1328,6 +1596,14 @@ export default function AccountingPlugin({
         />
       )}
 
+      {activeTab === 'divisions' && (
+        <DepartmentalAccountingSuite canDirectDelete={allowDirectDelete} />
+      )}
+
+      {activeTab === 'assets' && (
+        <FixedAssetsDepreciation canDirectDelete={allowDirectDelete} />
+      )}
+
       {activeTab === 'sales' && (
         <AccountingSales
           invoices={invoices}
@@ -1340,7 +1616,7 @@ export default function AccountingPlugin({
       {activeTab === 'purchases' && (
         <AccountingPurchases
           bills={unifiedBills}
-          agents={agents}
+          agents={unifiedAgents}
           currency={currency}
           onAddBill={handleAddBill}
           onPayBill={handlePayBill}
@@ -1352,6 +1628,7 @@ export default function AccountingPlugin({
           items={unifiedItems}
           currency={currency}
           onAddItem={handleAddItem}
+          onUpdateItemCogs={handleUpdateItemCogs}
           onSyncFromCatalog={handleSyncAll}
           isSyncing={isSyncing}
         />

@@ -23,10 +23,10 @@ const defaultSettings: SiteSettings = {
   heroImage: '',
   heroImages: [],
   officeAddress: 'Jl. Raya Sanur, Denpasar Selatan, Bali',
-  primaryColor: '#0F172A',
+  primaryColor: '#0F766E',
   secondaryColor: '#0F172A',
-  bodyFont: 'DM Sans',
-  headingFont: 'DM Sans',
+  bodyFont: 'Google Sans',
+  headingFont: 'Google Sans',
   currency: 'IDR'
 };
 
@@ -93,16 +93,16 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     const metaKeywords = document.querySelector('meta[name="keywords"]');
     if (metaKeywords && data.siteKeywords) metaKeywords.setAttribute('content', data.siteKeywords);
 
-    // Apply clean Swiss-Monochrome slate-900 primary palette
+    // Apply Coastal Lagoon Teal primary palette
     const resolvedPrimary =
       data.primaryColor && !LEGACY_PLACEHOLDER_COLORS.has(data.primaryColor)
         ? data.primaryColor
-        : '#0F172A';
+        : '#0F766E';
     document.documentElement.style.setProperty('--primary-color', resolvedPrimary);
     
-    // Enforce unified single font family (DM Sans) across the entire system
-    document.documentElement.style.setProperty('--font-heading', 'DM Sans');
-    document.documentElement.style.setProperty('--font-body', 'DM Sans');
+    // Enforce unified single font family (Google Sans) across the entire system
+    document.documentElement.style.setProperty('--font-heading', 'Google Sans');
+    document.documentElement.style.setProperty('--font-body', 'Google Sans');
 
     // Apply favicon
     if (data.faviconURL) {

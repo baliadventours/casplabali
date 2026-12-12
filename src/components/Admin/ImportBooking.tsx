@@ -350,7 +350,7 @@ export default function ImportBooking({ onSuccess, commSettings }: ImportBooking
                         onSelect={(opt) => setSelectedTourId(opt?.id || '')}
                       />
                       {formData.tourTitle && !selectedTourId && (
-                        <p className="text-[10px] text-amber-600 font-bold mt-1">AI found: "{formData.tourTitle}". Please map it to a tour.</p>
+                        <p className="text-[11px] text-red-600 font-semibold mt-1">AI found: "{formData.tourTitle}". Please map it to a tour.</p>
                       )}
                     </div>
                     

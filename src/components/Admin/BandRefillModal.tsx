@@ -373,7 +373,7 @@ export default function BandRefillModal({
         {/* Header */}
         <div className="px-5 py-4 border-b border-[#EEF2F6] flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-10 w-10 rounded-xl bg-[#FDF4EF] text-[#C2410C] flex items-center justify-center shrink-0">
+            <div className="h-10 w-10 rounded-xl bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center shrink-0">
               <Coins className="h-5 w-5" />
             </div>
             <div className="min-w-0">
@@ -450,7 +450,7 @@ export default function BandRefillModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-5 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs font-semibold cursor-pointer"
+                className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
               >
                 Done
               </button>
@@ -460,14 +460,14 @@ export default function BandRefillModal({
           <div className="p-5 space-y-4">
             {/* Shortfall Recovery Callout when triggered mid-purchase */}
             {pendingItem && shortfallPoints > 0 && (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 space-y-2.5">
+              <div className="rounded-2xl border border-red-200 bg-red-50 p-3.5 space-y-2.5">
                 <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
                   <div className="text-xs space-y-0.5 min-w-0">
-                    <p className="font-bold text-amber-950">
+                    <p className="font-bold text-red-800">
                       Short by {shortfallPoints.toLocaleString()} Coins for {pendingItem.name}
                     </p>
-                    <p className="text-amber-800">
+                    <p className="text-red-700">
                       Item costs {pendingItem.pointsCost.toLocaleString()} coins; band currently has{' '}
                       {currentPoints.toLocaleString()} coins.
                     </p>
@@ -481,7 +481,7 @@ export default function BandRefillModal({
                       'px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer',
                       safeAmount === shortfallPoints
                         ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                        : 'bg-white text-amber-950 border-amber-200 hover:bg-amber-100/60'
+                        : 'bg-white text-red-700 border-red-200 hover:bg-red-100/60'
                     )}
                   >
                     Exact Shortfall (+{shortfallPoints})
@@ -493,7 +493,7 @@ export default function BandRefillModal({
                       'px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer',
                       safeAmount === shortfallWithBuffer
                         ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                        : 'bg-white text-amber-950 border-amber-200 hover:bg-amber-100/60'
+                        : 'bg-white text-red-700 border-red-200 hover:bg-red-100/60'
                     )}
                   >
                     Shortfall + Buffer (+{shortfallWithBuffer})
@@ -514,8 +514,8 @@ export default function BandRefillModal({
                 </span>
               </div>
               <div className="border-x border-[#E2E8F0]">
-                <span className="text-[11px] text-[#C2410C] font-semibold block">Refill</span>
-                <span className="text-sm font-bold text-[#C2410C] block mt-0.5">
+                <span className="text-[11px] text-[#0F766E] font-semibold block">Refill</span>
+                <span className="text-sm font-bold text-[#0F766E] block mt-0.5">
                   +{safeAmount.toLocaleString()}
                 </span>
                 <span className="text-[10px] text-[#64748B]">{formatPrice(amountIdr)}</span>
@@ -576,7 +576,7 @@ export default function BandRefillModal({
                     value={amount || ''}
                     onChange={(e) => setAmount(Math.max(0, Number(e.target.value) || 0))}
                     placeholder="Custom coins"
-                    className="w-full pl-8 pr-16 py-2 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A] outline-none focus:border-[#C2410C]"
+                    className="w-full pl-8 pr-16 py-2 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A] outline-none focus:border-[#0F766E]"
                   />
                   <span className="text-[11px] text-[#64748B] absolute right-3 top-1/2 -translate-y-1/2">
                     coins
@@ -603,7 +603,7 @@ export default function BandRefillModal({
                       className={cn(
                         'px-2.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer',
                         active
-                          ? 'bg-[#FDF4EF] text-[#C2410C] border-[#C2410C]'
+                          ? 'bg-[#F0FDFA] text-[#0F766E] border-[#0F766E]'
                           : 'bg-white text-[#475569] border-[#E2E8F0] hover:bg-[#F8FAFC]'
                       )}
                     >
@@ -625,7 +625,7 @@ export default function BandRefillModal({
                 <select
                   value={station}
                   onChange={(e) => setStation(e.target.value as RefillStation)}
-                  className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] outline-none focus:border-[#C2410C]"
+                  className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] outline-none focus:border-[#0F766E]"
                 >
                   {STATIONS.map((st) => (
                     <option key={st} value={st}>
@@ -643,7 +643,7 @@ export default function BandRefillModal({
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder="e.g. Pool bar cash top-up"
-                  className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] outline-none focus:border-[#C2410C]"
+                  className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] outline-none focus:border-[#0F766E]"
                 />
               </div>
             </div>
@@ -656,7 +656,7 @@ export default function BandRefillModal({
                   checked={autoCompletePurchase}
                   disabled={Boolean(stillShortForItem)}
                   onChange={(e) => setAutoCompletePurchase(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-300 text-[#C2410C] focus:ring-[#C2410C] cursor-pointer"
+                  className="mt-0.5 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer"
                 />
                 <div className="text-xs">
                   <span className="font-semibold text-[#0F172A] block">
@@ -693,7 +693,7 @@ export default function BandRefillModal({
                 type="button"
                 disabled={isSubmitting || safeAmount <= 0}
                 onClick={handleConfirmRefill}
-                className="px-5 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+                className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>

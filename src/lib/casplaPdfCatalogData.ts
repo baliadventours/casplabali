@@ -69,6 +69,187 @@ interface PdfTourSpec {
   importantInfo?: string;
 }
 
+export interface BundledRedeemableCheckpoint {
+  id: string;
+  label: string;
+  redeemable: boolean;
+  category: 'Gate' | 'Activity' | 'Equipment' | 'Meal' | 'Transport' | 'Add-On';
+  order: number;
+}
+
+export function deriveBundledRedeemableItems(
+  title: string,
+  inclusions?: string[]
+): BundledRedeemableCheckpoint[] {
+  const cleanTitle = (title || '').trim();
+  const lowerTitle = cleanTitle.toLowerCase();
+  const incText = (inclusions || []).join(' | ').toLowerCase();
+  const combined = `${lowerTitle} | ${incText}`;
+
+  const rawItems: Array<{
+    label: string;
+    category: BundledRedeemableCheckpoint['category'];
+  }> = [];
+
+  // Exact match for Package D1: Nusa Penida Snorkeling with Lunch
+  if (lowerTitle.includes('package d1') || lowerTitle.includes('snorkeling with lunch')) {
+    rawItems.push(
+      { label: 'Boarding Pass Bali - Nusa Penida', category: 'Gate' },
+      { label: 'Boarding Pass Nusa Penida - Bali', category: 'Gate' },
+      { label: 'Buffet Lunch', category: 'Meal' },
+      { label: 'Snorkeling with equipment', category: 'Activity' }
+    );
+  } else {
+    const isIslandPackage =
+      combined.includes('fast boat') ||
+      combined.includes('boarding pass') ||
+      combined.includes('nusa penida') ||
+      combined.includes('lembongan') ||
+      combined.includes('sanur');
+
+    if (isIslandPackage) {
+      if (lowerTitle.includes('lembongan') && !lowerTitle.includes('penida')) {
+        rawItems.push(
+          { label: 'Boarding Pass Bali - Nusa Lembongan', category: 'Gate' },
+          { label: 'Boarding Pass Nusa Lembongan - Bali', category: 'Gate' }
+        );
+      } else {
+        rawItems.push(
+          { label: 'Boarding Pass Bali - Nusa Penida', category: 'Gate' },
+          { label: 'Boarding Pass Nusa Penida - Bali', category: 'Gate' }
+        );
+      }
+    }
+
+    if (
+      combined.includes('lunch') ||
+      combined.includes('buffet') ||
+      combined.includes('set menu')
+    ) {
+      rawItems.push({ label: 'Buffet Lunch', category: 'Meal' });
+    }
+
+    if (
+      lowerTitle.includes('2d1n') ||
+      lowerTitle.includes('3d2n') ||
+      combined.includes('hotel accommodation')
+    ) {
+      rawItems.push({ label: 'Island Hotel Stay & Breakfast', category: 'Activity' });
+    }
+
+    // Land tours
+    const hasWest = lowerTitle.includes('west');
+    const hasEast = lowerTitle.includes('east');
+    if (hasWest && hasEast) {
+      rawItems.push(
+        {
+          label: "West Nusa Penida Tour (Kelingking, Broken Beach, Angel's Billabong)",
+          category: 'Activity',
+        },
+        {
+          label: 'East Nusa Penida Tour (Diamond Beach, Atuh Beach, Tree House)',
+          category: 'Activity',
+        }
+      );
+    } else if (hasWest) {
+      rawItems.push({
+        label: "West Nusa Penida Tour (Kelingking, Broken Beach, Angel's Billabong)",
+        category: 'Activity',
+      });
+    } else if (hasEast) {
+      rawItems.push({
+        label: 'East Nusa Penida Tour (Diamond Beach, Atuh Beach, Tree House)',
+        category: 'Activity',
+      });
+    } else if (
+      lowerTitle.includes('watersport tour penida') ||
+      combined.includes('island sightseeing')
+    ) {
+      rawItems.push({
+        label: 'Nusa Penida Island Sightseeing Tour',
+        category: 'Activity',
+      });
+    }
+
+    if (lowerTitle.includes('lembongan')) {
+      rawItems.push({
+        label: "Nusa Lembongan Island Tour (Dream Beach, Devil's Tear, Yellow Bridge)",
+        category: 'Activity',
+      });
+    }
+    if (combined.includes('mangrove')) {
+      rawItems.push({
+        label: 'Mangrove Forest Tour with Gondola Boat',
+        category: 'Activity',
+      });
+    }
+
+    // Watersports & Snorkeling activities
+    if (combined.includes('seawalker')) {
+      rawItems.push({ label: 'Seawalker with Marine Helmet', category: 'Activity' });
+    }
+    if (combined.includes('jet ski') || combined.includes('jetski')) {
+      rawItems.push({ label: 'Jet Ski Ride', category: 'Activity' });
+    }
+    if (combined.includes('banana boat')) {
+      rawItems.push({ label: 'Banana Boat', category: 'Activity' });
+    }
+    if (combined.includes('donut boat')) {
+      rawItems.push({ label: 'Donut Boat', category: 'Activity' });
+    }
+    if (combined.includes('flyfish')) {
+      rawItems.push({ label: 'Flyfish', category: 'Activity' });
+    }
+    if (combined.includes('canoe')) {
+      rawItems.push({ label: 'Canoe', category: 'Activity' });
+    }
+    if (combined.includes('4-point') || lowerTitle.includes('snorkeling safari')) {
+      rawItems.push({
+        label: '4-Point Snorkeling Safari with equipment',
+        category: 'Activity',
+      });
+    } else if (combined.includes('snorkeling')) {
+      rawItems.push({
+        label: 'Snorkeling with equipment',
+        category: 'Activity',
+      });
+    }
+  }
+
+  // Fallback for custom products with plain inclusions
+  if (rawItems.length === 0 && Array.isArray(inclusions) && inclusions.length > 0) {
+    inclusions.forEach((inc) => {
+      const clean = String(inc || '').trim();
+      if (!clean || /^full insurance/i.test(clean)) return;
+      rawItems.push({
+        label: clean,
+        category: /lunch|meal|buffet|drink/i.test(clean)
+          ? 'Meal'
+          : /boarding|gate|boat|check-in/i.test(clean)
+          ? 'Gate'
+          : 'Activity',
+      });
+    });
+  }
+
+  if (rawItems.length === 0) {
+    rawItems.push(
+      { label: 'Boarding Pass Bali - Nusa Penida', category: 'Gate' },
+      { label: 'Boarding Pass Nusa Penida - Bali', category: 'Gate' },
+      { label: 'Buffet Lunch', category: 'Meal' },
+      { label: cleanTitle || 'Snorkeling with equipment', category: 'Activity' }
+    );
+  }
+
+  return rawItems.map((it, idx) => ({
+    id: `bundle_${idx + 1}_${slugify(it.label).slice(0, 24)}`,
+    label: it.label,
+    redeemable: true,
+    category: it.category,
+    order: idx + 1,
+  }));
+}
+
 function buildTourRecord(spec: PdfTourSpec): Record<string, any> {
   const minParticipants = spec.minPax ?? 1;
   const ageRangeLabel = spec.ageRange || 'Adult 11–98 yrs · Child 3–10 yrs (recommended fit 3–65 yrs)';
@@ -78,6 +259,8 @@ function buildTourRecord(spec: PdfTourSpec): Record<string, any> {
     'Guests with severe mobility, heart, or respiratory conditions',
     'Visitors with recent back, knee, or leg injuries',
   ];
+  const bundledRedeemableItems = deriveBundledRedeemableItems(spec.title, spec.inclusions);
+  const bundledInclusionLabels = bundledRedeemableItems.map((r) => r.label);
 
   return {
     id: spec.id,
@@ -102,6 +285,7 @@ function buildTourRecord(spec: PdfTourSpec): Record<string, any> {
     maxCapacity: 40,
     status: 'published',
     isPopular:
+      spec.id.includes('d1') ||
       spec.id.includes('west-nusa-penida') ||
       spec.id.includes('3d2n') ||
       spec.id.includes('deluxe') ||
@@ -110,7 +294,8 @@ function buildTourRecord(spec: PdfTourSpec): Record<string, any> {
     timeSlots: ['07:30', '08:00'],
     meetingPoint: 'Sanur Harbor / Pemelisan (Caspla Fast Boat Gate)',
     highlights: spec.highlights,
-    inclusions: spec.inclusions,
+    inclusions: bundledInclusionLabels.length > 0 ? bundledInclusionLabels : spec.inclusions,
+    redeemableItems: bundledRedeemableItems,
     exclusions: spec.exclusions || DEFAULT_PENIDA_EXCLUSIONS,
     itinerary: spec.itinerary,
     importantInfo:
@@ -150,7 +335,8 @@ function buildTourRecord(spec: PdfTourSpec): Record<string, any> {
         netAdultPrice: spec.netAdult,
         netChildPrice: spec.netChild,
         unitLabel: 'per person',
-        inclusions: spec.inclusions,
+        inclusions: bundledInclusionLabels.length > 0 ? bundledInclusionLabels : spec.inclusions,
+        redeemableItems: bundledRedeemableItems,
         exclusions: spec.exclusions || DEFAULT_PENIDA_EXCLUSIONS,
         meetingPoint: 'Sanur Harbor / Pemelisan (Caspla Gate)',
         meetingPointType: 'Meeting Point',
@@ -178,6 +364,45 @@ function buildTourRecord(spec: PdfTourSpec): Record<string, any> {
 }
 
 const PDF_TOURS_SPECS: PdfTourSpec[] = [
+  // =========================================================================
+  // PACKAGE D1: NUSA PENIDA SNORKELING WITH LUNCH
+  // =========================================================================
+  {
+    id: 'caspla_tour_pkg_d1_snorkeling_lunch',
+    title: 'Package D1: Nusa Penida Snorkeling with Lunch',
+    group: 'Group 1 · 1D Nusa Penida Tours',
+    location: 'Nusa Penida & Caspla Bali Beach Club',
+    duration: '1 Day (07:30 AM – 04:30 PM)',
+    publishAdult: 1105000,
+    publishChild: 990000,
+    netAdult: 805000,
+    netChild: 690000,
+    ageRange: '3–65 years old',
+    featuredImage: IMG_SNORKELING,
+    gallery: [IMG_SNORKELING, IMG_LEMBONGAN],
+    description:
+      'All-inclusive 1-Day Nusa Penida Snorkeling package with return Fast Boat boarding passes (Bali – Nusa Penida – Bali), Buffet Lunch, and Snorkeling with complete equipment.',
+    highlights: [
+      'Boarding Pass Bali - Nusa Penida',
+      'Boarding Pass Nusa Penida - Bali',
+      'Buffet Lunch at Caspla Bali Beach Club',
+      'Snorkeling with equipment',
+    ],
+    inclusions: [
+      'Boarding Pass Bali - Nusa Penida',
+      'Boarding Pass Nusa Penida - Bali',
+      'Buffet Lunch',
+      'Snorkeling with equipment',
+    ],
+    itinerary: [
+      {
+        day: 1,
+        title: 'Package D1: Nusa Penida Snorkeling with Lunch',
+        description:
+          '07:30 AM Boarding Pass Bali - Nusa Penida check-in • 09:30 AM Snorkeling with equipment • 12:30 PM Buffet Lunch • 04:30 PM Boarding Pass Nusa Penida - Bali return.',
+      },
+    ],
+  },
   // =========================================================================
   // GROUP 1: 1D NUSA PENIDA TOURS
   // =========================================================================

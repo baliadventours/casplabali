@@ -8,7 +8,8 @@ import {
 } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
 import { Booking, CasplaNfcTransaction } from '../../types';
-import { NfcCatalogProduct, useLiveNfcCatalog } from './nfcHubHelpers';
+import { NfcCatalogProduct, NFC_COIN_VALUE_IDR, useLiveNfcCatalog } from './nfcHubHelpers';
+import { recordNfcLedgerEvent } from '../../plugins/PluginContext';
 import * as Icons from 'lucide-react';
 
 interface CasplaActivityScannerProps {
@@ -97,11 +98,14 @@ export default function CasplaActivityScanner({
         updatedAt: serverTimestamp(),
       });
 
-      // 2. Update linked wristband document if present
-      await updateDoc(doc(db, 'rfid_wristbands', `rfid_${targetBooking.id}`), {
+      // 2. Update linked per-band wristband document (A1 + legacy fallback) with synced Coins & IDR walletBalance
+      const wbPatch = {
         pointsBalance: newBal,
+        walletBalance: newBal * NFC_COIN_VALUE_IDR,
         updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      };
+      await updateDoc(doc(db, 'rfid_wristbands', `rfid_${targetBooking.id}-A1`), wbPatch).catch(() => {});
+      await updateDoc(doc(db, 'rfid_wristbands', `rfid_${targetBooking.id}`), wbPatch).catch(() => {});
 
       // 3. Log Caspla DEDUCT transaction
       const trxData: Omit<CasplaNfcTransaction, 'id'> = {
@@ -119,6 +123,17 @@ export default function CasplaActivityScanner({
         staffName: staff,
       };
       await addDoc(collection(db, 'nfc_transactions'), trxData);
+
+      // 4. Settle Float -> Earned Cashless Revenue in Accounting (zero double-counting)
+      await recordNfcLedgerEvent({
+        id: `caspla_act_${targetBooking.id}_${Date.now()}`,
+        bookingId: targetBooking.id,
+        bandCode: `#${targetBooking.id.slice(-6).toUpperCase()}-A1`,
+        guestName: targetBooking.customerData?.fullName || 'Guest',
+        kind: 'purchase_revenue',
+        amountIDR: ptsToDeduct * NFC_COIN_VALUE_IDR,
+        description: `Activity Scanner: ${selectedStation.name} (-${ptsToDeduct} Coins)`,
+      }).catch(() => {});
 
       setApprovedDetails({
         stationName: selectedStation.name,

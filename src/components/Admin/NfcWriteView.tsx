@@ -17,7 +17,9 @@ import {
   Check,
   CheckCircle2,
   Coins,
+  Copy,
   Plus,
+  Printer,
   QrCode,
   Radio,
   RefreshCw,
@@ -66,10 +68,12 @@ import {
   useRegisteredBandInventory,
 } from './nfcHubHelpers';
 import { logSystemEvent } from '../../lib/systemLogger';
+import { canRegisterPhysicalBand, NormalizedRole } from '../../lib/rbac';
 
 interface NfcWriteViewProps {
   bookings: Booking[];
   wristbands?: StoredWristbandDoc[];
+  effectiveRole?: NormalizedRole;
   initialBookingId?: string;
   initialSlotIndex?: number;
   initialPhysicalBandId?: string;
@@ -103,6 +107,7 @@ interface WrittenSuccessSummary {
 export default function NfcWriteView({
   bookings,
   wristbands = [],
+  effectiveRole,
   initialBookingId,
   initialSlotIndex,
   initialPhysicalBandId,
@@ -117,12 +122,16 @@ export default function NfcWriteView({
   const capabilities = useMemo(() => detectDeviceNfcCapabilities(), []);
   const { products: catalogProducts, loading: catalogLoading } = useLiveNfcCatalog();
   const { bands: bandInventory } = useRegisteredBandInventory();
+  const canAutoRegisterStock = useMemo(
+    () => (effectiveRole ? canRegisterPhysicalBand(effectiveRole) : true),
+    [effectiveRole]
+  );
 
   // Step 1: Physical Band ID (Scan / Select from Band Stock / Type Manual)
   const [bandIdInput, setBandIdInput] = useState(
     initialPhysicalBandId ? initialPhysicalBandId.toUpperCase() : ''
   );
-  const [saveNewToStock, setSaveNewToStock] = useState(true);
+  const [saveNewToStock, setSaveNewToStock] = useState(canAutoRegisterStock);
   const [isScanningBandUid, setIsScanningBandUid] = useState(false);
 
   // Booking List filters & sorting (Sort by Day & NFC Status)
@@ -147,6 +156,7 @@ export default function NfcWriteView({
   const [isWriting, setIsWriting] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [writtenSuccess, setWrittenSuccess] = useState<WrittenSuccessSummary | null>(null);
+  const [receiptCopied, setReceiptCopied] = useState(false);
   const writeAbortRef = useRef<AbortController | null>(null);
   const bandInputRef = useRef<HTMLInputElement>(null);
   const pendingInitialBandRef = useRef<string | undefined>(initialPhysicalBandId);
@@ -179,11 +189,11 @@ export default function NfcWriteView({
     };
   }, []);
 
-  // Registered Band Stock sorted Available -> In Use
+  // Registered Band Stock sorted Available -> Needs Clear -> In Use
   const stockOptions = useMemo(() => {
     const activeDocs = wristbands.filter((w) => w.status !== 'returned');
     return bandInventory
-      .filter((b) => !b.retired)
+      .filter((b) => !b.retired && b.condition !== 'damaged' && b.condition !== 'lost')
       .map((band) => {
         const activeOn = activeDocs.find((w) => {
           if (band.bandNumber && w.bandNumber && band.bandNumber !== w.bandNumber) return false;
@@ -192,9 +202,13 @@ export default function NfcWriteView({
             (w.chipUid ? physicalIdsMatch(w.chipUid, band.chipUid) : false)
           );
         });
-        return { band, activeOn };
+        const needsClear = band.condition === 'pending_sanitation';
+        return { band, activeOn, needsClear };
       })
-      .sort((a, b) => Number(Boolean(a.activeOn)) - Number(Boolean(b.activeOn)));
+      .sort(
+        (a, b) =>
+          Number(Boolean(a.activeOn || a.needsClear)) - Number(Boolean(b.activeOn || b.needsClear))
+      );
   }, [bandInventory, wristbands]);
 
   const activeBookingsWithSummary = useMemo(() => {
@@ -347,6 +361,10 @@ export default function NfcWriteView({
     }
   }, [activeBandDoc?.id, activeBandDoc?.lockerNumber]);
 
+  const isCurrentSlotActiveBand = Boolean(
+    activeBandDoc && activeBandDoc.status !== 'returned' && activeBandDoc.status !== 'lost'
+  );
+
   const liveBandResolution = useMemo(() => {
     const raw = bandIdInput.trim();
     if (!raw) return null;
@@ -354,16 +372,16 @@ export default function NfcWriteView({
     const canonical = stockMatch?.bandId || parsePhysicalBandId(raw).canonical || raw.toUpperCase();
     const parsed = parsePhysicalBandId(canonical);
     const activeConflict = wristbands.find((w) => {
-      if (w.status === 'returned') return false;
-      if (currentSlot && w.id === currentSlot.bandDocId) return false;
+      if (w.status === 'returned' || w.status === 'lost') return false;
       if (parsed.bandNumber && w.bandNumber && parsed.bandNumber !== w.bandNumber) return false;
       return (
         physicalIdsMatch(w.uid, canonical) ||
         (w.chipUid ? physicalIdsMatch(w.chipUid, parsed.chipUid) : false)
       );
     });
-    return { parsed, stockMatch, canonical, activeConflict };
-  }, [bandIdInput, bandInventory, wristbands, currentSlot]);
+    const needsClear = Boolean(stockMatch && stockMatch.condition === 'pending_sanitation');
+    return { parsed, stockMatch, canonical, activeConflict, needsClear };
+  }, [bandIdInput, bandInventory, wristbands]);
 
   const currentBandPoints = activeBandDoc
     ? Number(activeBandDoc.pointsBalance ?? 0)
@@ -374,8 +392,11 @@ export default function NfcWriteView({
       return activeBandDoc.entitlements as RfidEntitlementItem[];
     }
     if (!selectedBooking) return [];
-    return buildEntitlementsFromBooking(selectedBooking, undefined, { perBand: true });
-  }, [activeBandDoc, selectedBooking]);
+    return buildEntitlementsFromBooking(selectedBooking, undefined, {
+      perBand: true,
+      catalogProducts,
+    });
+  }, [activeBandDoc, selectedBooking, catalogProducts]);
 
   const currentBandExtras = useMemo(() => {
     if (activeBandDoc && Array.isArray(activeBandDoc.bookedItems)) {
@@ -570,20 +591,50 @@ export default function NfcWriteView({
         date: selectedBooking.date,
       };
 
-      const newEntitlement: RfidEntitlementItem = {
-        id: `band-extra-${Date.now()}`,
-        name: qty > 1 ? `${product.name} (×${qty})` : product.name,
-        category: entCategoryMap[product.category] || 'Extra',
-        quantity: qty,
-        active: true,
-        status: 'active',
-      };
+      const addedCheckpoints =
+        Array.isArray(product.redeemableItems) && product.redeemableItems.length > 0
+          ? product.redeemableItems
+              .filter((cp) => cp && cp.label && cp.redeemable !== false)
+              .sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
+          : [];
+
+      const newEntitlementsToAppend: RfidEntitlementItem[] =
+        addedCheckpoints.length > 0
+          ? addedCheckpoints.map((cp, cpIdx) => ({
+              id: `band-extra-${Date.now()}-${cpIdx}`,
+              name: qty > 1 ? `${cp.label} (×${qty})` : cp.label,
+              category:
+                cp.category === 'Meal'
+                  ? 'Meal'
+                  : cp.category === 'Gate' || cp.category === 'Transport'
+                  ? 'Transport'
+                  : cp.category === 'Activity'
+                  ? 'Activity'
+                  : 'Add-On',
+              checkpointCategory: cp.category || product.category,
+              sequence: currentBandEntitlements.length + cpIdx + 1,
+              quantity: qty,
+              active: true,
+              status: 'active',
+            }))
+          : [
+              {
+                id: `band-extra-${Date.now()}`,
+                name: qty > 1 ? `${product.name} (×${qty})` : product.name,
+                category: entCategoryMap[product.category] || 'Extra',
+                checkpointCategory: product.category,
+                sequence: currentBandEntitlements.length + 1,
+                quantity: qty,
+                active: true,
+                status: 'active',
+              },
+            ];
 
       const prevBandItems: BookedLineItem[] = Array.isArray(activeBandDoc?.bookedItems)
         ? [...activeBandDoc.bookedItems]
         : [];
       const nextBandItems = [...prevBandItems, newBookedItem];
-      const nextEntitlements = [...currentBandEntitlements, newEntitlement];
+      const nextEntitlements = [...currentBandEntitlements, ...newEntitlementsToAppend];
 
       const historyEntry: BandActionHistoryEntry = {
         id: `bh_${Date.now()}`,
@@ -725,12 +776,133 @@ export default function NfcWriteView({
     }
   };
 
+  // Add extra points directly onto an already-active band WITHOUT rewriting its physical UID
+  const handleAddPointsToActiveBand = async () => {
+    if (!selectedBooking || !currentSlot || !activeBandDoc) return;
+    const addVal = Math.max(0, Math.round(pointsToAdd));
+    if (addVal <= 0) {
+      setFeedback({
+        type: 'warning',
+        title: 'Select Points to Add',
+        message: 'Choose a coin pack or enter custom points on the left first.',
+      });
+      return;
+    }
+
+    setIsWriting(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const staffEmail = auth.currentUser?.email || auth.currentUser?.displayName || 'Desk';
+      const nextBalance = currentBandPoints + addVal;
+      const prevHistory = Array.isArray(activeBandDoc.bandHistory)
+        ? activeBandDoc.bandHistory
+        : [];
+      const historyEntry: BandActionHistoryEntry = {
+        id: `bh_${Date.now()}`,
+        timestamp: nowIso,
+        bandDocId: activeBandDoc.id,
+        bandBookingId: currentSlot.bandBookingId,
+        bandSuffix: currentSlot.suffix,
+        uid: activeBandDoc.uid,
+        bookingId: selectedBooking.id,
+        slotIndex: currentSlot.slotIndex,
+        slotLabel: currentSlot.label,
+        actionType: 'POINTS_TOPUP',
+        title: `Added +${addVal.toLocaleString()} Coins (${coinPaymentMethod})`,
+        pointsDelta: addVal,
+        balanceAfter: nextBalance,
+        staffName: staffEmail,
+      };
+
+      await setDoc(
+        doc(db, 'rfid_wristbands', activeBandDoc.id),
+        {
+          pointsBalance: nextBalance,
+          balance: nextBalance * 1000,
+          bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
+          lastActionAt: nowIso,
+          lastActionSummary: historyEntry.title,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      await addDoc(collection(db, 'rfid_logs'), {
+        bandDocId: activeBandDoc.id,
+        bandBookingId: currentSlot.bandBookingId,
+        bandSuffix: currentSlot.suffix,
+        bandCode: currentSlot.bandCode,
+        uid: activeBandDoc.uid,
+        customerId: resolveCustomerIdFromBooking(selectedBooking),
+        bookingId: selectedBooking.id,
+        slotIndex: currentSlot.slotIndex,
+        slotLabel: currentSlot.label,
+        guestName: selectedBooking.customerData.fullName,
+        checkpoint: 'Booking & Pair Desk',
+        actionType: 'POINTS_TOPUP',
+        entitlementName: `+${addVal.toLocaleString()} Coins (${coinPaymentMethod})`,
+        amountDelta: addVal,
+        balanceAfter: nextBalance,
+        result: 'SUCCESS',
+        timestamp: nowIso,
+        dateKey: getNfcDateKey(nowIso),
+        monthKey: getNfcMonthKey(nowIso),
+        scannedBy: staffEmail,
+      });
+
+      const writeLedgerAccountMap: Record<typeof coinPaymentMethod, string> = {
+        Cash: 'Cash on Hand / Counter Desk',
+        QRIS: 'QRIS Digital Wallet',
+        Card: 'EDC Card Terminal',
+        Prepaid: 'Prepaid Tour Package / Bank',
+      };
+      await recordNfcLedgerEvent({
+        id: `nfc_topup_${activeBandDoc.id}_${Date.now()}`,
+        bookingId: selectedBooking.id,
+        bandCode: currentSlot.bandCode,
+        guestName: selectedBooking.customerData.fullName,
+        kind: 'topup',
+        amountIDR: addVal * 1000,
+        account: writeLedgerAccountMap[coinPaymentMethod],
+        description: `Cashless Coins Added (+${addVal} coins · ${coinPaymentMethod}) on active band ${currentSlot.bandCode} (${selectedBooking.customerData.fullName})`,
+      });
+
+      playNfcBeep('ok', soundEnabled);
+      setPointsToAdd(0);
+      setFeedback({
+        type: 'success',
+        title: `Added +${addVal.toLocaleString()} Coins`,
+        message: `${currentSlot.label} balance is now ${nextBalance.toLocaleString()} Coins.`,
+      });
+    } catch (err: any) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Could Not Add Points',
+        message: err?.message || 'Unable to update active band balance.',
+      });
+    } finally {
+      setIsWriting(false);
+    }
+  };
+
   // Step 4 Finalize Pair/Write (including any queued pointsToAdd)
   const finalizeSlotWrite = async (
     uidToRecord: string,
     method: 'web_nfc' | 'usb_hid' | 'manual'
   ) => {
     if (!selectedBooking || !currentSlot || !nfcSummary) return;
+
+    // HARD GUARD 1: Active slot cannot be rewritten before band is returned
+    if (isCurrentSlotActiveBand) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Active Band Cannot Be Rewritten',
+        message: `Band ${activeBandDoc?.uid} is currently active and must be returned before rewriting. You can still add extra points or add-ons.`,
+      });
+      return;
+    }
 
     const addVal = Math.max(0, Math.round(pointsToAdd));
     const customerId = resolveCustomerIdFromBooking(selectedBooking);
@@ -739,15 +911,50 @@ export default function NfcWriteView({
     const bandDocId = currentSlot.bandDocId || getBandDocId(selectedBooking.id, currentSlot.suffix);
     const expectedBalanceAfter = currentBandPoints + addVal;
 
+    const stockEntry = resolveBandFromInventory(uidToRecord, bandInventory);
     const canonicalUid =
-      resolveBandFromInventory(uidToRecord, bandInventory)?.bandId ||
+      stockEntry?.bandId ||
       parsePhysicalBandId(uidToRecord).canonical ||
       uidToRecord.trim().toUpperCase();
+
+    // HARD GUARD 2: Physical band UID currently active on ANY guest cannot be overwritten until returned
+    const parsedCanonical = parsePhysicalBandId(canonicalUid);
+    const activeUidConflict = wristbands.find((w) => {
+      if (w.status === 'returned' || w.status === 'lost') return false;
+      if (parsedCanonical.bandNumber && w.bandNumber && parsedCanonical.bandNumber !== w.bandNumber) {
+        return false;
+      }
+      return (
+        physicalIdsMatch(w.uid, canonicalUid) ||
+        (w.chipUid ? physicalIdsMatch(w.chipUid, parsedCanonical.chipUid) : false)
+      );
+    });
+
+    if (activeUidConflict) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Band Already Active — Return Required',
+        message: `Band ${canonicalUid} is currently in use by ${activeUidConflict.guestName || 'another guest'} and cannot be rewritten before it is returned.`,
+      });
+      return;
+    }
+
+    // HARD GUARD 3: Returned band waiting in Needs Clear & Reset cannot be overwritten until scanned & cleared
+    if (stockEntry && stockEntry.condition === 'pending_sanitation') {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Band Needs Clear & Reset First',
+        message: `Band ${canonicalUid} was returned and is waiting in Needs Clear & Reset. Scan & clear the band before writing it to a new guest.`,
+      });
+      return;
+    }
 
     let synced = true;
     if (isOnline) {
       try {
-        if (saveNewToStock && !/^(NFC|USB)-/i.test(canonicalUid)) {
+        if (canAutoRegisterStock && saveNewToStock && !/^(NFC|USB)-/i.test(canonicalUid)) {
           await registerPhysicalBandsToInventory(
             [{ bandId: canonicalUid }],
             staffEmail
@@ -766,6 +973,7 @@ export default function NfcWriteView({
           bandBookingId: currentSlot.bandBookingId,
           totalSlots: nfcSummary.required,
           pointsToAdd: addVal,
+          catalogProducts,
         });
 
         await addDoc(collection(db, 'rfid_logs'), {
@@ -930,33 +1138,80 @@ export default function NfcWriteView({
       (s) => s.written || s.slotIndex === currentSlot.slotIndex
     ).length;
 
-    setWrittenSuccess({
-      bandId: canonicalUid,
-      bandCode: currentSlot.bandCode,
-      bandBookingId: currentSlot.bandBookingId,
-      slotLabel: currentSlot.label,
-      guestName: selectedBooking.customerData.fullName,
-      bookingId: selectedBooking.id,
-      pointsAdded: addVal,
-      balanceAfter: expectedBalanceAfter,
-      itemsCount: currentBandEntitlements.length,
-      nextUnwrittenSlotIndex: nextUnwritten?.slotIndex,
-      nextUnwrittenCode: nextUnwritten?.bandCode,
-      nextUnwrittenLabel: nextUnwritten?.label,
-      totalWritten: totalWrittenAfter,
-      totalRequired: nfcSummary.required,
-      synced,
-    });
-
     setPointsToAdd(0);
     setBandIdInput('');
-    setFeedback(null);
     onWriteRecorded?.();
+
+    if (nextUnwritten) {
+      // Auto-advance directly to the next unwritten band in the party
+      setActiveSlotIndex(nextUnwritten.slotIndex);
+      setWrittenSuccess(null);
+      setFeedback({
+        type: 'success',
+        title: `Written ${currentSlot.label} (${canonicalUid}) · ${totalWrittenAfter}/${nfcSummary.required} ready`,
+        message: `Moved automatically to ${nextUnwritten.label}. Tap or scan next wristband.`,
+      });
+      setTimeout(() => {
+        bandInputRef.current?.focus();
+      }, 80);
+    } else {
+      // Single band or final band written: show brief confirmation and auto-close
+      setWrittenSuccess({
+        bandId: canonicalUid,
+        bandCode: currentSlot.bandCode,
+        bandBookingId: currentSlot.bandBookingId,
+        slotLabel: currentSlot.label,
+        guestName: selectedBooking.customerData.fullName,
+        bookingId: selectedBooking.id,
+        pointsAdded: addVal,
+        balanceAfter: expectedBalanceAfter,
+        itemsCount: currentBandEntitlements.length,
+        nextUnwrittenSlotIndex: undefined,
+        nextUnwrittenCode: undefined,
+        nextUnwrittenLabel: undefined,
+        totalWritten: totalWrittenAfter,
+        totalRequired: nfcSummary.required,
+        synced,
+      });
+      setFeedback({
+        type: 'success',
+        title: `Band Saved (${totalWrittenAfter}/${nfcSummary.required}) — ${currentSlot.label}`,
+        message: onClose ? 'All bands written. Closing automatically...' : 'All bands written. Returning to list...',
+      });
+      setTimeout(() => {
+        if (onClose) {
+          onClose();
+        } else {
+          setSelectedBookingId('');
+          setWrittenSuccess(null);
+          setFeedback(null);
+        }
+      }, 650);
+    }
   };
 
   // Android Web NFC Write
   const handleWebNfcWrite = async () => {
     if (!selectedBooking || !currentSlot) return;
+
+    if (isCurrentSlotActiveBand) {
+      setFeedback({
+        type: 'error',
+        title: 'Active Band Locked',
+        message: 'This band is active and cannot be rewritten until returned. Add extra points or add-ons instead.',
+      });
+      return;
+    }
+
+    if (liveBandResolution?.activeConflict) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Band Already Active',
+        message: `Band ${liveBandResolution.canonical} is currently in use by ${liveBandResolution.activeConflict.guestName || 'another guest'} and must be returned before rewriting.`,
+      });
+      return;
+    }
 
     if (!capabilities.supportsWebNfc) {
       if (bandIdInput.trim()) {
@@ -966,7 +1221,7 @@ export default function NfcWriteView({
           type: 'warning',
           title: 'Select or Scan a Band ID First',
           message:
-            'Enter or select a Band ID (e.g. 040A909A/1001) in Step 1, or tap via USB reader.',
+            'Enter or select a Band ID (e.g. 040A909A/1001), or tap via USB reader.',
         });
         bandInputRef.current?.focus();
       }
@@ -1105,33 +1360,35 @@ export default function NfcWriteView({
   };
 
   return (
-    <div className="max-w-xl mx-auto space-y-4 tabular-nums">
-      {/* Quiet Feedback Banner */}
+    <div className={cn('mx-auto space-y-3 tabular-nums', focusedBookingOnly ? 'w-full' : 'max-w-4xl')}>
+      {/* Compact Inline Feedback Banner */}
       {feedback && (
         <div
+          role="status"
           className={cn(
-            'rounded-[20px] p-4 flex items-start justify-between gap-3 text-xs',
-            feedback.type === 'success' && 'bg-emerald-50 text-emerald-950',
-            feedback.type === 'error' && 'bg-rose-50 text-rose-950',
-            feedback.type === 'warning' && 'bg-amber-50 text-amber-950',
-            feedback.type === 'info' && 'bg-white border border-slate-200 text-slate-900'
+            'rounded-lg border px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs',
+            feedback.type === 'success' && 'bg-emerald-50 border-emerald-200 text-emerald-950',
+            feedback.type === 'error' && 'bg-rose-50 border-rose-200 text-rose-950',
+            feedback.type === 'warning' && 'bg-red-50 border-red-200 text-red-700',
+            feedback.type === 'info' && 'bg-slate-50 border-slate-200 text-slate-900'
           )}
         >
-          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            {feedback.type === 'success' && <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />}
-            {feedback.type === 'error' && <XCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />}
-            {feedback.type === 'warning' && <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />}
-            {feedback.type === 'info' && <Radio className="h-4 w-4 text-primary shrink-0 mt-0.5" />}
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {feedback.type === 'success' && <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />}
+            {feedback.type === 'error' && <XCircle className="h-4 w-4 text-rose-600 shrink-0" />}
+            {feedback.type === 'warning' && <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />}
+            {feedback.type === 'info' && <Radio className="h-4 w-4 text-[#0F766E] shrink-0" />}
             <div className="min-w-0 flex-1">
-              <p className="font-bold">{feedback.title}</p>
-              <p className="opacity-85 mt-0.5 leading-relaxed">{feedback.message}</p>
+              <span className="font-bold">{feedback.title}</span>
+              <span className="mx-1.5 opacity-40">·</span>
+              <span className="opacity-90">{feedback.message}</span>
               {feedback.allowUidBind && capabilities.supportsWebNfc && (
                 <button
                   type="button"
                   onClick={handleReadUidAndBind}
-                  className="mt-2 px-4 py-1.5 rounded-full bg-white text-slate-900 text-[11px] font-semibold shadow-2xs cursor-pointer"
+                  className="ml-2 px-2.5 py-1 rounded-md bg-white border border-slate-200 text-slate-900 text-[11px] font-bold cursor-pointer hover:bg-slate-50"
                 >
-                  Tap to Pair Chip ID Instead
+                  Tap to Pair Chip ID
                 </button>
               )}
             </div>
@@ -1139,163 +1396,134 @@ export default function NfcWriteView({
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="h-7 w-7 rounded-full hover:bg-black/5 flex items-center justify-center shrink-0 cursor-pointer"
+            className="h-6 w-6 rounded-md hover:bg-black/5 flex items-center justify-center shrink-0 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* CLEAR SUCCESS STATE */}
+      {/* Brief Auto-Closing Success Strip (only visible during the 650ms close transition) */}
       {writtenSuccess && (
-        <div className="bg-white rounded-[24px] border border-emerald-200 p-5 space-y-4 shadow-2xs">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="h-10 w-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                <CheckCircle2 className="h-5 w-5" />
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-emerald-700">
-                  Band Saved ({writtenSuccess.totalWritten}/{writtenSuccess.totalRequired} ready)
-                </p>
-                <h3 className="text-base font-bold text-slate-900 mt-0.5">
-                  {writtenSuccess.slotLabel} · {writtenSuccess.guestName}
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Band <span className="font-mono font-semibold text-slate-900">{writtenSuccess.bandId}</span>
-                  {' · '}
-                  <strong className="text-slate-900">{writtenSuccess.itemsCount} tour passes</strong>
-                  {' · '}
-                  <strong className="text-emerald-700">
-                    {writtenSuccess.balanceAfter.toLocaleString()} Coins
-                  </strong>
-                  {writtenSuccess.pointsAdded > 0 && (
-                    <span className="text-slate-500"> (+{writtenSuccess.pointsAdded} added)</span>
-                  )}
-                </p>
-              </div>
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-slate-950 truncate">
+                {writtenSuccess.slotLabel} Written · {writtenSuccess.bandId}
+              </p>
+              <p className="text-xs text-slate-600">
+                {writtenSuccess.totalWritten}/{writtenSuccess.totalRequired} bands ready ·{' '}
+                {writtenSuccess.balanceAfter.toLocaleString()} Coins
+              </p>
             </div>
+          </div>
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setWrittenSuccess(null)}
-              className="h-8 w-8 rounded-full bg-[#F4F5F7] text-slate-500 hover:text-slate-900 flex items-center justify-center cursor-pointer"
+              onClick={() => {
+                const lines = [
+                  'CASPLA BALI GROUP — CHECK-IN E-RECEIPT',
+                  `Guest: ${writtenSuccess.guestName} (${writtenSuccess.slotLabel})`,
+                  `Booking Code: ${writtenSuccess.bandCode}`,
+                  `NFC Band ID: ${writtenSuccess.bandId}`,
+                  `Passes Loaded: ${writtenSuccess.itemsCount} activities`,
+                  `Deposit / Coin Balance: ${writtenSuccess.balanceAfter.toLocaleString()} Coins (Rp ${(writtenSuccess.balanceAfter * 1000).toLocaleString('id-ID')})`,
+                  `Time: ${new Date().toLocaleString()}`,
+                ].join('\n');
+                navigator.clipboard?.writeText(lines).catch(() => {});
+                setReceiptCopied(true);
+                setTimeout(() => setReceiptCopied(false), 2500);
+              }}
+              className="px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <X className="h-4 w-4" />
+              <Copy className="h-3.5 w-3.5 text-slate-500" />
+              <span>{receiptCopied ? 'Copied' : 'E-Receipt'}</span>
             </button>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {writtenSuccess.nextUnwrittenSlotIndex ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveSlotIndex(writtenSuccess.nextUnwrittenSlotIndex!);
-                  setWrittenSuccess(null);
-                  bandInputRef.current?.focus();
-                }}
-                className="flex-1 py-3 px-4 rounded-full bg-primary hover:bg-primary-hover text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <span>
-                  Next Band ({writtenSuccess.nextUnwrittenSlotIndex}/{writtenSuccess.totalRequired} ·{' '}
-                  {writtenSuccess.nextUnwrittenLabel})
-                </span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  if (onClose) {
-                    onClose();
-                  } else {
-                    setSelectedBookingId('');
-                    setWrittenSuccess(null);
-                    setFeedback(null);
-                  }
-                }}
-                className="flex-1 py-3 px-4 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
-              >
-                {onClose ? 'All Bands Ready · Done' : 'All Bands Ready · Booking List'}
-              </button>
-            )}
-
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5 text-slate-500" />
+              <span>Print</span>
+            </button>
             {onNavigateToRead && (
               <button
                 type="button"
                 onClick={() =>
                   onNavigateToRead(writtenSuccess.bookingId, writtenSuccess.bandBookingId)
                 }
-                className="px-4 py-3 rounded-full bg-[#F4F5F7] hover:bg-slate-200/70 text-slate-900 text-xs font-semibold cursor-pointer"
+                className="px-3 py-1.5 rounded-md bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
               >
-                Open in Reader
+                Open Reader
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* ==================== VIEW 1: BOOKING LIST PAGE (DEFAULT WHEN OPENING WRITE NFC) ==================== */}
+      {/* ==================== VIEW 1: BOOKING LIST (STANDALONE WRITE NFC) ==================== */}
       {!selectedBooking ? (
-        <section className="bg-white rounded-[24px] border border-slate-200/70 p-4 sm:p-5 space-y-4 shadow-2xs">
-          <div className="flex items-center justify-between gap-2">
+        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900">Write NFC · Bookings</h2>
-              <p className="text-xs text-slate-500">
+              <h2 className="text-lg font-bold tracking-tight text-slate-950">Write NFC Bands</h2>
+              <p className="text-xs font-medium text-slate-500 mt-0.5">
                 {statusCounts.notWritten > 0
-                  ? `${statusCounts.notWritten} booking${statusCounts.notWritten === 1 ? '' : 's'} need NFC bands`
-                  : 'All active bookings written'}
+                  ? `${statusCounts.notWritten} booking${statusCounts.notWritten === 1 ? '' : 's'} waiting for wristbands`
+                  : 'All active bookings have wristbands written'}
               </p>
             </div>
             {bandIdInput.trim() && (
-              <span className="rounded-full bg-[#F4F5F7] px-3 py-1.5 text-[11px] font-mono font-bold text-slate-900 shrink-0">
+              <span className="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-xs font-mono font-bold text-slate-950 shrink-0">
                 Band: {bandIdInput.trim()}
               </span>
             )}
           </div>
 
-          {/* Filter by NFC Status (Written or Not) */}
-          <div className="flex items-center gap-6 border-b border-slate-100 text-xs overflow-x-auto">
-            {[
-              { id: 'all' as const, label: `All (${statusCounts.all})` },
-              { id: 'pending_nfc' as const, label: `Not Written (${statusCounts.notWritten})` },
-              { id: 'complete_nfc' as const, label: `Written (${statusCounts.written})` },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStatusFilter(tab.id)}
-                className={cn(
-                  'pb-2.5 -mb-px whitespace-nowrap transition-colors cursor-pointer',
-                  statusFilter === tab.id
-                    ? 'border-b-2 border-slate-900 text-slate-900 font-bold'
-                    : 'text-slate-400 font-medium hover:text-slate-700'
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Search + Day Filter & Sort */}
-          <div className="space-y-2">
-            <div className="relative">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search guest, tour, or #ID..."
-                className="w-full bg-[#F4F5F7] rounded-full pl-10 pr-3.5 py-2.5 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-primary/20"
-              />
+          {/* Swiss Hairline Tabs + Filter Bar */}
+          <div className="px-5 pt-3 pb-3 border-b border-slate-200 space-y-3 bg-white">
+            <div className="flex items-center gap-6 border-b border-slate-100 text-xs overflow-x-auto">
+              {[
+                { id: 'all' as const, label: `All (${statusCounts.all})` },
+                { id: 'pending_nfc' as const, label: `Unwritten (${statusCounts.notWritten})` },
+                { id: 'complete_nfc' as const, label: `Written (${statusCounts.written})` },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={cn(
+                    'pb-2.5 -mb-px whitespace-nowrap transition-colors cursor-pointer',
+                    statusFilter === tab.id
+                      ? 'border-b-2 border-[#0F766E] text-slate-950 font-bold'
+                      : 'text-slate-500 font-medium hover:text-slate-900'
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div className="relative flex items-center bg-[#F4F5F7] rounded-full px-3 py-2">
-                <Calendar className="h-3.5 w-3.5 text-slate-400 mr-1.5 shrink-0" />
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div className="relative sm:col-span-6">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search guest, tour, or #ID..."
+                  className="w-full h-10 bg-white border border-slate-200 rounded-lg pl-9 pr-3 text-sm font-medium text-slate-950 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div className="relative sm:col-span-3 flex items-center bg-white border border-slate-200 rounded-lg px-3 h-10">
+                <Calendar className="h-3.5 w-3.5 text-slate-400 mr-2 shrink-0" />
                 <select
                   value={dayFilter}
                   onChange={(e) => setDayFilter(e.target.value)}
-                  className="w-full bg-transparent text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+                  className="w-full bg-transparent text-xs font-semibold text-slate-800 outline-none cursor-pointer"
                 >
                   <option value="all">All Days</option>
                   {availableDays.map((day) => (
@@ -1309,22 +1537,22 @@ export default function NfcWriteView({
               <select
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as any)}
-                className="bg-[#F4F5F7] rounded-full px-3.5 py-2 text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+                className="sm:col-span-3 h-10 bg-white border border-slate-200 rounded-lg px-3 text-xs font-semibold text-slate-800 outline-none focus:border-[#0F766E] cursor-pointer"
               >
-                <option value="day_desc">Sort: Day (Newest)</option>
-                <option value="day_asc">Sort: Day (Oldest)</option>
-                <option value="nfc_pending_first">Sort: Not Written First</option>
+                <option value="day_desc">Newest First</option>
+                <option value="day_asc">Oldest First</option>
+                <option value="nfc_pending_first">Unwritten First</option>
               </select>
             </div>
           </div>
 
-          {/* Booking Rows Sorted by Day */}
+          {/* Flat Hairline Rows */}
           {matchingBookings.length === 0 ? (
-            <div className="bg-[#F4F5F7] rounded-[18px] py-8 px-4 text-center text-xs text-slate-500">
+            <div className="py-10 px-5 text-center text-sm font-medium text-slate-500">
               No bookings match this filter.
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="divide-y divide-slate-100">
               {matchingBookings.map(({ booking: b, summary: sum }, idx) => {
                 const currentDay = (b.date || '').slice(0, 10);
                 const prevDay =
@@ -1335,8 +1563,8 @@ export default function NfcWriteView({
                 return (
                   <React.Fragment key={b.id}>
                     {showDayHeader && (
-                      <div className="pt-2 pb-0.5 px-1 flex items-center justify-between text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                        <span>{currentDay}</span>
+                      <div className="bg-slate-50 px-5 py-1.5 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                        {currentDay}
                       </div>
                     )}
                     <div
@@ -1345,59 +1573,57 @@ export default function NfcWriteView({
                         setWrittenSuccess(null);
                         setFeedback(null);
                       }}
-                      className="rounded-[18px] bg-[#F4F5F7] hover:bg-slate-200/70 p-3.5 flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                      className="px-5 py-3.5 hover:bg-slate-50 flex items-center justify-between gap-4 transition-colors cursor-pointer"
                     >
-                      <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-slate-900 truncate">
+                          <span className="text-sm font-bold text-slate-950 truncate">
                             {b.customerData.fullName}
                           </span>
-                          <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                          <span className="font-mono text-xs text-slate-500 shrink-0">
                             #{b.id.slice(-6).toUpperCase()}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-500 truncate">{b.tourTitle}</p>
-                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
-                          <span className="font-semibold text-slate-700">
-                            {sum.required} {sum.required === 1 ? 'band' : 'bands'}
-                          </span>
-                          <span
-                            className={cn(
-                              'px-2 py-0.5 rounded-full font-semibold',
-                              isWritten
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : sum.written > 0
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-white text-slate-600'
-                            )}
-                          >
-                            {isWritten
-                              ? `Written (${sum.written}/${sum.required})`
-                              : sum.written > 0
-                              ? `${sum.written}/${sum.required} Written`
-                              : `Not Written (0/${sum.required})`}
-                          </span>
-                        </div>
+                        <p className="text-xs text-slate-600 truncate mt-0.5">{b.tourTitle}</p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedBookingId(b.id);
-                          setWrittenSuccess(null);
-                          setFeedback(null);
-                        }}
-                        className={cn(
-                          'px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer transition-colors',
-                          isWritten
-                            ? 'bg-white text-slate-900 hover:bg-slate-100'
-                            : 'bg-primary text-white hover:bg-primary-hover'
-                        )}
-                      >
-                        <span>Detail</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span
+                          className={cn(
+                            'text-xs font-bold tabular-nums',
+                            isWritten
+                              ? 'text-emerald-700'
+                              : sum.written > 0
+                              ? 'text-red-600'
+                              : 'text-[#0F766E]'
+                          )}
+                        >
+                          {isWritten
+                            ? `Written ${sum.written}/${sum.required}`
+                            : sum.written > 0
+                            ? `${sum.written}/${sum.required} Written`
+                            : `Unwritten 0/${sum.required}`}
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedBookingId(b.id);
+                            setWrittenSuccess(null);
+                            setFeedback(null);
+                          }}
+                          className={cn(
+                            'min-h-[38px] px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors',
+                            isWritten
+                              ? 'bg-white border border-slate-200 text-slate-900 hover:bg-slate-100'
+                              : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                          )}
+                        >
+                          <span>{isWritten ? 'Manage' : 'Write'}</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </React.Fragment>
                 );
@@ -1406,10 +1632,10 @@ export default function NfcWriteView({
           )}
         </section>
       ) : (
-        /* ==================== VIEW 2: BOOKING DETAILS & WRITE ONE BY ONE ==================== */
-        <>
+        /* ==================== VIEW 2: ZERO-SCROLL SWISS POS WRITER ==================== */
+        <div className="space-y-3">
           {!focusedBookingOnly && (
-            <div className="px-1">
+            <div>
               <button
                 type="button"
                 onClick={() => {
@@ -1417,48 +1643,53 @@ export default function NfcWriteView({
                   setWrittenSuccess(null);
                   setFeedback(null);
                 }}
-                className="rounded-full bg-white border border-slate-200/80 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+                className="rounded-lg bg-white border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>Booking List</span>
+                <span>Back to Bookings</span>
               </button>
             </div>
           )}
 
-          {/* COMPACT BOOKING HEADER + GUEST BAND SWITCHER */}
-          <section className="bg-white rounded-[22px] border border-[#EEF2F6] p-4 space-y-3 shadow-2xs">
+          {/* COMPACT SWISS GUEST HEADER + BAND SLOT BAR */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-base font-bold text-[#0F172A] truncate">
+                  <h2 className="text-lg font-bold tracking-tight text-slate-950 truncate">
                     {selectedBooking.customerData.fullName}
                   </h2>
-                  <span className="font-mono text-xs text-[#64748B] shrink-0">
+                  <span className="font-mono text-xs font-semibold text-slate-500 shrink-0">
                     #{selectedBooking.id.slice(-6).toUpperCase()}
                   </span>
                 </div>
-                <p className="text-xs text-[#64748B] truncate mt-0.5">
+                <p className="text-xs font-medium text-slate-600 truncate mt-0.5">
                   {selectedBooking.tourTitle} · {selectedBooking.date}
                 </p>
               </div>
 
               {nfcSummary && (
-                <span
-                  className={cn(
-                    'px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 tabular-nums',
-                    nfcSummary.written >= nfcSummary.required
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-[#FDF4EF] text-[#C2410C]'
-                  )}
-                >
-                  {nfcSummary.written}/{nfcSummary.required} Written
-                </span>
+                <div className="text-right shrink-0">
+                  <span
+                    className={cn(
+                      'text-sm font-bold tabular-nums block',
+                      nfcSummary.written >= nfcSummary.required
+                        ? 'text-emerald-700'
+                        : 'text-[#0F766E]'
+                    )}
+                  >
+                    {nfcSummary.written}/{nfcSummary.required} Written
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {nfcSummary.required > 1 ? 'Auto-advances next band' : 'Auto-closes on save'}
+                  </span>
+                </div>
               )}
             </div>
 
-            {/* Compact Horizontal Guest Band Selector */}
-            {nfcSummary && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#EEF2F6]">
+            {/* Clean Rectangular Slot Tabs */}
+            {nfcSummary && nfcSummary.slots.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-100">
                 {nfcSummary.slots.map((slot) => {
                   const isActive = currentSlot?.slotIndex === slot.slotIndex;
                   return (
@@ -1470,18 +1701,18 @@ export default function NfcWriteView({
                         setWrittenSuccess(null);
                       }}
                       className={cn(
-                        'px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer',
+                        'px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer border',
                         isActive
-                          ? 'bg-[#0F172A] text-white'
+                          ? 'bg-slate-950 text-white border-slate-950'
                           : slot.written
-                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200/80 hover:bg-emerald-100/70'
-                          : 'bg-[#F8FAFC] text-[#475569] border border-[#E2E8F0] hover:bg-slate-100'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100/70'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
                       )}
                     >
                       {slot.written ? (
-                        <Check className="h-3 w-3 shrink-0" />
+                        <Check className="h-3.5 w-3.5 shrink-0" />
                       ) : (
-                        <span className="text-[11px] opacity-75">{slot.slotIndex}.</span>
+                        <span className="text-[11px] opacity-70">{slot.slotIndex}.</span>
                       )}
                       <span>{slot.label}</span>
                     </button>
@@ -1489,69 +1720,60 @@ export default function NfcWriteView({
                 })}
               </div>
             )}
-          </section>
+          </div>
 
-          {/* SINGLE-SCREEN SIMPLIFIED WRITER: (1) TOUR & ACTIVITIES + (2) CASHLESS COINS + (3) PAIR BAND */}
+          {/* 2-COLUMN NO-SCROLL SWISS WRITER WORKSPACE */}
           {currentSlot && nfcSummary && (
-            <section className="bg-white rounded-[22px] border border-[#EEF2F6] p-4 sm:p-5 space-y-4 shadow-2xs">
-              {/* STEP 1: INCLUDED TOUR & ACTIVITIES TO WRITE */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="h-5 w-5 rounded-full bg-[#FDF4EF] text-[#C2410C] text-[11px] font-bold flex items-center justify-center shrink-0">
-                      1
-                    </span>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
-                      Tour &amp; Activities to Write
+            <div className="grid grid-cols-1 lg:grid-cols-12 border border-slate-200 rounded-xl overflow-hidden bg-white">
+              {/* LEFT COLUMN: TOUR ITEMS + CASHLESS COINS */}
+              <div className="lg:col-span-6 p-4 space-y-4 border-b lg:border-b-0 lg:border-r border-slate-200">
+                {/* Included Tour & Activities */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Included on Band · {currentSlot.label}
                     </h3>
-                  </div>
-                  {catalogProducts.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowOptionalExtras((v) => !v)}
-                      className="text-[11px] font-semibold text-[#C2410C] hover:text-[#9A3412] inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className={cn('h-3 w-3 transition-transform', showOptionalExtras && 'rotate-45')} />
-                      <span>{showOptionalExtras ? 'Close Extra' : 'Add Extra'}</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="rounded-2xl bg-[#F8FAFC] border border-[#EEF2F6] p-3 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Ticket className="h-3.5 w-3.5 text-[#C2410C] shrink-0" />
-                      <span className="font-semibold text-[#0F172A] truncate">
-                        {selectedBooking.tourTitle}
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
-                      Included
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#E2E8F0] text-[11px] font-medium text-[#334155]">
-                      <Ship className="h-3 w-3 text-[#C2410C]" />
-                      Boat Departure &amp; Return
-                    </span>
-                    {currentBandEntitlements.map((ent) => (
-                      <span
-                        key={ent.id}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#E2E8F0] text-[11px] font-medium text-[#334155]"
+                    {catalogProducts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowOptionalExtras((v) => !v)}
+                        className="text-xs font-bold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Check className="h-3 w-3 text-emerald-600 shrink-0" />
-                        <span className="truncate max-w-[200px]">{ent.name}</span>
+                        <Plus className={cn('h-3.5 w-3.5 transition-transform', showOptionalExtras && 'rotate-45')} />
+                        <span>{showOptionalExtras ? 'Close' : 'Add Extra'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                    <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-slate-950 truncate flex items-center gap-2">
+                        <Ship className="h-3.5 w-3.5 text-[#0F766E] shrink-0" />
+                        <span>Boat Departure &amp; Return</span>
                       </span>
+                      <span className="text-[11px] font-bold text-emerald-700 shrink-0">Ready</span>
+                    </div>
+                    {currentBandEntitlements.map((ent, idx) => (
+                      <div key={ent.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-slate-800 truncate flex items-center gap-2">
+                          <span className="h-5 w-5 rounded bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                            {ent.sequence ?? idx + 1}
+                          </span>
+                          <span className="truncate">{ent.name}</span>
+                        </span>
+                        <span className="text-[11px] font-semibold text-slate-500 shrink-0">
+                          {ent.checkpointCategory || ent.category}
+                        </span>
+                      </div>
                     ))}
                   </div>
 
                   {showOptionalExtras && catalogProducts.length > 0 && (
-                    <div className="pt-2.5 mt-2 border-t border-[#E2E8F0] flex items-center gap-2">
+                    <div className="flex items-center gap-2 pt-1">
                       <select
                         value={selectedCatalogId}
                         onChange={(e) => setSelectedCatalogId(e.target.value)}
-                        className="flex-1 bg-white border border-[#E2E8F0] rounded-xl px-3 py-2 text-xs text-[#0F172A] outline-none focus:border-[#C2410C]"
+                        className="flex-1 h-9 bg-white border border-slate-200 rounded-lg px-2.5 text-xs font-medium text-slate-900 outline-none focus:border-[#0F766E]"
                       >
                         {filteredCatalogProducts.map((p) => (
                           <option key={p.id} value={p.id}>
@@ -1563,55 +1785,36 @@ export default function NfcWriteView({
                         type="button"
                         disabled={isSavingItem || !selectedCatalogId}
                         onClick={handleAddProductToBand}
-                        className="px-3.5 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                        className="h-9 px-3 rounded-lg bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
                       >
                         {isSavingItem ? '...' : '+ Add'}
                       </button>
                     </div>
                   )}
                 </div>
-              </div>
 
-              {/* STEP 2: CASHLESS COINS FOR ON-LOCATION SPEND (ALWAYS VISIBLE) */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="h-5 w-5 rounded-full bg-[#FDF4EF] text-[#C2410C] text-[11px] font-bold flex items-center justify-center shrink-0">
-                      2
-                    </span>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
-                      Cashless Coins (On-Location Spend)
+                {/* Cashless Coins Top-Up */}
+                <div className="space-y-2 pt-3 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                      <Coins className="h-3.5 w-3.5 text-[#0F766E]" />
+                      <span>Cashless Coins</span>
                     </h3>
-                  </div>
-                  <span className="text-[11px] text-[#64748B] font-medium">
-                    1 Coin = Rp 1.000
-                  </span>
-                </div>
-
-                <div className="rounded-2xl bg-[#F8FAFC] border border-[#EEF2F6] p-3.5 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#64748B] flex items-center gap-1.5">
-                      <Coins className="h-3.5 w-3.5 text-[#C2410C]" />
-                      Current on band:{' '}
-                      <strong className="text-[#0F172A]">
-                        {currentBandPoints.toLocaleString()} Coins
-                      </strong>
+                    <span className="text-xs font-bold text-slate-950 tabular-nums">
+                      Balance: {currentBandPoints.toLocaleString()}
+                      {pointsToAdd > 0 && (
+                        <span className="text-[#0F766E]"> +{pointsToAdd.toLocaleString()}</span>
+                      )}
                     </span>
-                    {pointsToAdd > 0 && (
-                      <span className="font-bold text-[#C2410C]">
-                        +{pointsToAdd.toLocaleString()} ({formatPrice(pointsToAdd * 1000)})
-                      </span>
-                    )}
                   </div>
 
-                  {/* 1-Tap Coin Packs */}
                   <div className="grid grid-cols-5 gap-1.5">
                     {[
-                      { val: 0, label: '0', sub: 'Tour only' },
+                      { val: 0, label: '0', sub: 'None' },
                       { val: 100, label: '+100', sub: '100k' },
                       { val: 250, label: '+250', sub: '250k' },
                       { val: 500, label: '+500', sub: '500k' },
-                      { val: 1000, label: '+1.000', sub: '1M' },
+                      { val: 1000, label: '+1k', sub: '1M' },
                     ].map((pack) => {
                       const active = pointsToAdd === pack.val;
                       return (
@@ -1620,19 +1823,14 @@ export default function NfcWriteView({
                           type="button"
                           onClick={() => setPointsToAdd(pack.val)}
                           className={cn(
-                            'py-2 px-1 rounded-xl border text-center transition-colors cursor-pointer',
+                            'py-1.5 px-1 rounded-lg border text-center transition-colors cursor-pointer',
                             active
-                              ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                              : 'bg-white text-[#0F172A] border-[#E2E8F0] hover:border-slate-300'
+                              ? 'bg-slate-950 text-white border-slate-950'
+                              : 'bg-white text-slate-900 border-slate-200 hover:border-slate-400'
                           )}
                         >
                           <span className="text-xs font-bold block">{pack.label}</span>
-                          <span
-                            className={cn(
-                              'text-[10px] block',
-                              active ? 'text-slate-300' : 'text-[#64748B]'
-                            )}
-                          >
+                          <span className={cn('text-[10px] block', active ? 'text-slate-300' : 'text-slate-500')}>
                             {pack.sub}
                           </span>
                         </button>
@@ -1640,8 +1838,7 @@ export default function NfcWriteView({
                     })}
                   </div>
 
-                  {/* Custom Coin Input + Payment Method when Coins > 0 */}
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="flex items-center gap-2">
                     <div className="relative flex-1">
                       <input
                         type="number"
@@ -1651,26 +1848,26 @@ export default function NfcWriteView({
                         onChange={(e) =>
                           setPointsToAdd(Math.max(0, Math.round(Number(e.target.value) || 0)))
                         }
-                        placeholder="Custom coins (0 for none)"
-                        className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 pr-14 text-xs font-semibold text-[#0F172A] outline-none focus:border-[#C2410C]"
+                        placeholder="Custom coins (1 = Rp 1.000)"
+                        className="w-full h-9 rounded-lg border border-slate-200 bg-white px-3 pr-12 text-xs font-bold text-slate-950 outline-none focus:border-[#0F766E]"
                       />
-                      <span className="text-[11px] text-[#64748B] absolute right-3 top-1/2 -translate-y-1/2">
-                        coins
+                      <span className="text-[11px] font-medium text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2">
+                        pts
                       </span>
                     </div>
 
                     {pointsToAdd > 0 && (
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 shrink-0">
                         {(['Cash', 'QRIS', 'Card', 'Prepaid'] as const).map((pm) => (
                           <button
                             key={pm}
                             type="button"
                             onClick={() => setCoinPaymentMethod(pm)}
                             className={cn(
-                              'px-2.5 py-2 rounded-xl text-[11px] font-semibold border cursor-pointer transition-colors',
+                              'h-9 px-2 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors',
                               coinPaymentMethod === pm
-                                ? 'bg-[#FDF4EF] text-[#C2410C] border-[#C2410C]'
-                                : 'bg-white text-[#475569] border-[#E2E8F0] hover:bg-slate-50'
+                                ? 'bg-[#F0FDFA] text-[#0F766E] border-[#0F766E]'
+                                : 'bg-white text-slate-600 border-slate-200 hover:border-slate-400'
                             )}
                           >
                             {pm}
@@ -1679,157 +1876,235 @@ export default function NfcWriteView({
                       </div>
                     )}
                   </div>
+                </div>
+              </div>
 
-                  {pointsToAdd > 0 && (
-                    <div className="text-[11px] text-[#475569] flex items-center justify-between pt-1 border-t border-[#E2E8F0]">
-                      <span>
-                        New balance after write:{' '}
-                        <strong className="text-[#0F172A]">
-                          {(currentBandPoints + pointsToAdd).toLocaleString()} Coins
-                        </strong>
-                      </span>
-                      <span className="text-emerald-700 font-semibold">
-                        Syncs to Accounting ({coinPaymentMethod})
-                      </span>
+              {/* RIGHT COLUMN: PAIR PHYSICAL WRISTBAND OR ACTIVE BAND MANAGEMENT */}
+              <div className="lg:col-span-6 p-4 bg-[#F8FAFC] flex flex-col justify-between gap-4">
+                {isCurrentSlotActiveBand && activeBandDoc ? (
+                  <>
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                          Active Band · Locked Until Return
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setShowQrModal(true)}
+                          className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          title="Show QR Pass"
+                        >
+                          <QrCode className="h-3.5 w-3.5" />
+                          <span>QR</span>
+                        </button>
+                      </div>
+
+                      <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wider text-emerald-900">
+                            Paired &amp; Active
+                          </span>
+                          <span className="font-mono text-xs font-bold text-emerald-950">
+                            {activeBandDoc.uid}
+                          </span>
+                        </div>
+                        <p className="text-xs font-medium text-emerald-900/90 leading-relaxed">
+                          Active bands cannot be rewritten before they are returned. You can still add extra points or add-ons on the left.
+                        </p>
+                      </div>
                     </div>
-                  )}
-                </div>
-              </div>
 
-              {/* STEP 3: TAP / PAIR PHYSICAL WRISTBAND */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="h-5 w-5 rounded-full bg-[#FDF4EF] text-[#C2410C] text-[11px] font-bold flex items-center justify-center shrink-0">
-                      3
-                    </span>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
-                      Pair Band · {currentSlot.label}
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowQrModal(true)}
-                      className="h-8 w-8 rounded-full bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 text-[#475569] flex items-center justify-center cursor-pointer"
-                      title="Show QR Pass"
-                    >
-                      <QrCode className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isScanningBandUid}
-                      onClick={handleScanBandIdOnly}
-                      className="rounded-full bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-[#0F172A] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      {isScanningBandUid ? (
-                        <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#C2410C]" />
+                    <div className="space-y-2 pt-3 border-t border-slate-200">
+                      <button
+                        type="button"
+                        disabled={isWriting || pointsToAdd <= 0}
+                        onClick={handleAddPointsToActiveBand}
+                        className="w-full min-h-[46px] flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer transition-colors disabled:opacity-45"
+                      >
+                        <Coins className="h-4 w-4" />
+                        <span>
+                          {isWriting
+                            ? 'Saving Points...'
+                            : pointsToAdd > 0
+                            ? `Add +${pointsToAdd.toLocaleString()} Coins to Active Band`
+                            : 'Select Coins on Left to Top Up'}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                          Pair Wristband · {currentSlot.bandCode}
+                        </h3>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowQrModal(true)}
+                            className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            title="Show QR Pass"
+                          >
+                            <QrCode className="h-3.5 w-3.5" />
+                            <span>QR</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isScanningBandUid}
+                            onClick={handleScanBandIdOnly}
+                            className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-bold text-slate-900 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {isScanningBandUid ? (
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#0F766E]" />
+                            ) : (
+                              <ScanLine className="h-3.5 w-3.5 text-[#0F766E]" />
+                            )}
+                            <span>{isScanningBandUid ? 'Tap...' : 'Scan ID'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="relative">
+                          <Usb className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            ref={bandInputRef}
+                            type="text"
+                            value={bandIdInput}
+                            onChange={(e) => setBandIdInput(e.target.value.toUpperCase())}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && bandIdInput.trim() && !isWriting) {
+                                e.preventDefault();
+                                handleManualOrUsbBind('usb_hid');
+                              }
+                            }}
+                            placeholder="Scan USB or type Band ID (e.g. 1001)"
+                            className="w-full h-11 bg-white border border-slate-300 rounded-lg pl-9 pr-3 text-sm font-mono font-bold text-slate-950 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
+                          />
+                        </div>
+
+                        {liveBandResolution?.activeConflict && (
+                          <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 font-semibold">
+                            Band <span className="font-mono font-bold">{liveBandResolution.canonical}</span> is currently active on{' '}
+                            <span className="font-bold">{liveBandResolution.activeConflict.guestName || 'another guest'}</span>. Scan to collect &amp; return it before rewriting.
+                          </div>
+                        )}
+
+                        {!liveBandResolution?.activeConflict && liveBandResolution?.needsClear && (
+                          <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 font-semibold">
+                            Band <span className="font-mono font-bold">{liveBandResolution.canonical}</span> is waiting in <span className="font-bold">Needs Clear &amp; Reset</span>. Scan &amp; clear it on Band Desk before writing.
+                          </div>
+                        )}
+
+                        {stockOptions.length > 0 && (
+                          <select
+                            value={
+                              stockOptions.some(
+                                (o) =>
+                                  !o.activeOn &&
+                                  !o.needsClear &&
+                                  o.band.bandId === bandIdInput.trim().toUpperCase()
+                              )
+                                ? bandIdInput.trim().toUpperCase()
+                                : ''
+                            }
+                            onChange={(e) => {
+                              if (e.target.value) setBandIdInput(e.target.value);
+                            }}
+                            className="w-full h-10 bg-white border border-slate-200 rounded-lg px-3 text-xs font-semibold text-slate-800 outline-none focus:border-[#0F766E]"
+                          >
+                            <option value="">
+                              Pick available band ({stockOptions.filter((o) => !o.activeOn && !o.needsClear).length} ready)...
+                            </option>
+                            {stockOptions.map(({ band, activeOn, needsClear }) => (
+                              <option
+                                key={band.id}
+                                value={band.bandId}
+                                disabled={Boolean(activeOn || needsClear)}
+                              >
+                                {band.bandId}
+                                {activeOn
+                                  ? ` · Active (${activeOn.guestName}) — Return first`
+                                  : needsClear
+                                  ? ' · Needs Clear & Reset — Clear first'
+                                  : ' · Ready'}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* PRIMARY WRITE CTA */}
+                    <div className="space-y-2 pt-3 border-t border-slate-200">
+                      {isWriting ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            writeAbortRef.current?.abort();
+                            writeAbortRef.current = null;
+                            setIsWriting(false);
+                          }}
+                          className="w-full min-h-[46px] flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer"
+                        >
+                          <RefreshCw className="h-4 w-4 animate-spin" />
+                          <span>Hold Band to Phone... Cancel</span>
+                        </button>
                       ) : (
-                        <ScanLine className="h-3.5 w-3.5 text-[#C2410C]" />
+                        <button
+                          type="button"
+                          disabled={Boolean(
+                            liveBandResolution?.activeConflict || liveBandResolution?.needsClear
+                          )}
+                          onClick={handleWebNfcWrite}
+                          className="w-full min-h-[46px] flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer transition-colors disabled:opacity-45"
+                        >
+                          <Radio className="h-4 w-4" />
+                          <span>
+                            {capabilities.supportsWebNfc
+                              ? `Write Band ${currentSlot.slotIndex}/${nfcSummary.required}`
+                              : `Save Band ${currentSlot.slotIndex}/${nfcSummary.required}`}
+                            {pointsToAdd > 0 ? ` (+${pointsToAdd.toLocaleString()} Coins)` : ''}
+                          </span>
+                        </button>
                       )}
-                      <span>{isScanningBandUid ? 'Tap Band...' : 'Scan ID'}</span>
-                    </button>
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div className="relative">
-                    <Usb className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      ref={bandInputRef}
-                      type="text"
-                      value={bandIdInput}
-                      onChange={(e) => setBandIdInput(e.target.value.toUpperCase())}
-                      placeholder="Scan or type Band ID (e.g. 1001)"
-                      className="w-full bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-9 pr-3 py-2.5 text-xs font-mono font-semibold text-[#0F172A] outline-none focus:border-[#C2410C] focus:bg-white"
-                    />
-                  </div>
-
-                  {stockOptions.length > 0 && (
-                    <select
-                      value={
-                        stockOptions.some((o) => o.band.bandId === bandIdInput.trim().toUpperCase())
-                          ? bandIdInput.trim().toUpperCase()
-                          : ''
-                      }
-                      onChange={(e) => {
-                        if (e.target.value) setBandIdInput(e.target.value);
-                      }}
-                      className="w-full bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3 py-2.5 text-xs font-medium text-[#334155] outline-none focus:border-[#C2410C]"
-                    >
-                      <option value="">Pick from Band Stock ({stockOptions.length})...</option>
-                      {stockOptions.map(({ band, activeOn }) => (
-                        <option key={band.id} value={band.bandId}>
-                          {band.bandId}
-                          {activeOn ? ` · In use (${activeOn.guestName})` : ' · Ready'}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                {/* PRIMARY WRITE CTA */}
-                <div className="pt-1 space-y-2">
-                  {isWriting ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        writeAbortRef.current?.abort();
-                        writeAbortRef.current = null;
-                        setIsWriting(false);
-                      }}
-                      className="w-full flex items-center justify-center gap-2 py-3.5 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer"
-                    >
-                      <RefreshCw className="h-4 w-4 animate-spin" />
-                      <span>Hold Band to Phone... Cancel</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleWebNfcWrite}
-                      className="w-full flex items-center justify-center gap-2 py-3.5 px-5 rounded-full bg-[#C2410C] hover:bg-[#9A3412] text-white text-sm font-bold cursor-pointer transition-colors"
-                    >
-                      <Radio className="h-4 w-4" />
-                      <span>
-                        {capabilities.supportsWebNfc
-                          ? `Write Band ${currentSlot.slotIndex}/${nfcSummary.required}`
-                          : `Save Band ${currentSlot.slotIndex}/${nfcSummary.required}`}
-                        {pointsToAdd > 0
-                          ? ` · Tour + ${pointsToAdd.toLocaleString()} Coins`
-                          : ' · Tour & Activities'}
-                      </span>
-                    </button>
-                  )}
-
-                  {capabilities.supportsWebNfc && !isWriting && bandIdInput.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => handleManualOrUsbBind('manual')}
-                      className="w-full py-1.5 text-xs font-semibold text-[#64748B] hover:text-[#0F172A] cursor-pointer"
-                    >
-                      Or save Band ID ({bandIdInput.trim()}) without NFC tap
-                    </button>
-                  )}
-                </div>
+                      {capabilities.supportsWebNfc &&
+                        !isWriting &&
+                        bandIdInput.trim() &&
+                        !liveBandResolution?.activeConflict &&
+                        !liveBandResolution?.needsClear && (
+                          <button
+                            type="button"
+                            onClick={() => handleManualOrUsbBind('manual')}
+                            className="w-full py-1.5 text-xs font-bold text-slate-600 hover:text-slate-950 cursor-pointer"
+                          >
+                            Save Band ID ({bandIdInput.trim()}) without NFC tap
+                          </button>
+                        )}
+                    </div>
+                  </>
+                )}
               </div>
-            </section>
+            </div>
           )}
-        </>
+        </div>
       )}
 
       {/* QR Companion Modal */}
       {showQrModal && selectedBooking && currentSlot && (
         <div
-          className="fixed inset-0 z-[230] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[230] bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setShowQrModal(false)}
         >
           <div
-            className="bg-white rounded-[24px] border border-slate-200 max-w-sm w-full p-5 space-y-4 shadow-xl"
+            className="bg-white rounded-xl border border-slate-200 max-w-sm w-full p-5 space-y-4 shadow-md"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-slate-950">
                   {selectedBooking.customerData.fullName} · {currentSlot.label}
                 </h3>
                 <p className="text-xs text-slate-500 font-mono">{currentSlot.bandCode}</p>
@@ -1837,15 +2112,13 @@ export default function NfcWriteView({
               <button
                 type="button"
                 onClick={() => setShowQrModal(false)}
-                className="h-8 w-8 rounded-full bg-[#F4F5F7] text-slate-500 hover:text-slate-900 flex items-center justify-center cursor-pointer"
+                className="h-8 w-8 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-950 flex items-center justify-center cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="bg-[#F4F5F7] rounded-[18px] p-5 flex justify-center">
-              <div className="bg-white p-3 rounded-xl">
-                <QRCode value={targetWriteUrl} size={180} />
-              </div>
+            <div className="border border-slate-200 rounded-lg p-5 flex justify-center bg-white">
+              <QRCode value={targetWriteUrl} size={180} />
             </div>
           </div>
         </div>

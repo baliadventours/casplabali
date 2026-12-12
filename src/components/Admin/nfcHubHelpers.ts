@@ -13,8 +13,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { BookedLineItem, Booking } from '../../types';
 import { parsePhysicalBandId, physicalIdsMatch } from '../../lib/nfcEngine';
+import { BookedLineItem, Booking, ProductInclusionItem } from '../../types';
 
 export interface BandActionHistoryEntry {
   id: string;
@@ -140,6 +140,11 @@ export interface NfcCatalogProduct {
   priceIdr: number;
   pointsCost: number;
   isCustom?: boolean;
+  redeemableItems?: ProductInclusionItem[];
+  packages?: Array<{
+    name?: string;
+    redeemableItems?: ProductInclusionItem[];
+  }>;
 }
 
 export interface StoredWristbandDoc {
@@ -186,6 +191,8 @@ export interface StoredWristbandDoc {
     id: string;
     name: string;
     category: 'Activity' | 'Add-On' | 'Extra' | 'Transport' | 'Meal';
+    checkpointCategory?: string;
+    sequence?: number;
     quantity: number;
     active: boolean;
     status: 'active' | 'inactive';
@@ -739,11 +746,13 @@ export function useLiveNfcCatalog() {
               const data = d.data() as any;
               const name = String(data.title || data.name || '').trim();
               const priceIdr = Number(
-                data.discountPrice ||
-                  data.priceIdr ||
+                data.regularPrice ||
+                  data.publishAdult ||
+                  data.onlinePriceIdr ||
                   data.price ||
+                  data.priceIdr ||
                   data.dailyRate ||
-                  data.regularPrice ||
+                  data.discountPrice ||
                   0
               );
               const pts = Number(
@@ -759,6 +768,10 @@ export function useLiveNfcCatalog() {
                 name,
                 priceIdr,
                 pointsCost: pts,
+                redeemableItems: Array.isArray(data.redeemableItems)
+                  ? data.redeemableItems
+                  : undefined,
+                packages: Array.isArray(data.packages) ? data.packages : undefined,
               } as NfcCatalogProduct;
             })
             .filter((p) => p.name.length > 0);
@@ -778,16 +791,21 @@ export function useLiveNfcCatalog() {
       (snap) => {
         if (snap.exists() && Array.isArray(snap.data()?.items)) {
           const items = (snap.data().items as any[])
-            .map((it) => ({
-              id: String(it.id || `custom-${Date.now()}`),
-              itemId: String(it.id || ''),
-              sourceCollection: 'custom_menu' as const,
-              category: (it.category || 'Activity') as NfcCatalogProduct['category'],
-              name: String(it.name || '').trim(),
-              priceIdr: Number(it.onlinePriceIdr || it.priceIdr || 0),
-              pointsCost: Number(it.points || it.pointsCost || 50),
-              isCustom: true,
-            }))
+            .map((it) => {
+              const priceIdr = Number(it.regularPrice || it.onlinePriceIdr || it.priceIdr || 0);
+              return {
+                id: String(it.id || `custom-${Date.now()}`),
+                itemId: String(it.id || ''),
+                sourceCollection: 'custom_menu' as const,
+                category: (it.category || 'Activity') as NfcCatalogProduct['category'],
+                name: String(it.name || '').trim(),
+                priceIdr,
+                pointsCost: Number(
+                  it.points || it.pointsCost || (priceIdr > 0 ? Math.round(priceIdr / 1000) : 50)
+                ),
+                isCustom: true,
+              };
+            })
             .filter((p) => p.name.length > 0);
           setCustomMenuProducts(items);
         } else {
@@ -805,14 +823,72 @@ export function useLiveNfcCatalog() {
 
   const products = useMemo(() => {
     const map = new Map<string, NfcCatalogProduct>();
+    const seenNames = new Set<string>();
+
     for (const p of customMenuProducts) {
       map.set(p.id, p);
+      seenNames.add(`${p.category}::${p.name.toLowerCase()}`);
     }
     for (const p of collectionProducts) {
       if (!map.has(p.id)) {
         map.set(p.id, p);
+        seenNames.add(`${p.category}::${p.name.toLowerCase()}`);
       }
     }
+
+    // Fallback Published Rate catalog across all categories so Purchase view is always complete
+    const fallbackPublishedCatalog: Array<{
+      id: string;
+      category: NfcCatalogProduct['category'];
+      name: string;
+      priceIdr: number;
+    }> = [
+      // Tours & Packages (Published Rates)
+      { id: 'pub-tour-d1', category: 'Tour', name: 'Package D1: Nusa Penida Snorkeling with Lunch', priceIdr: 1400000 },
+      { id: 'pub-tour-west', category: 'Tour', name: '1D Explorer West Nusa Penida', priceIdr: 1200000 },
+      { id: 'pub-tour-east', category: 'Tour', name: '1D Explorer East Nusa Penida', priceIdr: 1300000 },
+      { id: 'pub-tour-combo', category: 'Tour', name: '1D West Penida + Snorkeling Safari', priceIdr: 1500000 },
+      // Watersports & Activities (Published Rates)
+      { id: 'pub-act-seawalker', category: 'Activity', name: 'Sea Walker (Submarine Helmet Walk)', priceIdr: 750000 },
+      { id: 'pub-act-jetski', category: 'Activity', name: 'Jet Ski Safari (15 Mins Guided)', priceIdr: 550000 },
+      { id: 'pub-act-banana', category: 'Activity', name: 'Banana Boat Ride (15 Mins)', priceIdr: 300000 },
+      { id: 'pub-act-donut', category: 'Activity', name: 'Donut Boat / Rolling Donut', priceIdr: 350000 },
+      { id: 'pub-act-snorkeling', category: 'Activity', name: 'Snorkeling Safari (4 Spots by Boat)', priceIdr: 450000 },
+      { id: 'pub-act-canoe', category: 'Activity', name: 'Ocean Canoe / Sea Kayak (60 Mins)', priceIdr: 200000 },
+      // Food & Beverage / Meals (Published Rates)
+      { id: 'pub-meal-buffet', category: 'Meal', name: 'Buffet Lunch at Caspla Beach Club', priceIdr: 250000 },
+      { id: 'pub-meal-seafood', category: 'Meal', name: 'Grilled Seafood Platter & Rice', priceIdr: 320000 },
+      { id: 'pub-meal-coconut', category: 'Meal', name: 'Fresh Young Coconut (Kelapa Muda)', priceIdr: 45000 },
+      { id: 'pub-meal-bintang', category: 'Meal', name: 'Ice Cold Bintang Pilsner (Small)', priceIdr: 55000 },
+      { id: 'pub-meal-juice', category: 'Meal', name: 'Tropical Fresh Fruit Juice', priceIdr: 50000 },
+      // Equipment Rentals (Published Rates)
+      { id: 'pub-rent-snorkel', category: 'Rental', name: 'Snorkeling Equipment Set (Mask, Fin, Vest)', priceIdr: 100000 },
+      { id: 'pub-rent-gopro', category: 'Rental', name: 'GoPro Underwater Action Camera Rental', priceIdr: 350000 },
+      { id: 'pub-rent-towel', category: 'Rental', name: 'Beach Club Towel & Private Locker', priceIdr: 50000 },
+      // Merchandise & Souvenirs (Published Rates)
+      { id: 'pub-merch-pouch', category: 'Merchandise', name: 'Waterproof Floating Phone Pouch', priceIdr: 120000 },
+      { id: 'pub-merch-rashguard', category: 'Merchandise', name: 'Caspla Bali UV Rash Guard Shirt', priceIdr: 350000 },
+      { id: 'pub-merch-hat', category: 'Merchandise', name: 'Nusa Penida Island Sun Hat', priceIdr: 150000 },
+      // Add-Ons & Transfers (Published Rates)
+      { id: 'pub-addon-vip-cabana', category: 'Add-On', name: 'VIP Poolside Daybed & Cabana Upgrade', priceIdr: 400000 },
+      { id: 'pub-addon-photo', category: 'Add-On', name: 'Underwater Drone & GoPro Photo Pack', priceIdr: 300000 },
+    ];
+
+    for (const fb of fallbackPublishedCatalog) {
+      const key = `${fb.category}::${fb.name.toLowerCase()}`;
+      if (!seenNames.has(key) && !map.has(fb.id)) {
+        map.set(fb.id, {
+          id: fb.id,
+          itemId: fb.id,
+          sourceCollection: 'custom_menu',
+          category: fb.category,
+          name: fb.name,
+          priceIdr: fb.priceIdr,
+          pointsCost: Math.max(10, Math.round(fb.priceIdr / 1000)),
+        });
+      }
+    }
+
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [collectionProducts, customMenuProducts]);
 
@@ -828,9 +904,11 @@ export interface RegisteredBandItem {
   label?: string;
   notes?: string;
   retired?: boolean;
-  condition?: 'active' | 'lost' | 'damaged';
+  condition?: 'active' | 'pending_sanitation' | 'lost' | 'damaged';
   conditionReason?: string;
   conditionUpdatedAt?: string;
+  sanitizedAt?: string;
+  sanitizedBy?: string;
   usageCount: number;
   lastBookingId?: string;
   lastBandBookingId?: string;
@@ -891,14 +969,19 @@ export function useRegisteredBandInventory() {
               notes: b.notes ? String(b.notes) : undefined,
               retired: Boolean(b.retired),
               condition: (
-                b.condition === 'lost' || b.condition === 'damaged' || b.condition === 'active'
+                b.condition === 'lost' ||
+                b.condition === 'damaged' ||
+                b.condition === 'pending_sanitation' ||
+                b.condition === 'active'
                   ? b.condition
                   : b.retired
                   ? 'damaged'
                   : 'active'
-              ) as 'active' | 'lost' | 'damaged',
+              ) as 'active' | 'pending_sanitation' | 'lost' | 'damaged',
               conditionReason: b.conditionReason ? String(b.conditionReason) : undefined,
               conditionUpdatedAt: b.conditionUpdatedAt ? String(b.conditionUpdatedAt) : undefined,
+              sanitizedAt: b.sanitizedAt ? String(b.sanitizedAt) : undefined,
+              sanitizedBy: b.sanitizedBy ? String(b.sanitizedBy) : undefined,
               usageCount: Number(b.usageCount || 0),
               lastBookingId: b.lastBookingId || undefined,
               lastBandBookingId: b.lastBandBookingId || undefined,
@@ -1067,7 +1150,14 @@ export async function updateRegisteredBandItem(
   patch: Partial<
     Pick<
       RegisteredBandItem,
-      'label' | 'notes' | 'retired' | 'condition' | 'conditionReason' | 'conditionUpdatedAt'
+      | 'label'
+      | 'notes'
+      | 'retired'
+      | 'condition'
+      | 'conditionReason'
+      | 'conditionUpdatedAt'
+      | 'sanitizedAt'
+      | 'sanitizedBy'
     >
   >
 ): Promise<void> {

@@ -17,7 +17,8 @@ import {
   generateCasplaSerial,
   generateGTCode,
 } from '../../lib/casplaConfig';
-import { usePlugins } from '../../plugins/PluginContext';
+import { recordNfcLedgerEvent } from '../../plugins/PluginContext';
+import { NFC_COIN_VALUE_IDR } from './nfcHubHelpers';
 import { formatPrice } from '../../lib/utils';
 import * as Icons from 'lucide-react';
 
@@ -32,7 +33,6 @@ export default function CasplaTopupTerminal({
   selectedBooking: initialSelectedBooking,
   onClose,
 }: CasplaTopupTerminalProps) {
-  const { postJournalEntryFromEvent } = usePlugins();
 
   // Mode: Top-up Mode (D-1 Pier Staff or Walk-In Cashier) vs Reset/Refund
   const [activeScreen, setActiveScreen] = useState<'main' | 'gt_topup' | 'manual_topup' | 'reset_confirm' | 'refund_confirm' | 'success' | 'history'>('main');
@@ -109,15 +109,18 @@ export default function CasplaTopupTerminal({
         });
       }
 
-      // 2. Update wristband document
+      // 2. Update per-band wristband document (A1 + legacy fallback) with synced Coins & IDR walletBalance
       if (selectedBooking) {
-        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}`), {
+        const wbPatch = {
           gtCode: code,
           casplaSerial: nfcSerial,
           pointsBalance: newBal,
+          walletBalance: newBal * NFC_COIN_VALUE_IDR,
           packagePoints: pointsToAdd,
           updatedAt: serverTimestamp(),
-        }).catch(() => {});
+        };
+        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}-A1`), wbPatch).catch(() => {});
+        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}`), wbPatch).catch(() => {});
       }
 
       // 3. Log Caspla NFC transaction
@@ -167,6 +170,13 @@ export default function CasplaTopupTerminal({
           pointsBalance: newBal,
           updatedAt: serverTimestamp(),
         });
+        const wbPatch = {
+          pointsBalance: newBal,
+          walletBalance: newBal * NFC_COIN_VALUE_IDR,
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}-A1`), wbPatch).catch(() => {});
+        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}`), wbPatch).catch(() => {});
       }
 
       // Record transaction
@@ -186,14 +196,15 @@ export default function CasplaTopupTerminal({
       };
       await addDoc(collection(db, 'nfc_transactions'), trxData);
 
-      // Auto-post revenue to Accounting
-      await postJournalEntryFromEvent({
-        referenceId: posRef,
-        sourceModule: 'POS',
-        bookingSource: 'Walk-In / Beach Club POS',
-        description: `Caspla Watersports Point Topup (${manualPoints} Pts) - ${posRef}`,
-        grossAmount: Number(((manualPoints * 1000) / 15500).toFixed(2)),
-        department: 'Beach Club Watersports',
+      // Post prepaid coin deposit into RFID Wristband Cashless Float (zero revenue double-counting)
+      await recordNfcLedgerEvent({
+        id: `caspla_topup_${posRef}`,
+        bookingId: selectedBooking?.id,
+        bandCode: selectedBooking ? `#${selectedBooking.id.slice(-6).toUpperCase()}-A1` : posRef,
+        guestName: selectedBooking?.customerData?.fullName || 'Guest',
+        kind: 'topup',
+        amountIDR: manualPoints * NFC_COIN_VALUE_IDR,
+        description: `Cashier Coin Top-Up (+${manualPoints} Coins) — ${posRef}`,
       });
 
       setCurrentBalance(newBal);
@@ -225,6 +236,25 @@ export default function CasplaTopupTerminal({
           wristbandStatus: 'returned',
           updatedAt: serverTimestamp(),
         });
+        const zeroPatch = {
+          pointsBalance: 0,
+          walletBalance: 0,
+          status: 'returned',
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}-A1`), zeroPatch).catch(() => {});
+        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}`), zeroPatch).catch(() => {});
+        if (clearedPoints > 0) {
+          await recordNfcLedgerEvent({
+            id: `caspla_refund_${selectedBooking.id}_${Date.now()}`,
+            bookingId: selectedBooking.id,
+            bandCode: `#${selectedBooking.id.slice(-6).toUpperCase()}-A1`,
+            guestName: selectedBooking.customerData?.fullName || 'Guest',
+            kind: 'withdrawal',
+            amountIDR: clearedPoints * NFC_COIN_VALUE_IDR,
+            description: `Band Return Reimbursement (-${clearedPoints} Coins)`,
+          }).catch(() => {});
+        }
       }
 
       const trxData: Omit<CasplaNfcTransaction, 'id'> = {
@@ -274,6 +304,14 @@ export default function CasplaTopupTerminal({
           wristbandStatus: 'refunded',
           updatedAt: serverTimestamp(),
         });
+        const zeroPatch = {
+          pointsBalance: 0,
+          walletBalance: 0,
+          status: 'returned',
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}-A1`), zeroPatch).catch(() => {});
+        await updateDoc(doc(db, 'rfid_wristbands', `rfid_${selectedBooking.id}`), zeroPatch).catch(() => {});
       }
 
       const trxData: Omit<CasplaNfcTransaction, 'id'> = {
@@ -291,13 +329,15 @@ export default function CasplaTopupTerminal({
       };
       await addDoc(collection(db, 'nfc_transactions'), trxData);
 
-      // Post Refund Journal Entry to Accounting
-      await postJournalEntryFromEvent({
-        referenceId: `REF-${Date.now().toString().slice(-8)}`,
-        sourceModule: 'POS',
-        description: `Caspla Unused Points Refund (${refundPoints} Pts) - ${selectedBooking?.customerData?.fullName || 'Guest'}`,
-        grossAmount: -refundAmountUsd,
-        department: 'Beach Club Watersports',
+      // Debit Guest Prepaid Float on unused Coin reimbursement
+      await recordNfcLedgerEvent({
+        id: `caspla_refund_tx_${Date.now()}`,
+        bookingId: selectedBooking?.id,
+        bandCode: selectedBooking ? `#${selectedBooking.id.slice(-6).toUpperCase()}-A1` : `REF-${Date.now().toString().slice(-6)}`,
+        guestName: selectedBooking?.customerData?.fullName || 'Guest',
+        kind: 'withdrawal',
+        amountIDR: refundAmountIdr,
+        description: `Unused Coins Refund (-${refundPoints} Coins) — ${selectedBooking?.customerData?.fullName || 'Guest'}`,
       });
 
       setCurrentBalance(0);
@@ -360,7 +400,7 @@ export default function CasplaTopupTerminal({
                   </div>
                   <div className="text-[11px] text-slate-300 font-medium">Current balance</div>
                   <div className="flex items-baseline gap-1 pt-1">
-                    <span className="text-4xl font-black font-mono tracking-tight text-white">
+                    <span className="text-2xl font-bold font-mono tracking-tight text-white">
                       {currentBalance}
                     </span>
                     <span className="text-sm font-bold text-blue-300">pts</span>
@@ -554,7 +594,7 @@ export default function CasplaTopupTerminal({
                     <Icons.AlertTriangle className="h-7 w-7" />
                   </div>
                   <div>
-                    <span className="text-3xl font-black font-mono text-slate-900 block">{currentBalance}</span>
+                    <span className="text-2xl font-bold font-mono text-slate-900 block">{currentBalance}</span>
                     <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Remaining Points</span>
                   </div>
 
@@ -588,15 +628,15 @@ export default function CasplaTopupTerminal({
             {activeScreen === 'refund_confirm' && (
               <div className="flex-1 p-5 flex flex-col justify-between text-center">
                 <div className="space-y-3">
-                  <div className="w-12 h-12 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto">
+                  <div className="w-12 h-12 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto">
                     <Icons.DollarSign className="h-6 w-6" />
                   </div>
                   <h3 className="text-sm font-black text-slate-900">Process Cash Refund</h3>
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-1">
-                    <div className="text-base font-black font-mono text-amber-950">
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 space-y-1">
+                    <div className="text-base font-bold font-mono text-red-800">
                       Rp {(currentBalance * 1000).toLocaleString('id-ID')}
                     </div>
-                    <div className="text-[10px] text-amber-700 font-bold">
+                    <div className="text-[10px] text-red-600 font-bold">
                       ({currentBalance} points refunded @ Rp 1,000/pt)
                     </div>
                   </div>

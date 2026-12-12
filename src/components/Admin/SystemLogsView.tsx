@@ -222,7 +222,7 @@ export default function SystemLogsView({ currentUserProfile }: SystemLogsViewPro
       {/* Header */}
       <div className="bg-white rounded-2xl border border-[#EEF2F6] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
-          <div className="h-10 w-10 rounded-xl bg-[#FDF4EF] text-primary flex items-center justify-center shrink-0">
+          <div className="h-10 w-10 rounded-xl bg-[#F0FDFA] text-primary flex items-center justify-center shrink-0">
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div>
@@ -329,7 +329,7 @@ export default function SystemLogsView({ currentUserProfile }: SystemLogsViewPro
                         className={cn(
                           'text-[11px] font-semibold px-2 py-0.5 rounded-md',
                           req.status === 'pending'
-                            ? 'bg-amber-50 text-amber-800'
+                            ? 'bg-red-50 text-red-700 border border-red-200'
                             : req.status === 'approved'
                             ? 'bg-emerald-50 text-emerald-700'
                             : 'bg-rose-50 text-rose-700'
@@ -502,7 +502,7 @@ export default function SystemLogsView({ currentUserProfile }: SystemLogsViewPro
                       {entry.severity === 'critical' ? (
                         <ShieldAlert className="h-3.5 w-3.5 text-rose-600 shrink-0" />
                       ) : entry.severity === 'warning' ? (
-                        <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                        <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" />
                       ) : (
                         <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                       )}

@@ -1,17 +1,40 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import {defineConfig, loadEnv} from 'vite';
+import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({mode}) => {
-  const env = loadEnv(mode, '.', '');
+function loadPublicFirebaseWebConfig(): Record<string, string> {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      return {
+        apiKey: String(parsed.apiKey || ''),
+        authDomain: String(parsed.authDomain || ''),
+        projectId: String(parsed.projectId || ''),
+        storageBucket: String(parsed.storageBucket || ''),
+        messagingSenderId: String(parsed.messagingSenderId || ''),
+        appId: String(parsed.appId || ''),
+        firestoreDatabaseId: String(parsed.firestoreDatabaseId || ''),
+      };
+    }
+  } catch {
+    // ignore missing config when env vars are provided
+  }
+  return {};
+}
+
+export default defineConfig(() => {
+  const publicFirebaseWebConfig = loadPublicFirebaseWebConfig();
   return {
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: null,
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg', 'icon-maskable.svg'],
         manifest: {
           id: '/',
@@ -116,12 +139,25 @@ export default defineConfig(({mode}) => {
           type: 'module',
         },
       }),
+      {
+        name: 'fix-pwa-dev-hmr-send',
+        apply: 'serve',
+        transformIndexHtml: {
+          order: 'post',
+          handler(html) {
+            return html.replace(
+              /<script id="vite-plugin-pwa:register-dev-sw"[^>]*>[\s\S]*?<\/script>\s*/g,
+              ''
+            );
+          },
+        },
+      },
     ],
     build: {
       sourcemap: false,
     },
     define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
+      __FIREBASE_WEB_CONFIG__: JSON.stringify(publicFirebaseWebConfig),
     },
     resolve: {
       alias: {
@@ -132,6 +168,16 @@ export default defineConfig(({mode}) => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify — file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
+      fs: {
+        deny: [
+          '.env',
+          '.env.*',
+          'firebase-applet-config.json',
+          'firebase-blueprint.json',
+          'firestore.rules',
+          'server.ts',
+        ],
+      },
     },
   };
 });

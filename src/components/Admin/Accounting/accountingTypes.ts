@@ -21,6 +21,7 @@ export interface AccountingItem {
   description?: string;
   sourceId?: string;
   sourceCollection?: 'tours' | 'activities' | 'meals' | 'rentals' | 'merchandise' | 'globalAddOns' | 'accounting_items';
+  stockCount?: number;
 }
 
 export interface AccountingInvoice {
@@ -60,6 +61,7 @@ export interface AccountingInvoice {
   agentName?: string | null;
   commissionPercent?: number;
   commissionAmountIDR?: number;
+  cogsAmountIDR?: number;
   netAmountIDR?: number;
   paymentMethod: string;
   bookingSource: string;

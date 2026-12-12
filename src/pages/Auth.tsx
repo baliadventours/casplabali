@@ -13,7 +13,7 @@ import { Mail, Lock, User, ArrowRight, Github, Chrome, Apple, Eye, EyeOff, Loade
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { useSettings } from '../lib/SettingsContext';
-import { isStaffDashboardRole } from '../lib/rbac';
+import { isStaffDashboardRole, normalizeRole } from '../lib/rbac';
 
 type AuthMode = 'signin' | 'signup' | 'forgot';
 
@@ -46,87 +46,102 @@ export default function Auth() {
         const result = await signInWithPopup(auth, new GoogleAuthProvider());
         const user = result.user;
         
-        // Ensure profile exists
+        // Ensure profile exists & merge any pre-assigned email profile
         const profileRef = doc(db, 'users', user.uid);
         const profileSnap = await getDoc(profileRef);
-        
-        if (!profileSnap.exists()) {
+        const currentRole = profileSnap.exists() ? (profileSnap.data() as any)?.role : undefined;
+
+        if (!profileSnap.exists() || currentRole === 'customer') {
           try {
-            // Check if there's an existing profile with this email (e.g. manually created partner)
-            const q = query(collection(db, 'users'), where('email', '==', user.email));
+            const cleanEmail = (user.email || '').trim().toLowerCase();
+            const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
             const existingProfiles = await getDocs(q);
-            
-            let migratedData = {};
-            if (!existingProfiles.empty) {
-              const oldProfile = existingProfiles.docs[0];
-              if (oldProfile.id !== user.uid) {
-                console.log("[Auth] Merging manually created profile with new Auth profile:", oldProfile.id);
-                migratedData = oldProfile.data();
-                
-                // --- DATA MIGRATION: Update Tours & Bookings that referenced the old ID ---
-                try {
-                  const toursQuery = query(collection(db, 'tours'), where('supplierId', '==', oldProfile.id));
-                  const tourSnaps = await getDocs(toursQuery);
-                  for (const tourDoc of tourSnaps.docs) {
-                    await updateDoc(doc(db, 'tours', tourDoc.id), { supplierId: user.uid });
-                  }
-                  
-                  const bookingsQuery = query(collection(db, 'bookings'), where('supplierId', '==', oldProfile.id));
-                  const bookingSnaps = await getDocs(bookingsQuery);
-                  for (const bookingDoc of bookingSnaps.docs) {
-                    await updateDoc(doc(db, 'bookings', bookingDoc.id), { supplierId: user.uid });
-                  }
-                  
-                  const userBookingsQuery = query(collection(db, 'bookings'), where('userId', '==', oldProfile.id));
-                  const userBookingSnaps = await getDocs(userBookingsQuery);
-                  for (const bookingDoc of userBookingSnaps.docs) {
-                    await updateDoc(doc(db, 'bookings', bookingDoc.id), { userId: user.uid });
-                  }
-                } catch (dataMigError) {
-                  console.warn("[Auth] Failed to migrate related data (tours/bookings):", dataMigError);
+            const preAssignedDoc = existingProfiles.docs.find(d => d.id !== user.uid);
+
+            let migratedData: any = {};
+            if (preAssignedDoc) {
+              console.log("[Auth] Merging pre-assigned profile with Auth profile:", preAssignedDoc.id);
+              migratedData = preAssignedDoc.data();
+
+              try {
+                const toursQuery = query(collection(db, 'tours'), where('supplierId', '==', preAssignedDoc.id));
+                const tourSnaps = await getDocs(toursQuery);
+                for (const tourDoc of tourSnaps.docs) {
+                  await updateDoc(doc(db, 'tours', tourDoc.id), { supplierId: user.uid });
                 }
 
-                // Clean up the temporary ID to avoid duplicates
-                try {
-                  await deleteDoc(doc(db, 'users', oldProfile.id));
-                } catch (delError) {
-                  console.warn("[Auth] Could not delete old temporary profile during social login migration:", delError);
+                const bookingsQuery = query(collection(db, 'bookings'), where('supplierId', '==', preAssignedDoc.id));
+                const bookingSnaps = await getDocs(bookingsQuery);
+                for (const bookingDoc of bookingSnaps.docs) {
+                  await updateDoc(doc(db, 'bookings', bookingDoc.id), { supplierId: user.uid });
                 }
+
+                const userBookingsQuery = query(collection(db, 'bookings'), where('userId', '==', preAssignedDoc.id));
+                const userBookingSnaps = await getDocs(userBookingsQuery);
+                for (const bookingDoc of userBookingSnaps.docs) {
+                  await updateDoc(doc(db, 'bookings', bookingDoc.id), { userId: user.uid });
+                }
+              } catch (dataMigError) {
+                console.warn("[Auth] Failed to migrate related data (tours/bookings):", dataMigError);
+              }
+
+              try {
+                await deleteDoc(doc(db, 'users', preAssignedDoc.id));
+              } catch (delError) {
+                console.warn("[Auth] Could not delete old temporary profile during social login migration:", delError);
               }
             }
 
-            await setDoc(profileRef, {
-              ...migratedData, // Preserve manually set role, commission, etc.
-              uid: user.uid,
-              email: user.email,
-              displayName: user.displayName || (migratedData as any)?.displayName || 'Traveler',
-              photoURL: user.photoURL || (migratedData as any)?.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.displayName || 'T')}&background=random`,
-              role: (migratedData as any)?.role || 'customer',
-              createdAt: (migratedData as any)?.createdAt || serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            if (!profileSnap.exists() || migratedData?.role) {
+              const nextData = { ...migratedData };
+              delete nextData.preAssigned;
+              await setDoc(
+                profileRef,
+                {
+                  ...nextData,
+                  uid: user.uid,
+                  email: cleanEmail || user.email,
+                  displayName: user.displayName || nextData?.displayName || 'Traveler',
+                  photoURL:
+                    user.photoURL ||
+                    nextData?.photoURL ||
+                    `https://ui-avatars.com/api/?name=${encodeURIComponent(user.displayName || 'T')}&background=random`,
+                  role: nextData?.role || currentRole || 'customer',
+                  createdAt: profileSnap.exists()
+                    ? (profileSnap.data() as any)?.createdAt || serverTimestamp()
+                    : serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            }
           } catch (mergeError) {
             console.error("[Auth] Social login merge failed:", mergeError);
-            // Fallback for social
-            await setDoc(profileRef, {
-              uid: user.uid,
-              email: user.email,
-              displayName: user.displayName || 'Traveler',
-              photoURL: user.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.displayName || 'T')}&background=random`,
-              role: 'customer',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            if (!profileSnap.exists()) {
+              await setDoc(profileRef, {
+                uid: user.uid,
+                email: (user.email || '').trim().toLowerCase(),
+                displayName: user.displayName || 'Traveler',
+                photoURL:
+                  user.photoURL ||
+                  `https://ui-avatars.com/api/?name=${encodeURIComponent(user.displayName || 'T')}&background=random`,
+                role: 'customer',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         }
-        
+
         // Refresh snap for role check
         const finalSnap = await getDoc(profileRef);
         const userRole = (finalSnap.data() as any)?.role || 'customer';
-        
-        if (from === '/') {
-          if (userRole === 'supplier') navigate('/supplier', { replace: true });
-          else if (userRole === 'agent') navigate('/agent', { replace: true });
+
+        const normRole = normalizeRole(userRole, user.email);
+        if (from === '/' || from === '/login') {
+          if (normRole === 'supplier') navigate('/supplier', { replace: true });
+          else if (normRole === 'agent') navigate('/agent', { replace: true });
+          else if (normRole === 'field' || normRole === 'operator') navigate('/admin?menu=nfc-station', { replace: true });
           else if (isStaffDashboardRole(userRole, user.email)) navigate('/admin', { replace: true });
           else navigate('/customer/dashboard', { replace: true });
         } else {
@@ -153,81 +168,97 @@ export default function Auth() {
           ? signInWithEmailAndPassword(auth, email, password)
           : createUserWithEmailAndPassword(auth, email, password))).user;
 
-        if (mode === 'signup') {
+        const profileRef = doc(db, 'users', user.uid);
+        const existingOwnSnap = await getDoc(profileRef);
+        const currentOwnRole = existingOwnSnap.exists() ? (existingOwnSnap.data() as any)?.role : undefined;
+
+        if (mode === 'signup' || !existingOwnSnap.exists() || currentOwnRole === 'customer') {
           try {
-            // Check for existing manually created profile
-            const q = query(collection(db, 'users'), where('email', '==', user.email));
+            const cleanEmail = (user.email || email || '').trim().toLowerCase();
+            const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
             const existingProfiles = await getDocs(q);
-            
-            let migratedData = {};
-            if (!existingProfiles.empty) {
-              const oldProfile = existingProfiles.docs[0];
-              if (oldProfile.id !== user.uid) {
-                console.log("[Auth] Merging existing profile entry:", oldProfile.id);
-                migratedData = oldProfile.data();
+            const preAssignedDoc = existingProfiles.docs.find(d => d.id !== user.uid);
 
-                // --- DATA MIGRATION: Update Tours & Bookings that referenced the old ID ---
-                try {
-                  const toursQuery = query(collection(db, 'tours'), where('supplierId', '==', oldProfile.id));
-                  const tourSnaps = await getDocs(toursQuery);
-                  for (const tourDoc of tourSnaps.docs) {
-                    await updateDoc(doc(db, 'tours', tourDoc.id), { supplierId: user.uid });
-                  }
-                  
-                  const bookingsQuery = query(collection(db, 'bookings'), where('supplierId', '==', oldProfile.id));
-                  const bookingSnaps = await getDocs(bookingsQuery);
-                  for (const bookingDoc of bookingSnaps.docs) {
-                    await updateDoc(doc(db, 'bookings', bookingDoc.id), { supplierId: user.uid });
-                  }
-                  
-                  const userBookingsQuery = query(collection(db, 'bookings'), where('userId', '==', oldProfile.id));
-                  const userBookingSnaps = await getDocs(userBookingsQuery);
-                  for (const bookingDoc of userBookingSnaps.docs) {
-                    await updateDoc(doc(db, 'bookings', bookingDoc.id), { userId: user.uid });
-                  }
-                } catch (dataMigError) {
-                  console.warn("[Auth] Failed to migrate related data (tours/bookings):", dataMigError);
+            let migratedData: any = {};
+            if (preAssignedDoc) {
+              console.log("[Auth] Merging existing pre-assigned profile entry:", preAssignedDoc.id);
+              migratedData = preAssignedDoc.data();
+
+              try {
+                const toursQuery = query(collection(db, 'tours'), where('supplierId', '==', preAssignedDoc.id));
+                const tourSnaps = await getDocs(toursQuery);
+                for (const tourDoc of tourSnaps.docs) {
+                  await updateDoc(doc(db, 'tours', tourDoc.id), { supplierId: user.uid });
                 }
 
-                try {
-                  await deleteDoc(doc(db, 'users', oldProfile.id));
-                } catch (delError) {
-                  console.warn("[Auth] Could not delete temporary profile, continuing...", delError);
+                const bookingsQuery = query(collection(db, 'bookings'), where('supplierId', '==', preAssignedDoc.id));
+                const bookingSnaps = await getDocs(bookingsQuery);
+                for (const bookingDoc of bookingSnaps.docs) {
+                  await updateDoc(doc(db, 'bookings', bookingDoc.id), { supplierId: user.uid });
                 }
+
+                const userBookingsQuery = query(collection(db, 'bookings'), where('userId', '==', preAssignedDoc.id));
+                const userBookingSnaps = await getDocs(userBookingsQuery);
+                for (const bookingDoc of userBookingSnaps.docs) {
+                  await updateDoc(doc(db, 'bookings', bookingDoc.id), { userId: user.uid });
+                }
+              } catch (dataMigError) {
+                console.warn("[Auth] Failed to migrate related data (tours/bookings):", dataMigError);
+              }
+
+              try {
+                await deleteDoc(doc(db, 'users', preAssignedDoc.id));
+              } catch (delError) {
+                console.warn("[Auth] Could not delete temporary profile, continuing...", delError);
               }
             }
 
-            await setDoc(doc(db, 'users', user.uid), {
-              ...migratedData,
-              uid: user.uid,
-              email: user.email,
-              displayName: fullName || (migratedData as any)?.displayName || 'Traveler',
-              photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(fullName || (migratedData as any)?.displayName || 'T')}&background=random`,
-              role: (migratedData as any)?.role || 'customer',
-              createdAt: (migratedData as any)?.createdAt || serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            if (!existingOwnSnap.exists() || migratedData?.role) {
+              const nextData = { ...migratedData };
+              delete nextData.preAssigned;
+              await setDoc(
+                profileRef,
+                {
+                  ...nextData,
+                  uid: user.uid,
+                  email: cleanEmail || user.email,
+                  displayName: fullName || nextData?.displayName || (existingOwnSnap.data() as any)?.displayName || 'Traveler',
+                  photoURL:
+                    (existingOwnSnap.data() as any)?.photoURL ||
+                    `https://ui-avatars.com/api/?name=${encodeURIComponent(fullName || nextData?.displayName || 'T')}&background=random`,
+                  role: nextData?.role || currentOwnRole || 'customer',
+                  createdAt: existingOwnSnap.exists()
+                    ? (existingOwnSnap.data() as any)?.createdAt || serverTimestamp()
+                    : serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            }
           } catch (mergeError) {
-            console.error("[Auth] Merging failed, falling back to clean signup:", mergeError);
-            // Fallback: Create basic profile even if merging fails
-            await setDoc(doc(db, 'users', user.uid), {
-              uid: user.uid,
-              email: user.email,
-              displayName: fullName || 'Traveler',
-              photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(fullName || 'T')}&background=random`,
-              role: 'customer',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            console.error("[Auth] Merging failed, falling back to clean profile:", mergeError);
+            if (!existingOwnSnap.exists()) {
+              await setDoc(profileRef, {
+                uid: user.uid,
+                email: (user.email || email || '').trim().toLowerCase(),
+                displayName: fullName || 'Traveler',
+                photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(fullName || 'T')}&background=random`,
+                role: 'customer',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         }
 
-        const profileSnap = await getDoc(doc(db, 'users', user.uid));
+        const profileSnap = await getDoc(profileRef);
         const userRole = (profileSnap.data() as any)?.role || 'customer';
 
-        if (from === '/') {
-          if (userRole === 'supplier') navigate('/supplier', { replace: true });
-          else if (userRole === 'agent') navigate('/agent', { replace: true });
+        const normRole = normalizeRole(userRole, user.email);
+        if (from === '/' || from === '/login') {
+          if (normRole === 'supplier') navigate('/supplier', { replace: true });
+          else if (normRole === 'agent') navigate('/agent', { replace: true });
+          else if (normRole === 'field' || normRole === 'operator') navigate('/admin?menu=nfc-station', { replace: true });
           else if (isStaffDashboardRole(userRole, user.email)) navigate('/admin', { replace: true });
           else navigate('/customer/dashboard', { replace: true });
         } else {

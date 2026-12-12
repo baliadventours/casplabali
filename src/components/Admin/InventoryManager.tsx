@@ -10,16 +10,25 @@ import {
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import {
+  Tour,
   Activity,
   Meal,
   Rental,
   Merchandise,
+  Category,
+  TourType,
+  LocationMeta,
+  TourLabel,
+  AddOn,
+  TransportOption,
   ProductPackage,
+  ProductInclusionItem,
   PricingTier,
   ImportantInfoSection,
   UserProfile,
 } from '../../types';
 import {
+  Globe,
   Compass,
   Utensils,
   Bike,
@@ -43,6 +52,7 @@ import {
   HelpCircle,
   ArrowLeft,
   Download,
+  Users,
 } from 'lucide-react';
 import { uploadImage } from '../../lib/imgbb';
 import { formatPrice, getCurrencySymbol, cn } from '../../lib/utils';
@@ -50,13 +60,26 @@ import { canDirectDelete } from '../../lib/rbac';
 import { logSystemEvent } from '../../lib/systemLogger';
 import { DeleteRequestTarget } from './DeleteRequestModal';
 import CatalogJsonModal from './CatalogJsonModal';
+import RedeemableInclusionsEditor, {
+  buildDefaultRedeemableFromPlain,
+} from './RedeemableInclusionsEditor';
 
-export type InventoryCategoryTab = 'activities' | 'meals' | 'rentals' | 'merchandise';
+export type InventoryCategoryTab = 'tours' | 'activities' | 'meals' | 'rentals' | 'merchandise';
 
 interface InventoryManagerProps {
   initialTab?: InventoryCategoryTab;
+  autoCreateNew?: boolean;
   currentUserProfile?: UserProfile | null;
   onRequestDelete?: (target: DeleteRequestTarget) => void;
+  tourSupplierFilter?: string | null;
+  onClearSupplierFilter?: () => void;
+  categories?: Category[];
+  locations?: LocationMeta[];
+  tourTypes?: TourType[];
+  labels?: TourLabel[];
+  globalAddOns?: AddOn[];
+  globalTransports?: TransportOption[];
+  suppliers?: UserProfile[];
 }
 
 type EditorSection = 'basic' | 'gallery' | 'description' | 'availability' | 'packages' | 'importantInfo';
@@ -101,7 +124,7 @@ function createDefaultPackage(category: InventoryCategoryTab, basePrice: number 
   return {
     id: `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     name:
-      category === 'activities'
+      category === 'tours' || category === 'activities'
         ? 'Standard Package'
         : category === 'meals'
         ? 'Standard Set Menu'
@@ -140,6 +163,7 @@ function createEmptyItem(category: InventoryCategoryTab): Record<string, any> {
     description: '',
     highlights: [],
     inclusions: [],
+    redeemableItems: [],
     exclusions: [],
     featuredImage: '',
     gallery: [],
@@ -148,6 +172,7 @@ function createEmptyItem(category: InventoryCategoryTab): Record<string, any> {
     slotCapacity: 10,
     price: 0,
     discountPrice: 0,
+    cogsIDR: 0,
     packages: [createDefaultPackage(category, 0)],
     importantInfo: '',
     infoSections: [
@@ -157,6 +182,28 @@ function createEmptyItem(category: InventoryCategoryTab): Record<string, any> {
     faqs: [],
     status: 'published',
   };
+
+  if (category === 'tours') {
+    return {
+      ...base,
+      duration: '1 Day',
+      location: 'Nusa Penida / Bali',
+      locationMapUrl: '',
+      meetingPoint: 'Sanur Harbor Gate A',
+      categoryId: '',
+      tourTypeId: '',
+      locationId: '',
+      addOnIds: [],
+      transportIds: [],
+      addOns: [],
+      transports: [],
+      supplierId: '',
+      supplierName: '',
+      itinerary: [],
+      languages: ['English', 'Indonesian'],
+      regularPrice: 0,
+    };
+  }
 
   if (category === 'activities') {
     return {
@@ -212,19 +259,35 @@ function createEmptyItem(category: InventoryCategoryTab): Record<string, any> {
 
 export default function InventoryManager({
   initialTab,
+  autoCreateNew = false,
   currentUserProfile,
   onRequestDelete,
+  tourSupplierFilter,
+  onClearSupplierFilter,
+  categories = [],
+  locations = [],
+  tourTypes = [],
+  globalAddOns = [],
+  globalTransports = [],
+  suppliers = [],
 }: InventoryManagerProps) {
-  const [activeTab, setActiveTab] = useState<InventoryCategoryTab>(initialTab || 'activities');
+  const [activeTab, setActiveTab] = useState<InventoryCategoryTab>(initialTab || 'tours');
   const [activeEditorSection, setActiveEditorSection] = useState<EditorSection>('basic');
 
   useEffect(() => {
     if (initialTab) {
       setActiveTab(initialTab);
-      setIsEditing(false);
+      if (autoCreateNew) {
+        setCurrentItem(createEmptyItem(initialTab));
+        setActiveEditorSection('basic');
+        setIsEditing(true);
+      } else {
+        setIsEditing(false);
+      }
     }
-  }, [initialTab]);
+  }, [initialTab, autoCreateNew]);
 
+  const [tours, setTours] = useState<Tour[]>([]);
   const [activities, setActivities] = useState<Activity[]>([]);
   const [meals, setMeals] = useState<Meal[]>([]);
   const [rentals, setRentals] = useState<Rental[]>([]);
@@ -260,7 +323,20 @@ export default function InventoryManager({
   const currencySymbol = useMemo(() => getCurrencySymbol(), [currencyTick]);
 
   useEffect(() => {
+    const isSupplier = currentUserProfile?.role === 'supplier';
     const unsubs = [
+      onSnapshot(
+        collection(db, 'tours'),
+        (snap) => {
+          const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Tour));
+          setTours(
+            isSupplier && currentUserProfile?.uid
+              ? docs.filter((t) => t.supplierId === currentUserProfile.uid)
+              : docs
+          );
+        },
+        (err) => console.warn('[InventoryManager] tours listener warning:', err)
+      ),
       onSnapshot(
         collection(db, 'activities'),
         (snap) => setActivities(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Activity))),
@@ -284,10 +360,17 @@ export default function InventoryManager({
     ];
     setLoading(false);
     return () => unsubs.forEach((u) => u());
-  }, []);
+  }, [currentUserProfile?.role, currentUserProfile?.uid]);
 
   const categoryMeta = useMemo(() => {
     switch (activeTab) {
+      case 'tours':
+        return {
+          singular: 'Tour',
+          plural: 'Tours',
+          description: 'Day tours, island hopping packages, inclusions with band redeem checkpoints & tiered rates.',
+          icon: Globe,
+        };
       case 'activities':
         return {
           singular: 'Activity',
@@ -321,6 +404,10 @@ export default function InventoryManager({
 
   const rawItemsList = useMemo(() => {
     switch (activeTab) {
+      case 'tours':
+        return tourSupplierFilter
+          ? tours.filter((t) => t.supplierId === tourSupplierFilter)
+          : tours;
       case 'activities':
         return activities;
       case 'meals':
@@ -330,7 +417,7 @@ export default function InventoryManager({
       case 'merchandise':
         return merchandise;
     }
-  }, [activeTab, activities, meals, rentals, merchandise]);
+  }, [activeTab, tours, tourSupplierFilter, activities, meals, rentals, merchandise]);
 
   const filteredItems = useMemo(() => {
     return rawItemsList.filter((item: any) => {
@@ -353,6 +440,7 @@ export default function InventoryManager({
   };
 
   const openEditorForItem = (item: any) => {
+    const fallbackBase = Number(item.price ?? item.regularPrice ?? item.dailyRate ?? 0);
     const existingPackages: ProductPackage[] =
       Array.isArray(item.packages) && item.packages.length > 0
         ? item.packages.map((p: any, idx: number) => ({
@@ -360,12 +448,16 @@ export default function InventoryManager({
             name: p.name || 'Standard Package',
             details: p.details || '',
             pricingMode: p.pricingMode || (Array.isArray(p.tiers) && p.tiers.length > 1 ? 'tiered' : 'flat'),
-            flatAdultPrice: Number(p.flatAdultPrice ?? p.tiers?.[0]?.adultPrice ?? item.price ?? item.dailyRate ?? 0),
-            flatChildPrice: Number(p.flatChildPrice ?? p.tiers?.[0]?.childPrice ?? item.price ?? item.dailyRate ?? 0),
+            flatAdultPrice: Number(p.flatAdultPrice ?? p.tiers?.[0]?.adultPrice ?? fallbackBase),
+            flatChildPrice: Number(p.flatChildPrice ?? p.tiers?.[0]?.childPrice ?? fallbackBase),
             unitLabel:
               p.unitLabel ||
               (activeTab === 'rentals' ? 'per day' : activeTab === 'merchandise' ? 'per item' : 'per person'),
             inclusions: Array.isArray(p.inclusions) ? p.inclusions : [],
+            redeemableItems:
+              Array.isArray(p.redeemableItems) && p.redeemableItems.length > 0
+                ? p.redeemableItems
+                : buildDefaultRedeemableFromPlain(p.inclusions),
             exclusions: Array.isArray(p.exclusions) ? p.exclusions : [],
             tiers:
               Array.isArray(p.tiers) && p.tiers.length > 0
@@ -374,12 +466,12 @@ export default function InventoryManager({
                     {
                       minParticipants: 1,
                       maxParticipants: 10,
-                      adultPrice: Number(item.price || item.dailyRate || 0),
-                      childPrice: Number(item.price || item.dailyRate || 0),
+                      adultPrice: fallbackBase,
+                      childPrice: fallbackBase,
                     },
                   ],
           }))
-        : [createDefaultPackage(activeTab, Number(item.price || item.dailyRate || 0))];
+        : [createDefaultPackage(activeTab, fallbackBase)];
 
     const existingInfoSections: ImportantInfoSection[] =
       Array.isArray(item.infoSections) && item.infoSections.length > 0
@@ -394,6 +486,18 @@ export default function InventoryManager({
     setCurrentItem({
       ...createEmptyItem(activeTab),
       ...item,
+      price: fallbackBase,
+      regularPrice: Number(item.regularPrice ?? fallbackBase),
+      addOnIds: Array.isArray(item.addOnIds)
+        ? item.addOnIds
+        : Array.isArray(item.addOns)
+        ? item.addOns.map((a: any) => a.id).filter(Boolean)
+        : [],
+      transportIds: Array.isArray(item.transportIds)
+        ? item.transportIds
+        : Array.isArray(item.transports)
+        ? item.transports.map((t: any) => t.id).filter(Boolean)
+        : [],
       timeSlots:
         Array.isArray(item.timeSlots) && item.timeSlots.length > 0
           ? item.timeSlots
@@ -404,6 +508,10 @@ export default function InventoryManager({
       infoSections: existingInfoSections,
       highlights: Array.isArray(item.highlights) ? item.highlights : [],
       inclusions: Array.isArray(item.inclusions) ? item.inclusions : [],
+      redeemableItems:
+        Array.isArray(item.redeemableItems) && item.redeemableItems.length > 0
+          ? item.redeemableItems
+          : buildDefaultRedeemableFromPlain(item.inclusions),
       exclusions: Array.isArray(item.exclusions) ? item.exclusions : [],
       faqs: Array.isArray(item.faqs) ? item.faqs : [],
     });
@@ -456,7 +564,7 @@ export default function InventoryManager({
 
   // Compute lowest starting price across packages if packages have prices
   const deriveStartingPrice = (item: Record<string, any>): number => {
-    const manualPrice = Number(item.price || item.dailyRate || 0);
+    const manualPrice = Number(item.price ?? item.regularPrice ?? item.dailyRate ?? 0);
     const pkgs: ProductPackage[] = Array.isArray(item.packages) ? item.packages : [];
     const candidatePrices: number[] = [];
 
@@ -530,6 +638,9 @@ export default function InventoryManager({
           flatChildPrice: flatChild,
           tiers: normalizedTiers,
           inclusions: Array.isArray(pkg.inclusions) ? pkg.inclusions.filter(Boolean) : [],
+          redeemableItems: Array.isArray(pkg.redeemableItems)
+            ? pkg.redeemableItems.filter((r) => r && r.label && r.label.trim() !== '')
+            : [],
           exclusions: Array.isArray(pkg.exclusions) ? pkg.exclusions.filter(Boolean) : [],
         };
       });
@@ -555,24 +666,68 @@ export default function InventoryManager({
           .map((s) => `${s.title}:\n${s.content.map((c) => `• ${c}`).join('\n')}`)
           .join('\n\n');
 
+      const selectedAddOnIds: string[] = Array.isArray(currentItem.addOnIds) ? currentItem.addOnIds : [];
+      const selectedTransportIds: string[] = Array.isArray(currentItem.transportIds) ? currentItem.transportIds : [];
+      const hydratedAddOns =
+        globalAddOns.length > 0
+          ? globalAddOns.filter((a) => selectedAddOnIds.includes(a.id))
+          : Array.isArray(currentItem.addOns)
+          ? currentItem.addOns
+          : [];
+      const hydratedTransports =
+        globalTransports.length > 0
+          ? globalTransports.filter((t) => selectedTransportIds.includes(t.id))
+          : Array.isArray(currentItem.transports)
+          ? currentItem.transports
+          : [];
+
+      const isSupplier = currentUserProfile?.role === 'supplier';
       const rawData: Record<string, any> = {
         ...currentItem,
+        ...(colName === 'tours' && isSupplier && currentUserProfile
+          ? {
+              supplierId: currentUserProfile.uid,
+              supplierName: currentUserProfile.companyName || currentUserProfile.displayName,
+              supplierEmail: currentUserProfile.email,
+            }
+          : {}),
+        ...(colName === 'tours'
+          ? {
+              addOnIds: selectedAddOnIds,
+              addOns: hydratedAddOns,
+              transportIds: selectedTransportIds,
+              transports: hydratedTransports,
+            }
+          : {}),
         title: String(currentItem.title).trim(),
         subtitle: String(currentItem.subtitle || '').trim(),
         slug,
         description: currentItem.description || '',
         highlights: Array.isArray(currentItem.highlights) ? currentItem.highlights.filter(Boolean) : [],
         inclusions: Array.isArray(currentItem.inclusions) ? currentItem.inclusions.filter(Boolean) : [],
+        redeemableItems: Array.isArray(currentItem.redeemableItems)
+          ? (currentItem.redeemableItems as ProductInclusionItem[])
+              .filter((r) => r && r.label && r.label.trim() !== '')
+              .map((r, idx) => ({
+                ...r,
+                label: r.label.trim(),
+                order: idx + 1,
+              }))
+          : [],
         exclusions: Array.isArray(currentItem.exclusions) ? currentItem.exclusions.filter(Boolean) : [],
         timeSlots,
         diningTimes: activeTab === 'meals' ? timeSlots : currentItem.diningTimes || timeSlots,
         price: computedPrice,
         regularPrice: computedPrice,
         discountPrice: Number(currentItem.discountPrice || 0),
+        cogsIDR: Math.max(0, Number(currentItem.cogsIDR || 0)),
         dailyRate: Number(currentItem.dailyRate || computedPrice || 0),
         hourlyRate: Number(currentItem.hourlyRate || 0),
         depositAmount: Number(currentItem.depositAmount || 0),
-        stockCount: Number(currentItem.stockCount || currentItem.maxCapacity || 20),
+        stockCount:
+          currentItem.stockCount !== undefined && currentItem.stockCount !== null && currentItem.stockCount !== ''
+            ? Math.max(0, Number(currentItem.stockCount))
+            : Number(currentItem.maxCapacity ?? 20),
         maxCapacity: Number(currentItem.maxCapacity || currentItem.stockCount || 20),
         slotCapacity: Number(currentItem.slotCapacity || currentItem.maxCapacity || 10),
         featuredImage: featured,
@@ -914,7 +1069,9 @@ export default function InventoryManager({
                       value={currentItem.title || ''}
                       onChange={(e) => setCurrentItem({ ...currentItem, title: e.target.value })}
                       placeholder={
-                        activeTab === 'activities'
+                        activeTab === 'tours'
+                          ? 'e.g. 1 Day Nusa Penida Snorkeling & West Island Tour'
+                          : activeTab === 'activities'
                           ? 'e.g. Jet Ski Island Safari & Manta Bay Snorkeling'
                           : activeTab === 'meals'
                           ? 'e.g. Beachfront Sunset Seafood Grill & Set Menu'
@@ -985,9 +1142,145 @@ export default function InventoryManager({
                       className="w-full h-10 px-3 rounded-md border border-slate-200 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:border-slate-900"
                     />
                   </div>
+
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <label className="text-xs font-medium text-slate-700">
+                      Unit Cost / COGS (IDR, Optional — Syncs to Accounting Gross Profit)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1000"
+                      placeholder="e.g. 150000"
+                      value={currentItem.cogsIDR ?? 0}
+                      onChange={(e) =>
+                        setCurrentItem({ ...currentItem, cogsIDR: Math.max(0, Number(e.target.value)) })
+                      }
+                      className="w-full h-10 px-3 rounded-md border border-slate-200 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:border-slate-900"
+                    />
+                    <p className="text-[11px] text-slate-400">
+                      Direct operator, fuel, F&amp;B, or stock cost per unit used in Accounting P&amp;L and Product Unit Economics.
+                    </p>
+                  </div>
                 </div>
 
                 {/* TAILORED FIELDS PER CATEGORY */}
+                {activeTab === 'tours' && (
+                  <div className="pt-4 border-t border-slate-100 space-y-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Tour Route, Category & Logistics
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-slate-700">Duration</label>
+                        <input
+                          type="text"
+                          value={currentItem.duration || ''}
+                          onChange={(e) => setCurrentItem({ ...currentItem, duration: e.target.value })}
+                          placeholder="e.g. 1 Day (07:30 - 17:00)"
+                          className="w-full h-10 px-3 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-slate-900"
+                        />
+                      </div>
+                      {categories.length > 0 && (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-slate-700">Tour Category</label>
+                          <select
+                            value={currentItem.categoryId || ''}
+                            onChange={(e) => setCurrentItem({ ...currentItem, categoryId: e.target.value })}
+                            className="w-full h-10 px-3 rounded-md border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:border-slate-900"
+                          >
+                            <option value="">Select Category</option>
+                            {categories.map((c) => (
+                              <option key={c.id} value={c.id}>{c.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {locations.length > 0 && (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-slate-700">Island / Location Zone</label>
+                          <select
+                            value={currentItem.locationId || ''}
+                            onChange={(e) => setCurrentItem({ ...currentItem, locationId: e.target.value })}
+                            className="w-full h-10 px-3 rounded-md border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:border-slate-900"
+                          >
+                            <option value="">Select Zone</option>
+                            {locations.map((loc) => (
+                              <option key={loc.id} value={loc.id}>{loc.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-slate-700">Location Display Text</label>
+                        <input
+                          type="text"
+                          value={currentItem.location || ''}
+                          onChange={(e) => setCurrentItem({ ...currentItem, location: e.target.value })}
+                          placeholder="e.g. Sanur & Nusa Penida"
+                          className="w-full h-10 px-3 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-slate-900"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-slate-700">Meeting / Check-In Gate Point</label>
+                        <input
+                          type="text"
+                          value={currentItem.meetingPoint || ''}
+                          onChange={(e) => setCurrentItem({ ...currentItem, meetingPoint: e.target.value })}
+                          placeholder="e.g. Sanur Harbor Gate A"
+                          className="w-full h-10 px-3 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {tourTypes.length > 0 && (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-slate-700">Tour Type</label>
+                          <select
+                            value={currentItem.tourTypeId || ''}
+                            onChange={(e) => setCurrentItem({ ...currentItem, tourTypeId: e.target.value })}
+                            className="w-full h-10 px-3 rounded-md border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:border-slate-900"
+                          >
+                            <option value="">Select Type</option>
+                            {tourTypes.map((tt) => (
+                              <option key={tt.id} value={tt.id}>{tt.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {currentUserProfile?.role !== 'supplier' && suppliers.length > 0 && (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-slate-700">Assigned Supplier (Optional)</label>
+                          <select
+                            value={currentItem.supplierId || ''}
+                            onChange={(e) => {
+                              const sup = suppliers.find((s) => s.uid === e.target.value);
+                              setCurrentItem({
+                                ...currentItem,
+                                supplierId: sup?.uid || '',
+                                supplierName: sup ? (sup.companyName || sup.displayName) : '',
+                                supplierEmail: sup?.email || '',
+                              });
+                            }}
+                            className="w-full h-10 px-3 rounded-md border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:border-slate-900"
+                          >
+                            <option value="">Caspla Direct Tour</option>
+                            {suppliers.map((sup) => (
+                              <option key={sup.uid} value={sup.uid}>
+                                {sup.companyName || sup.displayName} ({sup.email})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {activeTab === 'activities' && (
                   <div className="pt-4 border-t border-slate-100 space-y-4">
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
@@ -1662,66 +1955,20 @@ export default function InventoryManager({
                 </div>
 
                 {/* Inclusions & Exclusions */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2 border-t border-slate-100">
-                  <div className="space-y-2">
-                    <label className="text-xs font-medium text-slate-700">Included in Booking</label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={inclusionInput}
-                        onChange={(e) => setInclusionInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            if (!inclusionInput.trim()) return;
-                            setCurrentItem({
-                              ...currentItem,
-                              inclusions: [...(currentItem.inclusions || []), inclusionInput.trim()],
-                            });
-                            setInclusionInput('');
-                          }
-                        }}
-                        placeholder="e.g. Welcome drink, towel & locker"
-                        className="flex-1 h-9 px-3 rounded-md border border-slate-200 text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!inclusionInput.trim()) return;
-                          setCurrentItem({
-                            ...currentItem,
-                            inclusions: [...(currentItem.inclusions || []), inclusionInput.trim()],
-                          });
-                          setInclusionInput('');
-                        }}
-                        className="px-3 h-9 rounded-md bg-primary hover:bg-primary-hover text-white text-xs font-medium cursor-pointer transition-colors"
-                      >
-                        Add
-                      </button>
-                    </div>
-                    <div className="space-y-1">
-                      {(currentItem.inclusions || []).map((inc: string, idx: number) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between px-2.5 py-1.5 rounded border border-slate-200 text-xs text-slate-700"
-                        >
-                          <span className="truncate">✓ {inc}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCurrentItem({
-                                ...currentItem,
-                                inclusions: currentItem.inclusions.filter((_: any, i: number) => i !== idx),
-                              })
-                            }
-                            className="text-slate-400 hover:text-red-600"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                <div className="space-y-6 pt-2 border-t border-slate-100">
+                  <RedeemableInclusionsEditor
+                    items={currentItem.redeemableItems}
+                    plainInclusions={currentItem.inclusions}
+                    onChange={(nextItems, nextPlain) =>
+                      setCurrentItem((prev: Record<string, any>) => ({
+                        ...prev,
+                        redeemableItems: nextItems,
+                        inclusions: nextPlain,
+                      }))
+                    }
+                    title="What Is Included & Band Redeem Checkpoints"
+                    subtitle="Mark checkpoints (e.g. Gate Check-In, Activity, Equipment Rental) as Redeem on Band so Field staff scan & redeem them in order."
+                  />
 
                   <div className="space-y-2">
                     <label className="text-xs font-medium text-slate-700">Exclusions (Not Included)</label>
@@ -2179,6 +2426,83 @@ export default function InventoryManager({
                     );
                   })}
                 </div>
+
+                {/* OPTIONAL GLOBAL ADD-ONS & TRANSPORTS FOR TOURS */}
+                {activeTab === 'tours' && (globalAddOns.length > 0 || globalTransports.length > 0) && (
+                  <div className="pt-4 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {globalAddOns.length > 0 && (
+                      <div className="border border-slate-200 rounded-lg p-4 space-y-2.5 bg-slate-50/30">
+                        <div className="text-xs font-semibold text-slate-800">Optional Extra Add-Ons</div>
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {globalAddOns.map((addon) => {
+                            const checked = (currentItem.addOnIds || []).includes(addon.id);
+                            return (
+                              <label
+                                key={addon.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-white border border-slate-200 text-xs cursor-pointer hover:border-primary/40"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      const cur: string[] = currentItem.addOnIds || [];
+                                      const next = e.target.checked
+                                        ? [...cur, addon.id]
+                                        : cur.filter((id) => id !== addon.id);
+                                      setCurrentItem({ ...currentItem, addOnIds: next });
+                                    }}
+                                    className="rounded border-slate-300 text-primary focus:ring-primary"
+                                  />
+                                  <span className="truncate font-medium text-slate-800">{addon.name}</span>
+                                </span>
+                                <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                                  {formatPrice(addon.price)}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {globalTransports.length > 0 && (
+                      <div className="border border-slate-200 rounded-lg p-4 space-y-2.5 bg-slate-50/30">
+                        <div className="text-xs font-semibold text-slate-800">Fastboat & Transport Options</div>
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {globalTransports.map((tr) => {
+                            const checked = (currentItem.transportIds || []).includes(tr.id);
+                            return (
+                              <label
+                                key={tr.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-white border border-slate-200 text-xs cursor-pointer hover:border-primary/40"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      const cur: string[] = currentItem.transportIds || [];
+                                      const next = e.target.checked
+                                        ? [...cur, tr.id]
+                                        : cur.filter((id) => id !== tr.id);
+                                      setCurrentItem({ ...currentItem, transportIds: next });
+                                    }}
+                                    className="rounded border-slate-300 text-primary focus:ring-primary"
+                                  />
+                                  <span className="truncate font-medium text-slate-800">{tr.name}</span>
+                                </span>
+                                <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                                  {formatPrice(tr.price)}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -2421,10 +2745,38 @@ export default function InventoryManager({
         initialMode={jsonModalMode || 'export'}
       />
 
+      {activeTab === 'tours' && tourSupplierFilter && (
+        <div className="bg-brand-soft border border-brand-border p-3.5 rounded-xl flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-8 w-8 bg-white rounded-lg border border-brand-border flex items-center justify-center text-primary shrink-0">
+              <Users className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold text-primary uppercase tracking-wider">Supplier Filter Active</p>
+              <p className="text-xs font-semibold text-slate-900 truncate">
+                {suppliers.find((s) => s.uid === tourSupplierFilter)?.companyName ||
+                  suppliers.find((s) => s.uid === tourSupplierFilter)?.displayName ||
+                  'Filtered Supplier'}
+              </p>
+            </div>
+          </div>
+          {onClearSupplierFilter && (
+            <button
+              type="button"
+              onClick={onClearSupplierFilter}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+            >
+              Clear Filter
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Category Switcher + Search Filter Bar */}
       <div className="bg-[#FAFBFD] border border-[#EEF2F6] rounded-2xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 bg-white border border-[#EEF2F6] p-1 rounded-xl">
           {[
+            { id: 'tours', label: 'Tours', count: tours.length, icon: Globe },
             { id: 'activities', label: 'Activities', count: activities.length, icon: Compass },
             { id: 'meals', label: 'Meals & Dining', count: meals.length, icon: Utensils },
             { id: 'rentals', label: 'Rentals & Fleet', count: rentals.length, icon: Bike },
@@ -2525,7 +2877,11 @@ export default function InventoryManager({
                     (p) => p.pricingMode === 'tiered' || (Array.isArray(p.tiers) && p.tiers.length > 1)
                   );
                   const slots: string[] = item.timeSlots || item.diningTimes || [];
-                  const displayPrice = Number(item.price || item.dailyRate || 0);
+                  const displayPrice = Number(item.price ?? item.regularPrice ?? item.dailyRate ?? 0);
+                  const categoryName =
+                    activeTab === 'tours' && item.categoryId
+                      ? categories.find((c) => c.id === item.categoryId)?.name
+                      : undefined;
 
                   return (
                     <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
@@ -2552,6 +2908,25 @@ export default function InventoryManager({
                       </td>
 
                       <td className="py-3 px-4 text-slate-600">
+                        {activeTab === 'tours' && (
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-1.5 text-slate-800 font-medium">
+                              <Clock className="h-3 w-3 text-slate-400" />
+                              <span>{item.duration || '1 Day'}</span>
+                              {categoryName && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-soft text-primary font-semibold">
+                                  {categoryName}
+                                </span>
+                              )}
+                            </div>
+                            {item.location && (
+                              <div className="text-[11px] text-slate-500 flex items-center gap-1">
+                                <MapPin className="h-3 w-3 text-slate-400" />
+                                <span className="truncate max-w-[180px]">{item.location}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
                         {activeTab === 'activities' && (
                           <div className="space-y-0.5">
                             <div className="flex items-center gap-1 text-slate-800 font-medium">

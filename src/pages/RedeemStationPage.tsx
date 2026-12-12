@@ -4,7 +4,7 @@ import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestor
 import { ArrowLeft, Lock } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { useAuth } from '../lib/AuthContext';
-import { isStaffDashboardRole } from '../lib/rbac';
+import { isStaffDashboardRole, normalizeRole } from '../lib/rbac';
 import { Booking } from '../types';
 import { StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
 import RedeemTopUpStation from '../components/Admin/RedeemTopUpStation';
@@ -15,6 +15,7 @@ export default function RedeemStationPage() {
   const [wristbands, setWristbands] = useState<StoredWristbandDoc[]>([]);
 
   const isStaff = Boolean(user && isStaffDashboardRole(profile?.role, user.email));
+  const effectiveRole = normalizeRole(profile?.role, user?.email);
 
   useEffect(() => {
     if (!isStaff) return;
@@ -83,7 +84,7 @@ export default function RedeemStationPage() {
           </div>
         ) : !isStaff ? (
           <div className="max-w-md mx-auto bg-white rounded-2xl border border-[#EEF2F6] p-8 text-center space-y-4">
-            <div className="h-12 w-12 rounded-2xl bg-[#FDF4EF] text-[#C2410C] flex items-center justify-center mx-auto">
+            <div className="h-12 w-12 rounded-2xl bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center mx-auto">
               <Lock className="h-5 w-5" />
             </div>
             <div className="space-y-1">
@@ -94,13 +95,18 @@ export default function RedeemStationPage() {
             </div>
             <Link
               to="/login"
-              className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs font-semibold transition-colors"
+              className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors"
             >
               Sign In
             </Link>
           </div>
         ) : (
-          <RedeemTopUpStation bookings={bookings} wristbands={wristbands} standalone />
+          <RedeemTopUpStation
+            bookings={bookings}
+            wristbands={wristbands}
+            effectiveRole={effectiveRole}
+            standalone
+          />
         )}
       </main>
     </div>

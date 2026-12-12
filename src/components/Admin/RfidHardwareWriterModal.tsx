@@ -14,6 +14,7 @@ import {
 } from '../../plugins/PluginContext';
 import { formatPrice } from '../../lib/utils';
 import { classifyWebNfcError, normalizeTagUid, toWebNdefWritePayload } from '../../lib/nfcEngine';
+import { useLiveNfcCatalog } from './nfcHubHelpers';
 import * as Icons from 'lucide-react';
 
 interface RfidHardwareWriterModalProps {
@@ -41,6 +42,7 @@ export default function RfidHardwareWriterModal({
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const usbInputRef = useRef<HTMLInputElement>(null);
   const nfcAbortRef = useRef<AbortController | null>(null);
+  const { products: catalogProducts } = useLiveNfcCatalog();
 
   const isWebNfcSupported = typeof window !== 'undefined' && 'NDEFReader' in window && window.isSecureContext;
 
@@ -70,7 +72,10 @@ export default function RfidHardwareWriterModal({
 
   const customerId = selectedBooking ? resolveCustomerIdFromBooking(selectedBooking) : 'CUS-000000';
   const entitlements: RfidEntitlementItem[] = selectedBooking
-    ? buildEntitlementsFromBooking(selectedBooking)
+    ? buildEntitlementsFromBooking(selectedBooking, undefined, {
+        perBand: true,
+        catalogProducts,
+      })
     : [];
 
   // Build compact JSON payload written to NDEF / RFID record
@@ -108,11 +113,31 @@ export default function RfidHardwareWriterModal({
 
     const cleanUid = finalUid.trim().toUpperCase();
     try {
+      // Prevent rewriting an active wristband before it is returned
+      const { getDocs, query, where } = await import('firebase/firestore');
+      const existingSnap = await getDocs(
+        query(collection(db, 'rfid_wristbands'), where('uid', '==', cleanUid))
+      );
+      const activeMatch = existingSnap.docs
+        .map((d) => d.data() as any)
+        .find((d) => d.status && d.status !== 'returned' && d.status !== 'lost');
+
+      if (activeMatch) {
+        setNfcListenStatus('error');
+        setStatusMessage({
+          type: 'error',
+          text: `Band ${cleanUid} is currently active on ${activeMatch.guestName || 'a guest'} and cannot be rewritten before it is returned.`,
+        });
+        setIsWriting(false);
+        return;
+      }
+
       const result = await issueRfidAndSyncBookingToLedger(selectedBooking, {
         customRfidUid: cleanUid,
         lockerNumber: lockerInput.trim() || undefined,
         walletTopUp: walletTopUp > 0 ? walletTopUp : undefined,
         rfidWriteMethod: method,
+        catalogProducts,
       });
 
       const staffName = auth.currentUser?.displayName || auth.currentUser?.email || 'Admin Encoder';
@@ -135,12 +160,16 @@ export default function RfidHardwareWriterModal({
       setNfcListenStatus('written');
       setStatusMessage({
         type: 'success',
-        text: `Paired wristband ${result.rfidUid} to ${selectedBooking.customerData.fullName} (${entitlements.length} items ready).`,
+        text: `Paired wristband ${result.rfidUid} to ${selectedBooking.customerData.fullName}. Closing...`,
       });
 
       if (onSuccess) {
         onSuccess(result.rfidUid, result.customerId);
       }
+
+      setTimeout(() => {
+        onClose();
+      }, 650);
     } catch (err: any) {
       console.error('RFID encoding error:', err);
       setNfcListenStatus('error');
@@ -604,11 +633,14 @@ export default function RfidHardwareWriterModal({
                 </div>
 
                 <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 max-h-40 overflow-y-auto bg-white">
-                  {entitlements.map((item) => (
+                  {entitlements.map((item, idx) => (
                     <div key={item.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
+                        <span className="h-5 w-5 rounded bg-brand-soft border border-brand-border text-primary font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                          {item.sequence ?? idx + 1}
+                        </span>
                         <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-medium shrink-0">
-                          {item.category}
+                          {item.checkpointCategory || item.category}
                         </span>
                         <span className="font-medium text-slate-900 truncate">{item.name}</span>
                       </div>

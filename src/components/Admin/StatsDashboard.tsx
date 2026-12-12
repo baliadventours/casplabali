@@ -23,7 +23,12 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { formatPrice } from '../../lib/utils';
+import { isSimulatedBookingRecord } from '../../plugins/AccountingPlugin';
+import {
+  formatAccountingPrice,
+  getDefaultAccountingCurrency,
+  toIDR,
+} from './Accounting/accountingTypes';
 
 interface StatsDashboardProps {
   bookings: any[];
@@ -37,27 +42,33 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
   const isSupplier = role === 'supplier';
   const isAgent = role === 'agent';
   const isAdmin = role === 'admin';
+  const currency = getDefaultAccountingCurrency();
 
-  // 1. Core aggregates
-  const totalRevenue = bookings
-    .filter((b) => (b.paymentStatus === 'paid' || b.status === 'confirmed') && b.status !== 'cancelled')
-    .reduce((acc, curr) => acc + (isSupplier ? curr.supplierEarnings || 0 : curr.totalAmount || 0), 0);
+  const realBookings = useMemo(
+    () => (bookings || []).filter((b) => !isSimulatedBookingRecord(b)),
+    [bookings]
+  );
+
+  // 1. Core aggregates (currency-normalized in IDR, excluding simulated & cancelled bookings)
+  const totalRevenue = realBookings
+    .filter((b) => (b.paymentStatus === 'paid' || b.status === 'confirmed' || b.status === 'completed') && b.status !== 'cancelled')
+    .reduce((acc, curr) => acc + toIDR(isSupplier ? curr.supplierEarnings || 0 : curr.totalAmount || 0), 0);
 
   const totalAgentEarnings = isAgent
-    ? bookings
-        .filter((b) => (b.paymentStatus === 'paid' || b.status === 'confirmed') && b.status !== 'cancelled')
-        .reduce((acc, curr) => acc + (curr.agentDiscount || 0), 0)
+    ? realBookings
+        .filter((b) => (b.paymentStatus === 'paid' || b.status === 'confirmed' || b.status === 'completed') && b.status !== 'cancelled')
+        .reduce((acc, curr) => acc + toIDR(curr.agentCommissionAmount || curr.agentDiscount || 0), 0)
     : 0;
 
-  const confirmedCount = bookings.filter((b) => b.status === 'confirmed').length;
-  const pendingCount = bookings.filter((b) => b.status === 'pending').length;
+  const confirmedCount = realBookings.filter((b) => b.status === 'confirmed' || b.status === 'completed').length;
+  const pendingCount = realBookings.filter((b) => b.status === 'pending').length;
   const newInquiriesCount = inquiries.filter((i) => i.status === 'new').length;
   const activeToursCount = tours.filter((t) => t.status === 'active' || t.status === 'published').length;
 
   const stats = [
     {
       label: isSupplier ? 'Your Revenue' : isAgent ? 'Your Earnings' : 'Total Revenue',
-      value: formatPrice(isAgent ? totalAgentEarnings : totalRevenue),
+      value: formatAccountingPrice(isAgent ? totalAgentEarnings : totalRevenue, currency),
       icon: DollarSign,
       iconBg: 'bg-brand-soft text-primary border border-brand-border',
       trend: '+12.5%',
@@ -66,7 +77,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
     },
     {
       label: isAgent ? 'Your Bookings' : 'Confirmed Bookings',
-      value: isAgent ? bookings.length.toString() : confirmedCount.toString(),
+      value: isAgent ? realBookings.length.toString() : confirmedCount.toString(),
       icon: Calendar,
       iconBg: 'bg-slate-100 text-slate-700 border border-slate-200',
       trend: '+8.2%',
@@ -87,7 +98,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
       value: isSupplier
         ? activeToursCount.toString()
         : isAgent
-        ? formatPrice(totalRevenue)
+        ? formatAccountingPrice(totalRevenue, currency)
         : users.length.toString(),
       icon: isSupplier ? Map : isAgent ? TrendingUp : Users,
       iconBg: 'bg-slate-100 text-slate-700 border border-slate-200',
@@ -103,7 +114,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
 
   // 2. Parse and normalize booking dates
   const parsedBookings = useMemo(() => {
-    return bookings.map((b) => {
+    return realBookings.map((b) => {
       let bookingDate = new Date();
       if (b.createdAt) {
         if (typeof b.createdAt.toDate === 'function') {
@@ -123,7 +134,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
         parsedDate: bookingDate,
       };
     });
-  }, [bookings]);
+  }, [realBookings]);
 
   // 3. Last 7 Days aggregated trend chart data
   const chartData = useMemo(() => {
@@ -138,16 +149,19 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
 
     parsedBookings.forEach((b) => {
       const isConfirmedOrPaid =
-        (b.paymentStatus === 'paid' || b.status === 'confirmed') && b.status !== 'cancelled';
+        (b.paymentStatus === 'paid' || b.status === 'confirmed' || b.status === 'completed') &&
+        b.status !== 'cancelled';
       const key = b.parsedDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
       if (data[key] !== undefined) {
         if (isConfirmedOrPaid) {
-          const rev = isSupplier
-            ? b.supplierEarnings || 0
-            : isAgent
-            ? b.agentDiscount || 0
-            : b.totalAmount || 0;
+          const rev = toIDR(
+            isSupplier
+              ? b.supplierEarnings || 0
+              : isAgent
+              ? b.agentCommissionAmount || b.agentDiscount || 0
+              : b.totalAmount || 0
+          );
           data[key].revenue += rev;
         }
         if (b.status !== 'cancelled') {
@@ -176,11 +190,13 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
         tourCounts[id] = { title, count: 0, revenue: 0 };
       }
       tourCounts[id].count += 1;
-      const rev = isSupplier
-        ? b.supplierEarnings || 0
-        : isAgent
-        ? b.agentDiscount || 0
-        : b.totalAmount || 0;
+      const rev = toIDR(
+        isSupplier
+          ? b.supplierEarnings || 0
+          : isAgent
+          ? b.agentCommissionAmount || b.agentDiscount || 0
+          : b.totalAmount || 0
+      );
       tourCounts[id].revenue += rev;
     });
 
@@ -199,7 +215,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
     });
 
     const total = Object.values(channels).reduce((a, b) => a + b, 0) || 1;
-    const colors = ['#C2410C', '#D97706', '#0F172A', '#64748B', '#9A3412', '#94A3B8'];
+    const colors = ['#0F766E', '#D97706', '#0F172A', '#64748B', '#115E59', '#94A3B8'];
 
     return Object.entries(channels)
       .map(([name, value], index) => ({
@@ -279,7 +295,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
           </div>
 
           <div className="h-64 w-full">
-            {bookings.length === 0 ? (
+            {realBookings.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full text-slate-400 gap-2">
                 <TrendingUp className="h-8 w-8 stroke-1" />
                 <span className="text-xs font-semibold text-slate-600">
@@ -294,8 +310,8 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
                 <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -12, bottom: 0 }}>
                   <defs>
                     <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#C2410C" stopOpacity={0.18} />
-                      <stop offset="95%" stopColor="#C2410C" stopOpacity={0} />
+                      <stop offset="5%" stopColor="#0F766E" stopOpacity={0.18} />
+                      <stop offset="95%" stopColor="#0F766E" stopOpacity={0} />
                     </linearGradient>
                     <linearGradient id="colorCount" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#D97706" stopOpacity={0.14} />
@@ -317,7 +333,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
                   />
                   <Tooltip
                     formatter={(value: any, name: string) => {
-                      if (name === 'Revenue') return [formatPrice(value as number), 'Revenue'];
+                      if (name === 'Revenue') return [formatAccountingPrice(Number(value || 0), currency), 'Revenue'];
                       return [value, 'Bookings'];
                     }}
                     contentStyle={{
@@ -334,7 +350,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
                     type="monotone"
                     dataKey="revenue"
                     name="Revenue"
-                    stroke="#C2410C"
+                    stroke="#0F766E"
                     strokeWidth={2}
                     fillOpacity={1}
                     fill="url(#colorRevenue)"
@@ -394,7 +410,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
                         />
                       </div>
                       <span className="font-semibold text-slate-800 shrink-0 text-right min-w-[90px]">
-                        {formatPrice(t.revenue)}
+                        {formatAccountingPrice(t.revenue, currency)}
                       </span>
                     </div>
                   );
@@ -497,12 +513,15 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
 
                       <div className="text-right flex items-center gap-3 shrink-0">
                         <span className="text-xs font-bold text-primary">
-                          {formatPrice(
-                            isSupplier
-                              ? b.supplierEarnings || 0
-                              : isAgent
-                              ? b.agentDiscount || 0
-                              : b.totalAmount || 0
+                          {formatAccountingPrice(
+                            toIDR(
+                              isSupplier
+                                ? b.supplierEarnings || 0
+                                : isAgent
+                                ? b.agentCommissionAmount || b.agentDiscount || 0
+                                : b.totalAmount || 0
+                            ),
+                            currency
                           )}
                         </span>
                         <span

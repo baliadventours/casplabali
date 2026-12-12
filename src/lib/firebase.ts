@@ -10,7 +10,21 @@ import {
 } from 'firebase/auth';
 import { getFirestore, initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import firebaseConfigManual from '../../firebase-applet-config.json';
+
+declare const __FIREBASE_WEB_CONFIG__: {
+  apiKey?: string;
+  authDomain?: string;
+  projectId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+} | undefined;
+
+const fallbackWebConfig =
+  typeof __FIREBASE_WEB_CONFIG__ !== 'undefined' && __FIREBASE_WEB_CONFIG__
+    ? __FIREBASE_WEB_CONFIG__
+    : {};
 
 function sanitizeStorageBucket(bucket: string | undefined): string | undefined {
   if (!bucket) return bucket;
@@ -40,16 +54,16 @@ function sanitizeStorageBucket(bucket: string | undefined): string | undefined {
 }
 
 // Use environment variables if available (for production deployments like Vercel)
-// Fallback to the local config file for development
+// Fallback to build-time Firebase web config loaded server-side by Vite
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || firebaseConfigManual.apiKey,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || firebaseConfigManual.authDomain,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || firebaseConfigManual.projectId,
-  storageBucket: sanitizeStorageBucket(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || firebaseConfigManual.storageBucket),
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseConfigManual.messagingSenderId,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || firebaseConfigManual.appId,
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || fallbackWebConfig.apiKey,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || fallbackWebConfig.authDomain,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || fallbackWebConfig.projectId,
+  storageBucket: sanitizeStorageBucket(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || fallbackWebConfig.storageBucket),
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || fallbackWebConfig.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || fallbackWebConfig.appId,
   // This is a custom property used in this app
-  firestoreDatabaseId: import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || firebaseConfigManual.firestoreDatabaseId
+  firestoreDatabaseId: import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || fallbackWebConfig.firestoreDatabaseId
 };
 
 const app = initializeApp(firebaseConfig);

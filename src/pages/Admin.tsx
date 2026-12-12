@@ -55,6 +55,11 @@ import OTAPlugin from '../plugins/OTAPlugin';
 import { syncCasplaV31CatalogIfNeeded } from '../lib/casplaPdfCatalogData';
 import EntitySearchCombobox from '../components/Admin/EntitySearchCombobox';
 import CustomerDatabaseView from '../components/Admin/CustomerDatabaseView';
+import RedeemableInclusionsEditor, {
+  buildDefaultRedeemableFromPlain,
+} from '../components/Admin/RedeemableInclusionsEditor';
+import RestaurantFnbHub from '../components/Admin/RestaurantFnbHub';
+import FixedAssetsDepreciation from '../components/Admin/FixedAssetsDepreciation';
 
 interface NominatimResult {
   place_id: number;
@@ -175,7 +180,6 @@ import {
 
 import GeneralSettings from '../components/Admin/GeneralSettings';
 import PopupManager from '../components/Admin/PopupManager';
-import TourListing from '../components/Admin/TourListing';
 import BookingDetailModal from '../components/Admin/BookingDetailModal';
 import BookingManagementPanel from '../components/Admin/BookingManager';
 import StatsDashboard from '../components/Admin/StatsDashboard';
@@ -194,24 +198,31 @@ import NfcBandInventoryView from '../components/Admin/NfcBandInventoryView';
 import { StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
 import AdminSidebar from '../components/Admin/AdminSidebar';
 import {
+  ALL_ASSIGNABLE_ROLES,
   ALL_ROLE_BADGE_MAP,
+  NormalizedRole,
   STAFF_ROLES_META,
   canAccessMenu,
   canDirectDelete,
   getDefaultMenuForRole,
+  getRoleDisplayLabel,
   isBossRole,
   isManagerOrBoss,
   isStaffDashboardRole,
   normalizeRole,
+  setActiveRbacMatrix,
 } from '../lib/rbac';
+import { RbacRoleManager } from '../components/Admin/RbacRoleManager';
 import { logSystemEvent, usePendingDeleteRequests } from '../lib/systemLogger';
 import DeleteRequestModal, { DeleteRequestTarget } from '../components/Admin/DeleteRequestModal';
 import OperationalDashboard from '../components/Admin/OperationalDashboard';
+import RoleHomeWorkspaces from '../components/Admin/RoleHomeWorkspaces';
+import { cacheActiveWristbands, useOfflineOpsSync } from '../lib/offlineOpsQueue';
 import NfcScanActivityView from '../components/Admin/NfcScanActivityView';
 import SystemLogsView from '../components/Admin/SystemLogsView';
 import DatabaseBackupResetManager from '../components/Admin/DatabaseBackupResetManager';
 
-type MenuId = 'dashboard' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise';
+type MenuId = 'dashboard' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise';
 type Tab = 'basic' | 'content' | 'inclusions' | 'pricing' | 'itinerary' | 'addOns' | 'transports' | 'faq' | 'info' | 'seo';
 
 const MetaManager = ({
@@ -355,7 +366,7 @@ const MetaManager = ({
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-3xl font-black text-gray-900 tracking-tight">{label} Management</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">{label} Management</h2>
           <p className="text-gray-500 font-medium">Add and organize your {label.toLowerCase()} descriptors.</p>
         </div>
         <button 
@@ -576,7 +587,7 @@ const CouponManager = ({
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-3xl font-black text-gray-900 tracking-tight">Coupons</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Coupons</h2>
           <p className="text-gray-500 font-medium">Create and manage discount codes for your tours.</p>
         </div>
         <button 
@@ -743,7 +754,7 @@ const PageManager = ({
         <div className="space-y-8">
             <div className="flex items-center justify-between">
                 <div>
-                    <h2 className="text-3xl font-black text-gray-900 tracking-tight">Static Pages</h2>
+                    <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Static Pages</h2>
                     <p className="text-gray-500 font-medium">Manage your Terms and Conditions, Privacy Policy, and other content pages.</p>
                 </div>
                 <button 
@@ -924,7 +935,7 @@ const BookingTimeManager = () => {
     return (
         <div className="space-y-8 max-w-4xl mx-auto">
             <div className="flex flex-col gap-1">
-                <h2 className="text-3xl font-black text-gray-900 tracking-tight">Global Time Slots</h2>
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Global Time Slots</h2>
                 <p className="text-gray-500 font-medium">Configure the default available 30-minute intervals for your tours.</p>
             </div>
 
@@ -984,7 +995,7 @@ const BookingTimeManager = () => {
       <div className="space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-100 pb-5">
           <div>
-            <h2 className="text-3xl font-black text-gray-900 tracking-tight text-left">Performance Analytics</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight text-left">Performance Analytics</h2>
             <p className="text-gray-500 font-medium text-left">Deep dive into your guest interactions, conversions, and booking metrics.</p>
           </div>
           
@@ -1021,7 +1032,7 @@ const BookingTimeManager = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                <div className="bg-white p-8 rounded-[20px] border border-gray-100 shadow-sm">
                   <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-2">Total Revenue</p>
-                  <h3 className="text-4xl font-black text-gray-900 tracking-tighter">
+                  <h3 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">
                     ${bookings.reduce((sum, b) => sum + (b.totalAmount || 0), 0).toLocaleString()}
                   </h3>
                   <div className="mt-4 flex items-center gap-2 text-primary font-bold text-xs">
@@ -1030,7 +1041,7 @@ const BookingTimeManager = () => {
                </div>
                <div className="bg-white p-8 rounded-[20px] border border-gray-100 shadow-sm">
                   <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-2">Average Booking Value</p>
-                  <h3 className="text-4xl font-black text-gray-900 tracking-tighter">
+                  <h3 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">
                     ${bookings.length > 0 ? Math.round(bookings.reduce((sum, b) => sum + (b.totalAmount || 0), 0) / bookings.length) : 0}
                   </h3>
                   <div className="mt-4 flex items-center gap-2 text-blue-600 font-bold text-xs">
@@ -1039,8 +1050,8 @@ const BookingTimeManager = () => {
                </div>
                <div className="bg-white p-8 rounded-[20px] border border-gray-100 shadow-sm">
                   <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-2">Conversion Rate</p>
-                  <h3 className="text-4xl font-black text-gray-900 tracking-tighter">3.2%</h3>
-                  <div className="mt-4 flex items-center gap-2 text-amber-600 font-bold text-xs">
+                  <h3 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">3.2%</h3>
+                  <div className="mt-4 flex items-center gap-2 text-slate-600 font-bold text-xs">
                      <Icons.Monitor className="h-4 w-4" /> From organic traffic
                   </div>
                </div>
@@ -1255,7 +1266,7 @@ const BookingTimeManager = () => {
       <div className="space-y-8">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div>
-          <h2 className="text-3xl font-black text-gray-900 tracking-tight">Guest Reviews</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Guest Reviews</h2>
           <p className="text-gray-500 font-medium text-sm">Monitor and moderate all client feedback across all tours.</p>
         </div>
         <div className="flex flex-wrap items-center gap-4">
@@ -1297,7 +1308,7 @@ const BookingTimeManager = () => {
               </div>
               <div className="w-px h-6 bg-orange-100" />
               <div className="flex flex-col items-center">
-                 <span className="text-xl font-black text-amber-500">{reviews.filter(r => !(r as any).status || (r as any).status === 'pending').length}</span>
+                 <span className="text-xl font-bold text-red-600 tabular-nums">{reviews.filter(r => !(r as any).status || (r as any).status === 'pending').length}</span>
                  <span className="text-[8px] font-black text-gray-400 uppercase tracking-widest leading-none">Pending</span>
               </div>
            </div>
@@ -1493,7 +1504,7 @@ const BookingTimeManager = () => {
               <div key={review.id} className={cn(
                 "bg-white p-8 rounded-[10px] border shadow-sm flex flex-col gap-6 group transition-all",
                 viewMode === 'list' ? "md:flex-row md:items-start" : "flex-col",
-                status === 'approved' ? "border-orange-100" : status === 'rejected' ? "border-red-100 opacity-60" : "border-amber-200 bg-amber-50/10"
+                status === 'approved' ? "border-orange-100" : status === 'rejected' ? "border-red-100 opacity-60" : "border-red-200 bg-red-50/20"
               )}>
                 <div className={cn(
                   "h-16 w-16 bg-gray-50 rounded-full flex items-center justify-center shrink-0 border border-gray-100 overflow-hidden",
@@ -1526,7 +1537,7 @@ const BookingTimeManager = () => {
                         <span className={cn(
                           "px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-widest",
                           status === 'approved' ? "bg-orange-100 text-orange-700" : 
-                          status === 'rejected' ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"
+                          status === 'rejected' ? "bg-red-100 text-red-700" : "bg-red-50 text-red-700 border border-red-200"
                         )}>
                           {status}
                         </span>
@@ -1549,7 +1560,7 @@ const BookingTimeManager = () => {
                     "space-y-2",
                     viewMode === 'grid' && "text-center"
                   )}>
-                     {review.title && <h4 className={cn("font-black text-gray-900", viewMode === 'list' ? "border-l-4 border-primary pl-3" : "text-lg")}>{review.title}</h4>}
+                     {review.title && <h4 className={cn("font-black text-slate-900", viewMode === 'list' ? "text-base" : "text-lg")}>{review.title}</h4>}
                      <p className="text-gray-600 text-sm leading-relaxed line-clamp-4">{review.comment}</p>
                   </div>
                   
@@ -1622,6 +1633,7 @@ const BookingTimeManager = () => {
     currentUserProfile?: UserProfile | null
   }) => {
     const isSuperadmin = isBossRole(currentUserProfile?.role, currentUserProfile?.email);
+    const canAssignRoles = isManagerOrBoss(currentUserProfile?.role, currentUserProfile?.email);
     const [loading, setLoading] = useState(false);
     const [creatingAccount, setCreatingAccount] = useState(false);
     const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
@@ -1630,6 +1642,8 @@ const BookingTimeManager = () => {
     const [showNewPassword, setShowNewPassword] = useState(false);
     const [formError, setFormError] = useState<string | null>(null);
     const [resettingUid, setResettingUid] = useState<string | null>(null);
+    const [updatingRoleUid, setUpdatingRoleUid] = useState<string | null>(null);
+    const [directoryCategoryTab, setDirectoryCategoryTab] = useState<'all' | 'staff' | 'partners' | 'customers'>('all');
     const [userNotice, setUserNotice] = useState<{
       type: 'success' | 'error' | 'info';
       text: string;
@@ -1690,13 +1704,31 @@ const BookingTimeManager = () => {
 
     const filteredUsers = useMemo(() => {
       let base = users;
-      if (roleFilter === 'admin') {
-        base = users.filter(u => {
-          const nr = normalizeRole(u.role, u.email);
-          return nr === 'boss' || nr === 'manager' || nr === 'reservation' || nr === 'field' || nr === 'accounting' || nr === 'tour_operation';
-        });
-      } else if (roleFilter) {
-        base = users.filter(u => u.role === roleFilter);
+      if (roleFilter === 'supplier' || roleFilter === 'agent') {
+        base = users.filter(u => normalizeRole(u.role, u.email) === roleFilter);
+      } else {
+        if (directoryCategoryTab === 'staff') {
+          base = users.filter(u => {
+            const nr = normalizeRole(u.role, u.email);
+            return (
+              nr === 'boss' ||
+              nr === 'manager' ||
+              nr === 'reservation' ||
+              nr === 'field' ||
+              nr === 'operator' ||
+              nr === 'band_admin' ||
+              nr === 'accounting' ||
+              nr === 'tour_operation'
+            );
+          });
+        } else if (directoryCategoryTab === 'partners') {
+          base = users.filter(u => {
+            const nr = normalizeRole(u.role, u.email);
+            return nr === 'supplier' || nr === 'agent';
+          });
+        } else if (directoryCategoryTab === 'customers') {
+          base = users.filter(u => normalizeRole(u.role, u.email) === 'customer');
+        }
       }
       const q = userSearch.trim().toLowerCase();
       if (!q) return base;
@@ -1708,7 +1740,48 @@ const BookingTimeManager = () => {
         (u.phoneNumber || '').toLowerCase().includes(q) ||
         (u.role || '').toLowerCase().includes(q)
       );
-    }, [users, roleFilter, userSearch]);
+    }, [users, roleFilter, directoryCategoryTab, userSearch]);
+
+    const handleInlineRoleAssign = async (targetUser: UserProfile, nextRole: UserProfile['role']) => {
+      if (!canAssignRoles) {
+        setUserNotice({ type: 'error', text: 'Only Boss or Manager can assign user roles.' });
+        return;
+      }
+      if (nextRole === 'boss' && !isSuperadmin) {
+        setUserNotice({ type: 'error', text: 'Only Boss (Superadmin) can assign the Boss role.' });
+        return;
+      }
+      const currentNorm = normalizeRole(targetUser.role, targetUser.email);
+      if (currentNorm === nextRole) return;
+
+      setUpdatingRoleUid(targetUser.uid);
+      try {
+        await updateDoc(doc(db, 'users', targetUser.uid), {
+          role: nextRole,
+          status: targetUser.status || 'active',
+          updatedAt: serverTimestamp(),
+        });
+        logSystemEvent({
+          category: 'user',
+          action: 'User Role Assigned',
+          entityType: 'users',
+          entityId: targetUser.uid,
+          summary: `Assigned role "${getRoleDisplayLabel(nextRole)}" (${nextRole}) to ${targetUser.displayName || targetUser.email} (was ${currentNorm})`,
+          actorProfile: currentUserProfile,
+        });
+        setUserNotice({
+          type: 'success',
+          text: `Assigned role "${getRoleDisplayLabel(nextRole)}" to ${targetUser.displayName || targetUser.email}.`,
+        });
+      } catch (err: any) {
+        setUserNotice({
+          type: 'error',
+          text: err?.message || 'Could not update user role.',
+        });
+      } finally {
+        setUpdatingRoleUid(null);
+      }
+    };
 
     const handleSendPasswordReset = async (targetUser: UserProfile) => {
       if (!targetUser.email) {
@@ -1927,7 +2000,7 @@ const BookingTimeManager = () => {
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">{roleName} Users</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">{roleName} Users</h2>
             <p className="text-sm text-slate-500 mt-0.5">Manage staff accounts, roles, and password resets.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1950,6 +2023,14 @@ const BookingTimeManager = () => {
                 </button>
               )}
             </div>
+              <button
+                type="button"
+                onClick={() => setActiveMenu('access-roles')}
+                className="px-4 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl font-semibold text-xs tracking-wide transition-colors flex items-center gap-2 cursor-pointer self-start sm:self-auto"
+              >
+                <Icons.ShieldCheck className="h-4 w-4 text-teal-600" />
+                <span>Configure Roles (RBAC)</span>
+              </button>
             {isSuperadmin ? (
               <button
                 type="button"
@@ -1962,16 +2043,71 @@ const BookingTimeManager = () => {
                 className="px-5 py-2.5 bg-primary text-white rounded-xl font-semibold text-xs tracking-wide shadow-sm hover:bg-primary-hover transition-colors flex items-center gap-2 cursor-pointer self-start sm:self-auto"
               >
                 <Icons.PlusCircle className="h-4 w-4" />
-                <span>Add New {roleFilter === 'admin' ? 'Staff' : (roleFilter || 'User')}</span>
+                <span>Add New {roleFilter === 'admin' ? 'Staff / User' : (roleFilter || 'User')}</span>
               </button>
             ) : (
               <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-medium text-slate-600 self-start sm:self-auto">
                 <Icons.Lock className="h-3.5 w-3.5 text-slate-500" />
-                <span>Only Boss (Superadmin) can add new users</span>
+                <span>Only Boss (Superadmin) can create new logins</span>
               </div>
             )}
           </div>
         </div>
+
+        {(!roleFilter || roleFilter === 'admin') && (
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-[#EEF2F6]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'all' as const, label: 'All Accounts', count: users.length },
+                {
+                  id: 'staff' as const,
+                  label: 'Staff Roles',
+                  count: users.filter(u => {
+                    const nr = normalizeRole(u.role, u.email);
+                    return ['boss', 'manager', 'reservation', 'field', 'operator', 'band_admin', 'accounting', 'tour_operation'].includes(nr);
+                  }).length,
+                },
+                {
+                  id: 'partners' as const,
+                  label: 'Suppliers & Agents',
+                  count: users.filter(u => ['supplier', 'agent'].includes(normalizeRole(u.role, u.email))).length,
+                },
+                {
+                  id: 'customers' as const,
+                  label: 'Customers / Unassigned',
+                  count: users.filter(u => normalizeRole(u.role, u.email) === 'customer').length,
+                },
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setDirectoryCategoryTab(tab.id)}
+                  className={cn(
+                    'px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5',
+                    directoryCategoryTab === tab.id
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  )}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={cn(
+                      'text-[10px] font-bold px-1.5 py-0.5 rounded-md tabular-nums',
+                      directoryCategoryTab === tab.id
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/70 text-slate-600'
+                    )}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-500 font-medium px-2">
+              Tip: Pick any role in the <strong className="text-slate-800">Role (Pick to Assign)</strong> column to change a user&apos;s access immediately.
+            </p>
+          </div>
+        )}
 
         {userNotice && (
           <div
@@ -2035,7 +2171,7 @@ const BookingTimeManager = () => {
             <thead>
               <tr className="bg-[#FAFBFD] border-b border-[#EEF2F6]">
                 <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">User Profile</th>
-                <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Role</th>
+                <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Role (Pick to Assign)</th>
                 <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider hidden sm:table-cell">Status</th>
                 {roleFilter === 'supplier' && (
                   <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider hidden md:table-cell">Tours</th>
@@ -2050,32 +2186,67 @@ const BookingTimeManager = () => {
               {filteredUsers.map(u => {
                 const nr = normalizeRole(u.role, u.email);
                 const badge = ALL_ROLE_BADGE_MAP[nr] || ALL_ROLE_BADGE_MAP[u.role] || { label: u.role, badgeClass: 'bg-slate-100 text-slate-700' };
-                const canEditTarget = isSuperadmin || nr !== 'boss';
+                const canEditTarget = isSuperadmin || (canAssignRoles && nr !== 'boss');
+                const isPrimaryOwner = (u.email || '').trim().toLowerCase() === 'baliadventours@gmail.com';
                 return (
                   <tr key={u.uid} className="hover:bg-[#FAFBFD] transition-colors group">
                     <td className="px-5 py-3.5">
                       <div className="flex items-center gap-3 min-w-0">
                          <img src={u.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(u.displayName || u.email || 'U')}&background=0F172A&color=fff`} className="h-9 w-9 rounded-full border border-slate-200 shrink-0 object-cover" referrerPolicy="no-referrer" alt={u.displayName || 'User'} />
                          <div className="min-w-0">
-                           <p className="text-sm font-semibold text-slate-900 truncate">{u.displayName || 'Unnamed User'}</p>
+                           <div className="flex items-center gap-1.5">
+                             <p className="text-sm font-semibold text-slate-900 truncate">{u.displayName || 'Unnamed User'}</p>
+                             {(u as any).preAssigned && (
+                               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                 Pre-assigned
+                               </span>
+                             )}
+                           </div>
                            <p className="text-xs text-slate-500 truncate">{u.email}</p>
                          </div>
                       </div>
                     </td>
                     <td className="px-5 py-3.5">
-                       <span className={cn(
-                         'px-2.5 py-1 rounded-md text-[11px] font-semibold inline-flex items-center whitespace-nowrap',
-                         badge.badgeClass
-                       )}>
-                         {badge.label}
-                       </span>
+                       {canEditTarget && !isPrimaryOwner ? (
+                         <div className="flex items-center gap-2">
+                           <select
+                             value={nr}
+                             disabled={updatingRoleUid === u.uid}
+                             onChange={(e) => handleInlineRoleAssign(u, e.target.value as UserProfile['role'])}
+                             className={cn(
+                               'px-2.5 py-1.5 rounded-lg text-xs font-bold border border-slate-200 bg-white hover:border-slate-300 focus:border-teal-600 focus:outline-none cursor-pointer transition-colors',
+                               updatingRoleUid === u.uid && 'opacity-50'
+                             )}
+                           >
+                             {ALL_ASSIGNABLE_ROLES.map(roleOpt => (
+                               <option
+                                 key={roleOpt.value}
+                                 value={roleOpt.value}
+                                 disabled={roleOpt.value === 'boss' && !isSuperadmin}
+                               >
+                                 {roleOpt.label}
+                               </option>
+                             ))}
+                           </select>
+                           {updatingRoleUid === u.uid && (
+                             <Icons.Loader2 className="h-3.5 w-3.5 animate-spin text-teal-600 shrink-0" />
+                           )}
+                         </div>
+                       ) : (
+                         <span className={cn(
+                           'px-2.5 py-1 rounded-md text-[11px] font-semibold inline-flex items-center whitespace-nowrap',
+                           badge.badgeClass
+                         )}>
+                           {badge.label}
+                         </span>
+                       )}
                     </td>
                     <td className="px-5 py-3.5 hidden sm:table-cell">
                        <div className="flex items-center gap-1.5">
                          <div className={cn(
                            'h-2 w-2 rounded-full',
                            u.status === 'active' || !u.status ? 'bg-emerald-500' :
-                           u.status === 'pending' ? 'bg-amber-500' : 'bg-rose-500'
+                           u.status === 'pending' ? 'bg-red-500' : 'bg-rose-500'
                          )} />
                          <span className="text-xs font-medium capitalize text-slate-600">
                            {u.status || 'active'}
@@ -2217,7 +2388,7 @@ const BookingTimeManager = () => {
                            Access Role
                          </label>
                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                            {(['boss', 'manager', 'reservation', 'field', 'accounting', 'tour_operation', 'supplier', 'agent', 'customer'] as UserProfile['role'][]).map(r => (
+                            {(['boss', 'manager', 'reservation', 'field', 'operator', 'band_admin', 'accounting', 'tour_operation', 'supplier', 'agent', 'customer'] as UserProfile['role'][]).map(r => (
                               <button
                                 key={r}
                                 type="button"
@@ -2225,7 +2396,7 @@ const BookingTimeManager = () => {
                                 className={cn(
                                   'px-3 py-2.5 rounded-xl border text-xs font-semibold text-left transition-colors cursor-pointer',
                                   newPartner.role === r
-                                    ? 'border-primary bg-[#FDF4EF] text-primary-hover'
+                                    ? 'border-primary bg-[#F0FDFA] text-primary-hover'
                                     : 'border-[#EEF2F6] bg-white text-slate-700 hover:border-slate-300'
                                 )}>
                                  {ALL_ROLE_BADGE_MAP[r]?.label || r}
@@ -2767,7 +2938,7 @@ const BookingTimeManager = () => {
   return (
     <div className="space-y-8 max-w-4xl mx-auto">
       <div className="flex flex-col gap-1">
-        <h2 className="text-3xl font-black text-gray-900 tracking-tight">Payment Gateways</h2>
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Payment Gateways</h2>
         <p className="text-gray-500 font-medium">Configure secure customer checkout and automated payouts.</p>
       </div>
 
@@ -3135,7 +3306,7 @@ const UrgencyPointManager = ({
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-3xl font-black text-gray-900 tracking-tight">Urgency Points</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Urgency Points</h2>
           <p className="text-gray-500 font-medium text-sm">Key trust features and urgency highlights shown on tour pages.</p>
         </div>
         <button 
@@ -3284,7 +3455,7 @@ const AddOnManager = ({
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-3xl font-black text-gray-900 tracking-tight">Global Add-ons</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Global Add-ons</h2>
           <p className="text-gray-500 font-medium">Create add-ons once and pick them for any tour.</p>
         </div>
         <button 
@@ -3465,7 +3636,7 @@ const TransportOptionManager = ({
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-3xl font-black text-gray-900 tracking-tight">Global Transports</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Global Transports</h2>
           <p className="text-gray-500 font-medium">Create transfer and pickup options to link with your tours.</p>
         </div>
         <button 
@@ -4057,7 +4228,7 @@ const CommunicationManager = () => {
   return (
     <div className="space-y-12">
       <div>
-        <h2 className="text-3xl font-black text-gray-900 tracking-tight">Communication Settings</h2>
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Communication Settings</h2>
         <p className="text-gray-500 font-medium">Configure how you communicate with your guests via email.</p>
       </div>
 
@@ -4073,7 +4244,7 @@ const CommunicationManager = () => {
                 <span className="bg-white/20 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider">Diagnostic tool</span>
                 <span className="h-1.5 w-1.5 bg-orange-300 rounded-full animate-pulse"></span>
              </div>
-             <h3 className="text-3xl font-black tracking-tight">Email Connection Tester</h3>
+             <h3 className="text-xl sm:text-2xl font-bold tracking-tight">Email Connection Tester</h3>
              <p className="text-orange-50 text-sm font-medium">Verify your Gmail or SMTP settings instantly without making a real booking. We will send a test email to <strong>{settings.adminNotificationEmail}</strong>.</p>
           </div>
           <button 
@@ -4122,7 +4293,7 @@ const CommunicationManager = () => {
             </div>
             
             <div>
-              <h3 className="text-3xl font-black tracking-tight">WABA Direct Dispatch Tester</h3>
+              <h3 className="text-xl sm:text-2xl font-bold tracking-tight">WABA Direct Dispatch Tester</h3>
               <p className="text-orange-50 text-sm font-medium mt-1">
                 Trigger and monitor custom Meta WABA notifications directly. Perfect for testing templates or session-based messaging.
               </p>
@@ -4218,7 +4389,7 @@ const CommunicationManager = () => {
                   <span className="bg-white/20 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider">WhatsApp diagnostic</span>
                   <span className="h-1.5 w-1.5 bg-orange-400 rounded-full animate-pulse"></span>
                </div>
-               <h3 className="text-3xl font-black tracking-tight">WhatsApp Connection Tester</h3>
+               <h3 className="text-xl sm:text-2xl font-bold tracking-tight">WhatsApp Connection Tester</h3>
                <p className="text-orange-50 text-sm font-medium">Verify your OpenWA configuration instantly. We will send a test message to <strong>{settings.adminNotificationPhone || 'No number set'}</strong>.</p>
             </div>
             <button 
@@ -4885,8 +5056,8 @@ const CommunicationManager = () => {
                        <code className="block p-4 bg-gray-900 text-orange-400 font-mono text-xs rounded-xl border border-gray-700 shadow-lg">
                           /src/services/emailTemplates.ts
                        </code>
-                       <div className="flex items-center gap-2 text-[10px] text-amber-600 font-black uppercase bg-amber-50 p-3 rounded-lg border border-amber-100">
-                          <Icons.AlertCircle className="h-4 w-4" />
+                       <div className="flex items-center gap-2 text-[10px] text-red-700 font-bold uppercase bg-red-50 p-3 rounded-lg border border-red-200">
+                          <Icons.AlertCircle className="h-4 w-4 text-red-600" />
                           Database Overrides are now Disabled
                        </div>
                     </div>
@@ -5019,8 +5190,8 @@ const CommunicationManager = () => {
                               </span>
                             )}
                             {log.status === 'skipped' && (
-                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-50 text-amber-700 border border-amber-100">
-                                <span className="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-red-50 text-red-700 border border-red-200">
+                                <span className="h-1.5 w-1.5 rounded-full bg-red-500"></span>
                                 Skipped
                               </span>
                             )}
@@ -5060,7 +5231,7 @@ const CommunicationManager = () => {
                                 {log.reason && (
                                   <div>
                                     <p className="text-gray-550 text-[10px] uppercase font-black tracking-widest">DECISION REASON</p>
-                                    <p className={`${log.status === 'failed' ? 'text-rose-400' : 'text-amber-400'} font-bold`}>
+                                    <p className={`${log.status === 'failed' ? 'text-rose-400' : 'text-red-400'} font-bold`}>
                                       {log.reason}
                                     </p>
                                   </div>
@@ -5125,7 +5296,7 @@ const PartnerListing = ({
   return (
     <div className="space-y-8">
       <div>
-        <h2 className="text-3xl font-black text-gray-900 tracking-tight uppercase">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
           {type === 'supplier' ? 'Official Suppliers' : 'Travel Agents'}
         </h2>
         <p className="text-gray-500 font-medium">
@@ -5491,7 +5662,7 @@ export default function Admin() {
     return (
       <div className="space-y-8">
         <div>
-          <h2 className="text-3xl font-black text-gray-900 tracking-tight uppercase">Edit Profile Information</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Edit Profile Information</h2>
           <p className="text-gray-500 font-medium tracking-tight">Public brand details and direct contact channels.</p>
         </div>
 
@@ -5736,6 +5907,84 @@ export default function Admin() {
     if (Number.isFinite(gParam) && gParam >= 1) setNfcTargetSlotIndex(Math.floor(gParam));
   }, [searchParams]);
 
+  const [viewAsRole, setViewAsRole] = useState<NormalizedRole | null>(null);
+  const [showClassicDashboard, setShowClassicDashboard] = useState(false);
+  const [posPreselectedBandId, setPosPreselectedBandId] = useState<string>('');
+
+  const realRole = useMemo(
+    () => normalizeRole(currentUserProfile?.role, currentUserProfile?.email),
+    [currentUserProfile?.role, currentUserProfile?.email]
+  );
+  const canSwitchRoleView = isManagerOrBoss(currentUserProfile?.role, currentUserProfile?.email);
+  const availableRoleViews: { id: NormalizedRole; label: string }[] = useMemo(() => {
+    if (isBossRole(currentUserProfile?.role, currentUserProfile?.email)) {
+      return [
+        { id: 'boss', label: 'Boss' },
+        { id: 'manager', label: 'Manager' },
+        { id: 'reservation', label: 'Desk' },
+        { id: 'field', label: 'Field' },
+        { id: 'operator', label: 'Operator' },
+        { id: 'band_admin', label: 'Band Admin' },
+        { id: 'accounting', label: 'Money' },
+      ];
+    }
+    if (canSwitchRoleView) {
+      return [
+        { id: 'manager', label: 'Manager' },
+        { id: 'reservation', label: 'Desk' },
+        { id: 'field', label: 'Field' },
+        { id: 'operator', label: 'Operator' },
+        { id: 'band_admin', label: 'Band Admin' },
+        { id: 'accounting', label: 'Money' },
+      ];
+    }
+    return [];
+  }, [currentUserProfile?.role, currentUserProfile?.email, canSwitchRoleView]);
+
+  const effectiveRole: NormalizedRole = useMemo(() => {
+    if (!canSwitchRoleView || !viewAsRole) return realRole;
+    if (!availableRoleViews.some((v) => v.id === viewAsRole)) return realRole;
+    return viewAsRole;
+  }, [canSwitchRoleView, viewAsRole, realRole, availableRoleViews]);
+
+  const {
+    isOnline: isAdminOnline,
+    pendingCount: offlinePendingCount,
+    isSyncing: isOfflineSyncing,
+    syncNow: syncOfflineOpsNow,
+  } = useOfflineOpsSync(bookings);
+
+  // Keep offline wristband snapshot fresh for Field, Redeem Station, and POS
+  useEffect(() => {
+    if (wristbands.length > 0) {
+      cacheActiveWristbands(wristbands);
+    }
+  }, [wristbands]);
+
+  const [rbacVersion, setRbacVersion] = useState(0);
+
+  // Sync live configurable RBAC matrix from Firestore settings/rbac_config
+  useEffect(() => {
+    const unsubRbac = onSnapshot(
+      doc(db, 'settings', 'rbac_config'),
+      (snap) => {
+        if (snap.exists() && snap.data()?.matrix) {
+          setActiveRbacMatrix(snap.data().matrix);
+          setRbacVersion((v) => v + 1);
+        }
+      },
+      () => {
+        // Fallback to cached/default RBAC matrix if settings doc is not readable
+      }
+    );
+    const handleLocalRbacUpdate = () => setRbacVersion((v) => v + 1);
+    window.addEventListener('caspla-rbac-updated', handleLocalRbacUpdate);
+    return () => {
+      unsubRbac();
+      window.removeEventListener('caspla-rbac-updated', handleLocalRbacUpdate);
+    };
+  }, []);
+
   // Auto-route to the role's default operational view when no explicit ?menu= is provided or if current menu is forbidden
   useEffect(() => {
     if (!currentUserProfile) return;
@@ -5744,15 +5993,19 @@ export default function Admin() {
       if (!hasExplicitMenuParamRef.current) {
         const defMenu = getDefaultMenuForRole(currentUserProfile.role, currentUserProfile.email) as MenuId;
         setActiveMenu(defMenu);
-        if (defMenu === 'nfc-read' || defMenu === 'nfc-write') setExpandedMenu('nfc-hub');
+        if (defMenu === 'nfc-read' || defMenu === 'nfc-write' || defMenu === 'nfc-station') setExpandedMenu('nfc-hub');
       }
     }
-    if (!canAccessMenu(activeMenu, currentUserProfile.role, currentUserProfile.email)) {
-      const fallback = getDefaultMenuForRole(currentUserProfile.role, currentUserProfile.email) as MenuId;
+    const targetForCheck = viewAsRole && viewAsRole !== realRole ? effectiveRole : currentUserProfile;
+    if (!canAccessMenu(activeMenu, targetForCheck, currentUserProfile.email)) {
+      const fallback = getDefaultMenuForRole(
+        viewAsRole && viewAsRole !== realRole ? effectiveRole : currentUserProfile.role,
+        currentUserProfile.email
+      ) as MenuId;
       setActiveMenu(fallback);
-      if (fallback === 'nfc-read' || fallback === 'nfc-write') setExpandedMenu('nfc-hub');
+      if (fallback === 'nfc-read' || fallback === 'nfc-write' || fallback === 'nfc-station') setExpandedMenu('nfc-hub');
     }
-  }, [currentUserProfile, activeMenu]);
+  }, [currentUserProfile, activeMenu, rbacVersion, viewAsRole, realRole, effectiveRole]);
 
   // --- PROGRESSIVE WEB APP & NOTIFICATION STATES ---
   const [inAppNotifications, setInAppNotifications] = useState<{
@@ -5898,10 +6151,12 @@ export default function Admin() {
     duration: '',
     regularPrice: 0,
     discountPrice: 0,
+    cogsIDR: 0,
     gallery: [],
     featuredImage: '',
     highlights: [],
     inclusions: [],
+    redeemableItems: [],
     exclusions: [],
     itinerary: [],
     infoSections: [],
@@ -6077,8 +6332,38 @@ export default function Admin() {
             let userData = snap.exists() ? (snap.data() as UserProfile) : undefined;
             let userRole = userData?.role;
 
-            // Auto-upgrade master admin emails to Boss (Superadmin)
-            if (lowerEmail && masterEmails.has(lowerEmail) && userRole !== 'boss' && userRole !== 'admin') {
+            // Check if a pre-assigned role exists by email when user logs in for the first time or is still set to 'customer'
+            if (lowerEmail && (!userRole || userRole === 'customer') && !masterEmails.has(lowerEmail)) {
+              try {
+                const emailQuery = query(collection(db, 'users'), where('email', '==', lowerEmail));
+                const emailSnap = await getDocs(emailQuery);
+                const preAssignedDoc = emailSnap.docs.find(
+                  (d) => d.id !== user.uid && d.data()?.role && d.data()?.role !== 'customer'
+                );
+                if (preAssignedDoc) {
+                  const preData = preAssignedDoc.data();
+                  const mergedProfile = {
+                    uid: user.uid,
+                    email: user.email || lowerEmail,
+                    displayName: userData?.displayName || preData.displayName || user.displayName || lowerEmail.split('@')[0],
+                    role: preData.role,
+                    status: preData.status || 'active',
+                    ...(preData.useCustomPermissions !== undefined ? { useCustomPermissions: preData.useCustomPermissions } : {}),
+                    ...(Array.isArray(preData.customPermissions) ? { customPermissions: preData.customPermissions } : {}),
+                    updatedAt: serverTimestamp(),
+                  };
+                  await setDoc(userRef, mergedProfile, { merge: true });
+                  await deleteDoc(doc(db, 'users', preAssignedDoc.id)).catch(() => {});
+                  userRole = preData.role;
+                  userData = { ...(userData || {}), ...mergedProfile } as UserProfile;
+                }
+              } catch (preErr) {
+                console.warn('Pre-assigned email lookup skipped:', preErr);
+              }
+            }
+
+            // Auto-upgrade master admin emails to Boss (Superadmin) if not explicitly assigned another staff role
+            if (lowerEmail && masterEmails.has(lowerEmail) && (!userRole || userRole === 'customer' || userRole === 'admin')) {
               const profileData = {
                 email: user.email || '',
                 displayName: userData?.displayName || user.displayName || 'Boss',
@@ -6468,10 +6753,13 @@ export default function Admin() {
   const pendingDeleteRequests = usePendingDeleteRequests(canReadSystemLogs);
 
   const menuItems = useMemo(() => {
-    const role = currentUserProfile?.role;
-    const email = currentUserProfile?.email;
-    const isAgent = normalizeRole(role, email) === 'agent';
-    const allow = (id: string) => canAccessMenu(id, role, email);
+    const isAgent = effectiveRole === 'agent';
+    const isField = effectiveRole === 'field' || effectiveRole === 'operator' || effectiveRole === 'tour_operation';
+    const targetForMenuCheck =
+      viewAsRole && viewAsRole !== realRole
+        ? effectiveRole
+        : currentUserProfile || effectiveRole;
+    const allow = (id: string) => canAccessMenu(id, targetForMenuCheck, currentUserProfile?.email);
     const newInquiriesCount = inquiries.filter(i => i.status === 'new').length || undefined;
     const pendingApprovalsCount = pendingDeleteRequests.length || undefined;
 
@@ -6500,7 +6788,11 @@ export default function Admin() {
         label: 'Booking & Operation',
         icon: Briefcase,
         children: [
-          { id: 'bookings', label: isAgent ? 'My Bookings' : 'Manage Bookings', hidden: !allow('bookings') },
+          {
+            id: 'bookings',
+            label: isAgent ? 'My Bookings' : isField ? 'Booking List' : 'Booking & Pair',
+            hidden: !allow('bookings'),
+          },
           { id: 'schedule', label: 'Departure & Calendar', hidden: !allow('schedule') },
           { id: 'plugin-pos', label: 'Beach Club & Pier POS', hidden: !allow('plugin-pos') || !isPluginEnabled('pos') },
           { id: 'plugin-kiosk', label: 'Self-Service Kiosk', hidden: !allow('plugin-kiosk') || !isPluginEnabled('kiosk') },
@@ -6520,29 +6812,21 @@ export default function Admin() {
         ].filter(c => !c.hidden),
       },
       {
-        id: 'tours-group',
-        label: 'Tours',
-        icon: MapIcon,
-        children: [
-          { id: 'all-tours', label: 'All Tour Packages', hidden: !allow('all-tours') },
-          { id: 'tours', label: '+ Create New Tour', hidden: !allow('tours') },
-          { id: 'live-inventory', label: 'Live Capacity & Boats', hidden: !allow('live-inventory') },
-          { id: 'timeslots', label: 'Departure Time Slots', hidden: !allow('timeslots') },
-          { id: 'categories', label: 'Tour Categories', hidden: !allow('categories') },
-          { id: 'locations', label: 'Island & Location Zones', hidden: !allow('locations') },
-          { id: 'labels', label: 'Labels & Badges', hidden: !allow('labels') },
-          { id: 'transports', label: 'Transports & Fastboats', hidden: !allow('transports') },
-        ].filter(c => !c.hidden),
-      },
-      {
-        id: 'products-group',
-        label: 'Products',
+        id: 'catalog-group',
+        label: 'Tours & Products',
         icon: Icons.Package,
         children: [
+          { id: 'all-tours', label: 'Tours & Packages', hidden: !allow('all-tours') },
           { id: 'inventory-activities', label: 'Watersport & Activities', hidden: !allow('inventory-activities') },
           { id: 'inventory-meals', label: 'Meals & Beach Club F&B', hidden: !allow('inventory-meals') },
           { id: 'inventory-rentals', label: 'Rentals & Fleet', hidden: !allow('inventory-rentals') },
           { id: 'inventory-merchandise', label: 'Merchandise & Souvenirs', hidden: !allow('inventory-merchandise') },
+          { id: 'live-inventory', label: 'Live Capacity & Boats', hidden: !allow('live-inventory') },
+          { id: 'timeslots', label: 'Departure Time Slots', hidden: !allow('timeslots') },
+          { id: 'categories', label: 'Categories', hidden: !allow('categories') },
+          { id: 'locations', label: 'Island & Location Zones', hidden: !allow('locations') },
+          { id: 'labels', label: 'Labels & Badges', hidden: !allow('labels') },
+          { id: 'transports', label: 'Transports & Fastboats', hidden: !allow('transports') },
           { id: 'addons', label: 'Global Add-Ons', hidden: !allow('addons') },
           { id: 'urgency-points', label: 'Urgency Highlights', hidden: !allow('urgency-points') },
         ].filter(c => !c.hidden),
@@ -6615,14 +6899,99 @@ export default function Admin() {
     ];
 
     return items.filter(i => !i.hidden && (i.children ? i.children.length > 0 : true));
-  }, [currentUserProfile, pluginSettings, isPluginEnabled, inquiries, pendingDeleteRequests.length, canReadSystemLogs]);
+  }, [effectiveRole, viewAsRole, realRole, currentUserProfile, pluginSettings, isPluginEnabled, inquiries, pendingDeleteRequests.length, canReadSystemLogs, rbacVersion]);
 
   const activeMenuItemLabel = useMemo(() => {
+    if (activeMenu === 'field-addons') return 'Spot Add-Ons';
+    if (activeMenu === 'restaurant-fnb') return 'Restaurant F&B';
+    if (activeMenu === 'fixed-assets') return 'Fixed Assets & Depreciation';
+    if (activeMenu === 'bookings') {
+      if (effectiveRole === 'field' || effectiveRole === 'operator' || effectiveRole === 'tour_operation') return 'Booking List';
+      if (effectiveRole === 'agent') return 'My Bookings';
+      return 'Booking & Pair';
+    }
+    if (activeMenu === 'nfc-station' || activeMenu === 'nfc-read' || activeMenu === 'plugin-pos') {
+      return 'Band Reader';
+    }
+    if (activeMenu === 'nfc-bands' || activeMenu === 'nfc-activity') {
+      return 'Band Stock';
+    }
+    if (activeMenu === 'schedule') return 'Calendar';
+    if (activeMenu === 'live-inventory') return 'Live Capacity';
+    if (['users-customers', 'inquiries', 'tickets', 'plugin-crm'].includes(activeMenu)) {
+      return 'Guests & Inbox';
+    }
+    if (activeMenu === 'analytics' || activeMenu === 'google-analytics') {
+      return 'System Overview';
+    }
+    if (
+      [
+        'all-tours',
+        'tours',
+        'inventory-manager',
+        'inventory-activities',
+        'inventory-meals',
+        'inventory-rentals',
+        'inventory-merchandise',
+        'categories',
+        'tour-types',
+        'locations',
+        'labels',
+        'addons',
+        'transports',
+        'timeslots',
+      ].includes(activeMenu)
+    ) {
+      return 'Tours & Products';
+    }
+    if (['plugin-accounting', 'reports', 'coupons'].includes(activeMenu)) {
+      return 'Accounting';
+    }
+    if (activeMenu === 'payouts') return 'Agent Payouts';
+    if (['blog', 'pages', 'popups-manager', 'reviews', 'ai-hub'].includes(activeMenu)) {
+      return 'Website & CMS';
+    }
+    if (
+      [
+        'users',
+        'users-admins',
+        'users-suppliers',
+        'users-agents',
+        'suppliers',
+        'agents',
+        'guides',
+        'access-roles',
+        'company-profile',
+      ].includes(activeMenu)
+    ) {
+      return 'Team & Roles';
+    }
+    if (activeMenu === 'system-logs') return 'Audit & Approvals';
+    if (
+      [
+        'general-settings',
+        'payment-settings',
+        'communication',
+        'plugin-marketplace',
+        'enterprise-plugins',
+        'backup',
+      ].includes(activeMenu)
+    ) {
+      return 'Settings';
+    }
+    if (
+      activeMenu === 'dashboard' &&
+      currentUserProfile?.role !== 'supplier' &&
+      currentUserProfile?.role !== 'agent'
+    ) {
+      if (showClassicDashboard) return 'System Overview';
+      return 'Today';
+    }
     const top = menuItems.find(m => m.id === activeMenu);
     if (top) return top.label;
     const child = menuItems.flatMap(m => m.children || []).find(c => c.id === activeMenu);
-    return child?.label || 'Admin Dashboard';
-  }, [menuItems, activeMenu]);
+    return child?.label || 'Today';
+  }, [menuItems, activeMenu, currentUserProfile?.role, effectiveRole, showClassicDashboard]);
 
   if (isAuthorized === null) {
     return (
@@ -7437,11 +7806,21 @@ export default function Admin() {
         transports: selectedTransportObjects, // Full objects for frontend
         highlights: highlightsText.split('\n').filter(line => line.trim() !== ''),
         inclusions: inclusionsText.split('\n').filter(line => line.trim() !== ''),
+        redeemableItems: Array.isArray(formData.redeemableItems)
+          ? formData.redeemableItems
+              .filter(r => r && r.label && r.label.trim() !== '')
+              .map((r, idx) => ({ ...r, label: r.label.trim(), order: idx + 1 }))
+          : [],
         exclusions: exclusionsText.split('\n').filter(line => line.trim() !== ''),
         languages: languagesText.split('\n').filter(line => line.trim() !== ''),
         packages: (formData.packages || []).map(pkg => ({
           ...pkg,
           inclusions: (pkg.inclusions || []).filter(l => l.trim() !== ''),
+          redeemableItems: Array.isArray(pkg.redeemableItems)
+            ? pkg.redeemableItems
+                .filter(r => r && r.label && r.label.trim() !== '')
+                .map((r, idx) => ({ ...r, label: r.label.trim(), order: idx + 1 }))
+            : [],
           exclusions: (pkg.exclusions || []).filter(l => l.trim() !== '')
         })),
         infoSections: (formData.infoSections || []).map(section => ({
@@ -7495,8 +7874,8 @@ export default function Admin() {
     setFormData({
       title: '', slug: '', description: '', categoryId: '', tourTypeId: '', locationId: '',
       location: '', duration: '',
-      regularPrice: 0, discountPrice: 0, gallery: [], featuredImage: '',
-      highlights: [], inclusions: [], exclusions: [], itinerary: [],
+      regularPrice: 0, discountPrice: 0, cogsIDR: 0, gallery: [], featuredImage: '',
+      highlights: [], inclusions: [], redeemableItems: [], exclusions: [], itinerary: [],
       languages: [], packages: [], addOnIds: [], transportIds: [], meetingPoint: '', labelIds: [], 
       imageLabelId: '', belowTitleLabelId: '', priceLabelId: '',
       faqs: [], locationMapUrl: '',
@@ -7520,9 +7899,19 @@ export default function Admin() {
       gallery: tour.gallery || [],
       highlights: tour.highlights || [],
       inclusions: tour.inclusions || [],
+      redeemableItems:
+        Array.isArray(tour.redeemableItems) && tour.redeemableItems.length > 0
+          ? tour.redeemableItems
+          : buildDefaultRedeemableFromPlain(tour.inclusions),
       exclusions: tour.exclusions || [],
       itinerary: tour.itinerary || [],
-      packages: tour.packages || [],
+      packages: (tour.packages || []).map((pkg) => ({
+        ...pkg,
+        redeemableItems:
+          Array.isArray(pkg.redeemableItems) && pkg.redeemableItems.length > 0
+            ? pkg.redeemableItems
+            : buildDefaultRedeemableFromPlain(pkg.inclusions),
+      })),
       addOns: tour.addOns || [],
       faqs: tour.faqs || [],
       languages: tour.languages || [],
@@ -7711,7 +8100,7 @@ export default function Admin() {
       <div className="space-y-8">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-3xl font-black text-gray-900 tracking-tight">Tour Schedule Calendar</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Tour Schedule Calendar</h2>
             <p className="text-gray-500 font-medium text-sm">View and manage your tour bookings by date</p>
           </div>
           <button 
@@ -7779,7 +8168,7 @@ export default function Admin() {
                     {dayBookings.length > 0 && (
                       <div className={cn(
                         "h-1.5 w-1.5 rounded-full",
-                        dayBookings.some(b => b.status === 'confirmed') ? "bg-orange-500" : "bg-amber-500"
+                        dayBookings.some(b => b.status === 'confirmed') ? "bg-orange-500" : "bg-red-500"
                       )} />
                     )}
                   </div>
@@ -7839,7 +8228,7 @@ export default function Admin() {
                              <span className={cn(
                                "px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-widest",
                                booking.status === 'confirmed' ? "bg-orange-100 text-orange-700" :
-                               booking.status === 'cancelled' ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"
+                               booking.status === 'cancelled' ? "bg-red-100 text-red-700" : "bg-red-50 text-red-700 border border-red-200"
                              )}>
                                {booking.status}
                              </span>
@@ -8002,7 +8391,7 @@ export default function Admin() {
       <div className="space-y-8">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-3xl font-black text-gray-900 tracking-tight">Blog Articles</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Blog Articles</h2>
             <p className="text-gray-500 font-medium text-sm">Create and manage your stories and news.</p>
           </div>
           <button 
@@ -8450,7 +8839,7 @@ export default function Admin() {
       <div className="space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-3xl font-black text-gray-900 tracking-tight">Drivers & Guides</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Drivers & Guides</h2>
             <p className="text-gray-500 font-medium text-sm">Manage your field team and their contact details.</p>
           </div>
           <div className="relative w-full sm:w-72">
@@ -8675,7 +9064,7 @@ export default function Admin() {
         <div className="bg-white rounded-[10px] p-8 border border-gray-100 shadow-sm space-y-6">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
             <div className="space-y-1">
-              <h2 className="text-3xl font-black text-gray-900 tracking-tighter uppercase">
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
                 Live <span className="text-primary tracking-normal">Inventory</span>
               </h2>
               <div className="flex items-center gap-2">
@@ -8866,6 +9255,7 @@ export default function Admin() {
         handleDeleteBooking={handleDeleteBooking}
         allGuides={allGuides}
         currentUserProfile={currentUserProfile}
+        effectiveRole={effectiveRole}
         bookings={bookings}
         wristbands={wristbands}
         initialView={initialView}
@@ -9259,7 +9649,7 @@ export default function Admin() {
   };
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900 relative">
+    <div className="flex min-h-screen bg-[#F7F6F2] text-slate-950 relative">
       <AdminSidebar
         menuItems={menuItems}
         activeMenu={activeMenu}
@@ -9287,223 +9677,544 @@ export default function Admin() {
         }}
         onLogout={handleLogout}
         userRole={currentUserProfile?.role}
+        effectiveRole={effectiveRole}
+        realRole={realRole}
+        pendingApprovalsCount={pendingDeleteRequests.length}
+        newInquiriesCount={inquiries.filter((i) => i.status === 'new').length}
+        pendingBookingsCount={bookings.filter((b) => b.status === 'pending').length}
+        availableRoleViews={canSwitchRoleView ? availableRoleViews : undefined}
+        onSelectRoleView={
+          canSwitchRoleView
+            ? (roleId) => {
+                const next = roleId as NormalizedRole;
+                setViewAsRole(next === realRole ? null : next);
+                setShowClassicDashboard(false);
+                setActiveMenu(getDefaultMenuForRole(next, currentUserProfile?.email) as MenuId);
+              }
+            : undefined
+        }
         userName={currentUserProfile?.displayName || auth.currentUser?.displayName}
         userEmail={currentUserProfile?.email || auth.currentUser?.email}
         userPhotoUrl={currentUserProfile?.photoURL || auth.currentUser?.photoURL}
       />
 
       {/* Main Content */}
-      <main className={cn(
-        "flex-1 transition-all duration-200 min-h-screen min-w-0 overflow-x-clip pb-16 md:pb-0 bg-[#F8FAFC]",
-        isSidebarOpen ? "md:pl-[256px]" : "md:pl-[72px]"
-      )}>
-        {/* Dynamic Header */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 md:px-8 h-16 flex items-center justify-between gap-3">
-           <div className="flex items-center gap-3 min-w-0">
-              {/* Hamburger Toggle on Mobile */}
-              <button 
-                onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-                aria-label="Toggle sidebar menu"
-                className="md:hidden h-9 w-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-800 hover:text-slate-950 hover:bg-slate-50 transition-colors cursor-pointer shrink-0"
-              >
-                <Icons.Menu className="h-4 w-4" />
-              </button>
-              <h2 className="text-base md:text-lg font-semibold tracking-tight text-slate-900 truncate">
+      <main
+        className={cn(
+          'flex-1 transition-all duration-200 min-h-screen min-w-0 overflow-x-clip pb-16 md:pb-0 bg-[#F7F6F2]',
+          isSidebarOpen ? 'md:pl-[244px]' : 'md:pl-[72px]'
+        )}
+      >
+        {/* Sleek Socmatix-Style Top Header */}
+        <header className="sticky top-0 z-30 bg-[#F7F6F2]/95 backdrop-blur-xs border-b border-[#E8E6E1] px-3 sm:px-4 md:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Left: Mobile Menu + Icon & Page Title */}
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+              aria-label="Toggle sidebar menu"
+              className="md:hidden h-9 w-9 rounded-xl bg-white border border-[#E6E4DD] flex items-center justify-center text-slate-800 hover:text-slate-950 hover:bg-[#EEEDE8] transition-colors cursor-pointer shrink-0"
+            >
+              <Icons.Menu className="h-4 w-4" />
+            </button>
+            <div className="flex items-center gap-2 min-w-0">
+              <Icons.Home className="h-4 w-4 text-slate-700 shrink-0 hidden sm:block" strokeWidth={2} />
+              <h2 className="text-sm sm:text-base md:text-lg font-bold tracking-tight text-slate-950 truncate">
                 {activeMenuItemLabel}
               </h2>
-           </div>
-           <div className="flex items-center gap-2 md:gap-3 shrink-0">
-              {/* Unified Notification Center */}
-              <div className="relative">
-                <button
-                  onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
-                  aria-label="Notifications"
-                  className="relative h-9 w-9 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 hover:text-slate-950 transition-colors bg-white flex items-center justify-center cursor-pointer"
-                  title="Notifications"
-                >
-                  <Icons.Bell className="h-4 w-4" />
-                  {inAppNotifications.some(n => !n.read) && (
-                    <span className="absolute -top-1 -right-1 bg-emerald-600 text-white text-[10px] font-bold h-4 min-w-[16px] px-1 rounded-full flex items-center justify-center border border-white tabular-nums">
-                      {inAppNotifications.filter(n => !n.read).length}
-                    </span>
-                  )}
-                </button>
+            </div>
+          </div>
 
-                {/* Notifications Panel Dropdown */}
-                {isNotificationsOpen && (
-                  <>
-                    <div className="fixed inset-0 z-40" onClick={() => setIsNotificationsOpen(false)} />
-                    <div className="absolute right-0 mt-2 w-72 md:w-96 bg-white rounded-lg border border-slate-200 shadow-md z-50 p-4 overflow-hidden max-h-[450px] flex flex-col">
-                      <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                        <div className="flex items-center gap-2">
-                          <Icons.Bell className="h-4 w-4 text-slate-900" />
-                          <h4 className="text-xs font-semibold text-slate-900 uppercase tracking-wider">Notifications</h4>
-                        </div>
-                        <div className="flex gap-3">
-                          {inAppNotifications.length > 0 && (
-                            <button 
-                              onClick={() => setInAppNotifications(prev => prev.map(n => ({ ...n, read: true })))}
-                              className="text-xs font-semibold text-slate-700 hover:text-slate-950 hover:underline cursor-pointer"
-                            >
-                              Mark read
-                            </button>
-                          )}
-                          <button 
-                            onClick={() => setInAppNotifications([])}
-                            className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
-                          >
-                            Clear all
-                          </button>
-                        </div>
-                      </div>
+          {/* Center: Sleek Pill Quick Search Bar (Socmatix style) */}
+          <div className="hidden md:flex flex-1 max-w-xs lg:max-w-sm mx-4">
+            <button
+              type="button"
+              onClick={() => setActiveMenu('bookings')}
+              className="w-full h-9 px-3.5 rounded-full bg-white border border-[#E6E4DD] hover:border-slate-300 shadow-2xs flex items-center justify-between gap-2 text-xs text-slate-500 transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Icons.Sparkles className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <span className="truncate">Quick search booking, band...</span>
+              </span>
+              <span className="text-[11px] font-medium text-slate-400 shrink-0">⌘K</span>
+            </button>
+          </div>
 
-                      {/* Permission status prompt inside center */}
-                      {!notificationPermissionGranted && (
-                        <div className="mt-3 p-3 bg-slate-50 border border-slate-200 rounded-md text-center">
-                          <p className="text-xs text-slate-700 font-medium mb-2">Enable Push Alerts for instant booking updates.</p>
-                          <button
-                            onClick={requestNotificationPermission}
-                            className="w-full bg-primary text-white text-xs font-semibold py-1.5 rounded-md hover:bg-primary-hover transition-colors cursor-pointer"
-                          >
-                            Enable System Notifications
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Notification list */}
-                      <div className="mt-3 overflow-y-auto space-y-2 max-h-[260px] flex-1 pr-1">
-                        {inAppNotifications.length === 0 ? (
-                          <div className="py-6 text-center text-slate-600">
-                            <Icons.Inbox className="h-7 w-7 mx-auto text-slate-400 mb-2" />
-                            <p className="text-xs font-semibold text-slate-700">No notifications yet.</p>
-                            <p className="text-xs font-normal text-slate-600 mt-0.5">Real-time alerts appear here when clients book.</p>
-                          </div>
-                        ) : (
-                          inAppNotifications.map(notification => (
-                            <div 
-                              key={notification.id}
-                              className={cn(
-                                "p-3 rounded-md border text-left transition-colors cursor-pointer",
-                                notification.read ? "bg-slate-50 border-slate-200" : "bg-white border-slate-300"
-                              )}
-                              onClick={() => {
-                                setInAppNotifications(prev => prev.map(n => n.id === notification.id ? { ...n, read: true } : n));
-                                setActiveMenu(notification.url.includes('inquiries') ? 'inquiries' : 'bookings');
-                                setIsNotificationsOpen(false);
-                              }}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <h5 className="text-xs font-semibold text-slate-900 leading-tight">{notification.title}</h5>
-                                {!notification.read && <span className="h-2 w-2 rounded-full bg-primary shrink-0 mt-1" />}
-                              </div>
-                              <p className="text-xs text-slate-600 font-normal mt-1 leading-normal">{notification.body}</p>
-                              <span className="text-[11px] text-slate-500 font-medium mt-1.5 block tabular-nums">
-                                {new Date(notification.createdAt).toLocaleTimeString()}
-                              </span>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* Quick + Write CTA — routes straight to Bookings filtered to Pending Write */}
-              {(canAccessMenu('bookings', currentUserProfile?.role, currentUserProfile?.email) ||
-                canAccessMenu('nfc-write', currentUserProfile?.role, currentUserProfile?.email)) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBookingInitialNfcFilter('not_written');
-                    setBookingNfcFilterToken((t) => t + 1);
-                    setExpandedMenu('operations');
-                    setActiveMenu('bookings');
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-slate-300 hover:bg-slate-50 transition-colors cursor-pointer"
-                  title="Show Bookings Pending NFC Write"
-                >
-                  <Icons.Plus className="h-3.5 w-3.5 text-slate-600" />
-                  <span>Write</span>
-                </button>
-              )}
-
-              {/* PWA Install CTA */}
-              <PWAInstallButton compact />
-
-              <button
-                onClick={handleLogout}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-600 text-xs font-medium hover:text-slate-950 hover:bg-slate-100 transition-colors cursor-pointer"
-                title="Sign out"
+          {/* Right: Sleek Action Pills + Bell + Avatar */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Compact Role Switcher on Mobile/Tablet */}
+            {canSwitchRoleView && availableRoleViews.length > 1 && (
+              <select
+                aria-label="Switch Role Home View"
+                value={effectiveRole}
+                onChange={(e) => {
+                  const next = e.target.value as NormalizedRole;
+                  setViewAsRole(next === realRole ? null : next);
+                  setShowClassicDashboard(false);
+                  setActiveMenu(getDefaultMenuForRole(next, currentUserProfile?.email) as MenuId);
+                }}
+                className="h-8 max-w-[118px] sm:max-w-none truncate rounded-full border border-[#E6E4DD] bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none focus:border-slate-900 shadow-2xs"
               >
-                <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Sign out</span>
-              </button>
-              <div className="h-8 w-8 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs font-semibold overflow-hidden shrink-0">
-                {(currentUserProfile?.photoURL || auth.currentUser?.photoURL) ? (
-                  <img
-                    src={currentUserProfile?.photoURL || auth.currentUser?.photoURL || ''}
-                    alt={currentUserProfile?.displayName || auth.currentUser?.email || 'User'}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
-                  />
+                {availableRoleViews.map((rv) => (
+                  <option key={rv.id} value={rv.id}>
+                    Role: {rv.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Offline Queue Sync Pill */}
+            {(!isAdminOnline || offlinePendingCount > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isAdminOnline && offlinePendingCount > 0) {
+                    syncOfflineOpsNow();
+                  }
+                }}
+                disabled={!isAdminOnline || isOfflineSyncing}
+                className={cn(
+                  'inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-semibold tabular-nums transition-colors',
+                  !isAdminOnline
+                    ? 'bg-red-50 text-red-700 border-red-200 cursor-default'
+                    : 'bg-white text-slate-900 border-[#E6E4DD] hover:bg-[#EEEDE8] cursor-pointer'
+                )}
+              >
+                {!isAdminOnline ? (
+                  <Icons.WifiOff className="h-3.5 w-3.5 text-red-600" />
                 ) : (
-                  <span>
-                    {(currentUserProfile?.displayName || auth.currentUser?.email || 'CB')
-                      .trim()
-                      .slice(0, 2)
-                      .toUpperCase()}
+                  <Icons.RefreshCw className={cn('h-3.5 w-3.5 text-[#0F766E]', isOfflineSyncing && 'animate-spin')} />
+                )}
+                <span>
+                  {!isAdminOnline
+                    ? offlinePendingCount > 0
+                      ? `Offline · ${offlinePendingCount}`
+                      : 'Offline'
+                    : isOfflineSyncing
+                    ? 'Syncing...'
+                    : `Sync ${offlinePendingCount}`}
+                </span>
+              </button>
+            )}
+
+            {/* Install App Pill */}
+            <div className="hidden sm:block">
+              <PWAInstallButton compact />
+            </div>
+
+            {/* + Write Pill */}
+            <button
+              type="button"
+              onClick={() => {
+                setBookingInitialNfcFilter('not_written');
+                setBookingNfcFilterToken((t) => t + 1);
+                setActiveMenu('bookings');
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-white hover:bg-[#EEEDE8] border border-[#E6E4DD] text-xs font-semibold text-slate-800 shadow-2xs transition-colors cursor-pointer"
+            >
+              <Icons.Plus className="h-3.5 w-3.5 text-slate-600" />
+              <span>Write Band</span>
+            </button>
+
+            {/* Scan & Redeem Pill */}
+            <button
+              type="button"
+              onClick={() => setActiveMenu('nfc-station')}
+              className="hidden lg:inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-white hover:bg-[#EEEDE8] border border-[#E6E4DD] text-xs font-semibold text-slate-800 shadow-2xs transition-colors cursor-pointer"
+            >
+              <Icons.ScanLine className="h-3.5 w-3.5 text-[#0F766E]" />
+              <span>Scan &amp; Redeem</span>
+            </button>
+
+            {/* Primary Dark Pill: + Booking */}
+            <button
+              type="button"
+              onClick={() => setActiveMenu('bookings')}
+              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            >
+              <Icons.CalendarPlus className="h-3.5 w-3.5" />
+              <span>Bookings</span>
+            </button>
+
+            {/* Unified Notification Center */}
+            <div className="relative">
+              <button
+                onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
+                aria-label="Notifications"
+                className="relative h-8 w-8 rounded-full border border-[#E6E4DD] hover:bg-[#EEEDE8] text-slate-700 hover:text-slate-950 transition-colors bg-white flex items-center justify-center cursor-pointer shadow-2xs"
+                title="Notifications"
+              >
+                <Icons.Bell className="h-4 w-4" />
+                {inAppNotifications.some((n) => !n.read) && (
+                  <span className="absolute -top-1 -right-1 bg-emerald-600 text-white text-[10px] font-bold h-4 min-w-[16px] px-1 rounded-full flex items-center justify-center border border-white tabular-nums">
+                    {inAppNotifications.filter((n) => !n.read).length}
                   </span>
                 )}
-              </div>
-           </div>
+              </button>
+
+              {isNotificationsOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setIsNotificationsOpen(false)} />
+                  <div className="absolute right-0 mt-2 w-72 md:w-96 bg-white rounded-2xl border border-[#E6E4DD] shadow-lg z-50 p-4 overflow-hidden max-h-[450px] flex flex-col">
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+                      <div className="flex items-center gap-2">
+                        <Icons.Bell className="h-4 w-4 text-slate-900" />
+                        <h4 className="text-xs font-semibold text-slate-900 uppercase tracking-wider">Notifications</h4>
+                      </div>
+                      <div className="flex gap-3">
+                        {inAppNotifications.length > 0 && (
+                          <button
+                            onClick={() => setInAppNotifications((prev) => prev.map((n) => ({ ...n, read: true })))}
+                            className="text-xs font-semibold text-slate-700 hover:text-slate-950 hover:underline cursor-pointer"
+                          >
+                            Mark read
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setInAppNotifications([])}
+                          className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                        >
+                          Clear all
+                        </button>
+                      </div>
+                    </div>
+
+                    {!notificationPermissionGranted && (
+                      <div className="mt-3 p-3 bg-[#F7F6F2] border border-[#E6E4DD] rounded-xl text-center">
+                        <p className="text-xs text-slate-700 font-medium mb-2">Enable Push Alerts for instant booking updates.</p>
+                        <button
+                          onClick={requestNotificationPermission}
+                          className="w-full bg-slate-950 text-white text-xs font-semibold py-1.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          Enable System Notifications
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="mt-3 overflow-y-auto space-y-2 max-h-[260px] flex-1 pr-1">
+                      {inAppNotifications.length === 0 ? (
+                        <div className="py-6 text-center text-slate-600">
+                          <Icons.Inbox className="h-7 w-7 mx-auto text-slate-400 mb-2" />
+                          <p className="text-xs font-semibold text-slate-700">No notifications yet.</p>
+                          <p className="text-xs font-normal text-slate-600 mt-0.5">Real-time alerts appear here when clients book.</p>
+                        </div>
+                      ) : (
+                        inAppNotifications.map((notification) => (
+                          <div
+                            key={notification.id}
+                            className={cn(
+                              'p-3 rounded-xl border text-left transition-colors cursor-pointer',
+                              notification.read ? 'bg-[#F7F6F2] border-[#E6E4DD]' : 'bg-white border-slate-300'
+                            )}
+                            onClick={() => {
+                              setInAppNotifications((prev) =>
+                                prev.map((n) => (n.id === notification.id ? { ...n, read: true } : n))
+                              );
+                              setActiveMenu(notification.url.includes('inquiries') ? 'inquiries' : 'bookings');
+                              setIsNotificationsOpen(false);
+                            }}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <h5 className="text-xs font-semibold text-slate-900 leading-tight">{notification.title}</h5>
+                              {!notification.read && <span className="h-2 w-2 rounded-full bg-[#0F766E] shrink-0 mt-1" />}
+                            </div>
+                            <p className="text-xs text-slate-600 font-normal mt-1 leading-normal">{notification.body}</p>
+                            <span className="text-[11px] text-slate-500 font-medium mt-1.5 block tabular-nums">
+                              {new Date(notification.createdAt).toLocaleTimeString()}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* User Avatar Circle */}
+            <button
+              type="button"
+              onClick={() => setActiveMenu('company-profile')}
+              className="h-8 w-8 rounded-full bg-slate-950 text-white text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer overflow-hidden"
+              title={currentUserProfile?.displayName || currentUserProfile?.email || 'Account'}
+            >
+              {currentUserProfile?.photoURL ? (
+                <img
+                  src={currentUserProfile.photoURL}
+                  alt=""
+                  className="h-full w-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                (currentUserProfile?.displayName || currentUserProfile?.email || 'C').charAt(0).toUpperCase()
+              )}
+            </button>
+          </div>
         </header>
 
-        <div className="p-4 md:p-8">
-          {/* Dashboard View — Postomation Operational Mode for Staff, Partner Portal for Supplier/Agent */}
+        <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
+          {/* Sleek Sub-Tab Navigation for Consolidated Menu Sections (Zero Duplicated Sidebar Menus) */}
+          {(() => {
+            const subTabGroups: Array<{
+              match: string[];
+              tabs: Array<{ id: MenuId; label: string; badge?: number }>;
+            }> = [
+              {
+                match: ['nfc-bands', 'nfc-activity'],
+                tabs: [
+                  { id: 'nfc-bands', label: 'Band Stock, Collect & Clear' },
+                  { id: 'nfc-activity', label: 'Scan & Lifecycle Logs' },
+                ],
+              },
+              {
+                match: ['users-customers', 'inquiries', 'tickets', 'plugin-crm'],
+                tabs: [
+                  { id: 'users-customers', label: 'Guest List' },
+                  {
+                    id: 'inquiries',
+                    label: 'Trip Inquiries',
+                    badge: inquiries.filter((i) => i.status === 'new').length || undefined,
+                  },
+                  { id: 'tickets', label: 'Support Tickets' },
+                  { id: 'plugin-crm', label: 'CRM Directory' },
+                ],
+              },
+              {
+                match: ['analytics', 'google-analytics'],
+                tabs: [
+                  { id: 'analytics', label: 'Executive & Channel Summary' },
+                  { id: 'google-analytics', label: 'Traffic & Revenue Charts' },
+                ],
+              },
+              {
+                match: [
+                  'all-tours',
+                  'tours',
+                  'inventory-manager',
+                  'inventory-activities',
+                  'inventory-meals',
+                  'inventory-rentals',
+                  'inventory-merchandise',
+                  'categories',
+                  'tour-types',
+                  'locations',
+                  'labels',
+                  'addons',
+                  'transports',
+                  'timeslots',
+                ],
+                tabs: [
+                  { id: 'all-tours', label: 'Tours & Redeemable Products' },
+                  { id: 'categories', label: 'Categories' },
+                  { id: 'locations', label: 'Locations' },
+                  { id: 'transports', label: 'Transports' },
+                  { id: 'addons', label: 'Global Add-Ons' },
+                  { id: 'timeslots', label: 'Time Slots' },
+                ],
+              },
+              {
+                match: ['plugin-accounting', 'reports', 'coupons'],
+                tabs: [
+                  { id: 'plugin-accounting', label: 'Accounting Ledger' },
+                  { id: 'reports', label: 'Revenue Reports' },
+                  { id: 'coupons', label: 'Promo Coupons' },
+                ],
+              },
+              {
+                match: ['blog', 'pages', 'popups-manager', 'reviews', 'ai-hub'],
+                tabs: [
+                  { id: 'blog', label: 'Blog Articles' },
+                  { id: 'pages', label: 'Static Pages' },
+                  { id: 'popups-manager', label: 'Promo Popups' },
+                  { id: 'reviews', label: 'Guest Reviews' },
+                  { id: 'ai-hub', label: 'FAQ Hub' },
+                ],
+              },
+              {
+                match: [
+                  'users',
+                  'users-admins',
+                  'users-suppliers',
+                  'users-agents',
+                  'suppliers',
+                  'agents',
+                  'guides',
+                  'access-roles',
+                  'company-profile',
+                ],
+                tabs: [
+                  { id: 'users-admins', label: 'Staff & Accounts' },
+                  { id: 'guides', label: 'Guides & Crew' },
+                  { id: 'suppliers', label: 'Suppliers' },
+                  { id: 'agents', label: 'Travel Agents' },
+                  { id: 'access-roles', label: 'Access Roles (RBAC)' },
+                  { id: 'company-profile', label: 'Company Profile' },
+                ],
+              },
+              {
+                match: [
+                  'general-settings',
+                  'payment-settings',
+                  'communication',
+                  'plugin-marketplace',
+                  'enterprise-plugins',
+                  'backup',
+                ],
+                tabs: [
+                  { id: 'general-settings', label: 'General & Currency' },
+                  { id: 'payment-settings', label: 'Payment Gateways' },
+                  { id: 'communication', label: 'Email & WhatsApp' },
+                  { id: 'plugin-marketplace', label: 'Modules' },
+                  { id: 'backup', label: 'Backup & Reset' },
+                ],
+              },
+            ];
+
+            const activeGroup = subTabGroups.find((g) => g.match.includes(activeMenu));
+            if (!activeGroup) return null;
+
+            return (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                {activeGroup.tabs.map((tab) => {
+                  const isTabActive =
+                    activeMenu === tab.id ||
+                    (tab.id === 'all-tours' &&
+                      [
+                        'all-tours',
+                        'tours',
+                        'inventory-manager',
+                        'inventory-activities',
+                        'inventory-meals',
+                        'inventory-rentals',
+                        'inventory-merchandise',
+                      ].includes(activeMenu)) ||
+                    (tab.id === 'users-admins' &&
+                      ['users', 'users-admins', 'users-suppliers', 'users-agents'].includes(activeMenu));
+
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveMenu(tab.id)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
+                        isTabActive
+                          ? 'bg-slate-950 text-white shadow-2xs'
+                          : 'bg-white text-slate-600 border border-[#E6E4DD] hover:bg-[#EAE8E1] hover:text-slate-950'
+                      )}
+                    >
+                      <span>{tab.label}</span>
+                      {typeof tab.badge === 'number' && tab.badge > 0 && (
+                        <span
+                          className={cn(
+                            'px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums',
+                            isTabActive ? 'bg-white/20 text-white' : 'bg-[#EEEDE8] text-slate-800'
+                          )}
+                        >
+                          {tab.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {/* Operational Dashboard View ("Today") */}
           {activeMenu === 'dashboard' &&
             currentUserProfile?.role !== 'supplier' &&
             currentUserProfile?.role !== 'agent' && (
-              <OperationalDashboard
-                bookings={bookings}
-                tours={tours}
-                users={users}
-                wristbands={wristbands}
-                productsCount={globalAddOns.length + globalTransports.length}
-                currentUserProfile={currentUserProfile}
-                pendingDeleteRequests={pendingDeleteRequests}
-                onNavigate={(menuId, opts) => {
-                  if (menuId === 'nfc-write') {
-                    if (opts?.bookingId) {
-                      setBookingAutoWriteId(opts.bookingId);
-                    } else {
-                      setBookingInitialNfcFilter('not_written');
-                      setBookingNfcFilterToken((t) => t + 1);
+              showClassicDashboard ? (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => setShowClassicDashboard(false)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white border border-[#E6E4DD] text-xs font-semibold text-slate-800 hover:bg-[#EEEDE8] transition-colors cursor-pointer"
+                    >
+                      <Icons.ArrowLeft className="h-3.5 w-3.5" />
+                      <span>Back to Operational Dashboard</span>
+                    </button>
+                  </div>
+                  <OperationalDashboard
+                    bookings={bookings}
+                    tours={tours}
+                    users={users}
+                    wristbands={wristbands}
+                    productsCount={globalAddOns.length + globalTransports.length}
+                    currentUserProfile={currentUserProfile}
+                    pendingDeleteRequests={pendingDeleteRequests}
+                    onNavigate={(menuId, opts) => {
+                      if (menuId === 'nfc-write') {
+                        if (opts?.bookingId) {
+                          setBookingAutoWriteId(opts.bookingId);
+                        } else {
+                          setBookingInitialNfcFilter('not_written');
+                          setBookingNfcFilterToken((t) => t + 1);
+                        }
+                        setActiveMenu('bookings');
+                        return;
+                      }
+                      setActiveMenu(menuId as MenuId);
+                    }}
+                  />
+                </div>
+              ) : (
+                <RoleHomeWorkspaces
+                  effectiveRole={effectiveRole}
+                  realRole={realRole}
+                  bookings={bookings}
+                  tours={tours}
+                  users={users}
+                  wristbands={wristbands}
+                  pendingDeleteRequests={pendingDeleteRequests}
+                  currentUserProfile={currentUserProfile}
+                  onOpenClassicSummary={() => setActiveMenu('analytics')}
+                  onNavigate={(menuId, opts) => {
+                    if (menuId === 'plugin-pos' && opts?.bandId) {
+                      setPosPreselectedBandId(opts.bandId);
+                      setActiveMenu('plugin-pos');
+                      return;
                     }
-                    setExpandedMenu('operations');
-                    setActiveMenu('bookings');
-                    return;
-                  }
-                  if (menuId.startsWith('nfc-')) setExpandedMenu('nfc-hub');
-                  else if (menuId === 'bookings' || menuId === 'schedule') setExpandedMenu('operations');
-                  else if (menuId === 'all-tours' || menuId === 'tours') setExpandedMenu('tours-group');
-                  else if (menuId.startsWith('inventory-')) setExpandedMenu('products-group');
-                  else if (menuId === 'plugin-accounting' || menuId === 'payouts') setExpandedMenu('finance');
-                  else if (menuId === 'plugin-crm') setExpandedMenu('support-crm');
-                  else if (menuId.startsWith('users') || menuId === 'access-roles') setExpandedMenu('user-management');
-                  else if (menuId === 'general-settings') setExpandedMenu('settings-group');
-                  else if (menuId === 'system-logs') setExpandedMenu(null);
-                  setActiveMenu(menuId as MenuId);
-                }}
-              />
+                    if (menuId === 'nfc-write') {
+                      if (opts?.bookingId) {
+                        setBookingAutoWriteId(opts.bookingId);
+                      } else {
+                        setBookingInitialNfcFilter('not_written');
+                        setBookingNfcFilterToken((t) => t + 1);
+                      }
+                      setActiveMenu('bookings');
+                      return;
+                    }
+                    setActiveMenu(menuId as MenuId);
+                  }}
+                />
+              )
             )}
+
+          {activeMenu === 'field-addons' && (
+            <RoleHomeWorkspaces
+              effectiveRole="field"
+              realRole={realRole}
+              fieldSection="addons"
+              bookings={bookings}
+              tours={tours}
+              users={users}
+              wristbands={wristbands}
+              pendingDeleteRequests={pendingDeleteRequests}
+              currentUserProfile={currentUserProfile}
+              onNavigate={(menuId) => {
+                setActiveMenu(menuId as MenuId);
+              }}
+            />
+          )}
 
           {activeMenu === 'dashboard' &&
             (currentUserProfile?.role === 'supplier' || currentUserProfile?.role === 'agent') && (
             <div className="space-y-6 md:space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                  <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
                     {currentUserProfile?.role === 'supplier' ? 'Supplier Dashboard' : 'Agent Portal'}
                   </h1>
                   <p className="text-sm text-slate-500 mt-0.5">Daily performance & operations briefing across Caspla Bali Group.</p>
@@ -9755,49 +10466,39 @@ export default function Admin() {
             </div>
           )}
 
-          {/* Tour List View */}
-          {activeMenu === 'all-tours' && (
-            <div className="space-y-6">
-              {tourSupplierFilter && (
-                <div className="bg-orange-50 border border-orange-100 p-4 rounded-xl flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="h-8 w-8 bg-orange-100 rounded-full flex items-center justify-center text-primary">
-                      <Icons.Users className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-black text-orange-800 uppercase tracking-widest">Supplier Filter Active</p>
-                      <p className="text-sm font-bold text-primary">{users.find(u => u.uid === tourSupplierFilter)?.displayName || 'Unknown Supplier'}</p>
-                    </div>
-                  </div>
-                  <button 
-                    onClick={() => setTourSupplierFilter(null)}
-                    className="px-4 py-2 bg-white text-primary rounded-lg text-[10px] font-black uppercase tracking-widest hover:bg-primary hover:text-white transition-all shadow-sm"
-                  >
-                    Clear Filter
-                  </button>
-                </div>
-              )}
-              <TourListing 
-                tours={tourSupplierFilter ? tours.filter(t => t.supplierId === tourSupplierFilter) : tours}
-                categories={categories}
-                handleEdit={handleEdit}
-                handleDelete={handleDelete}
-                handleCloneTour={handleCloneTour}
-                resetForm={resetForm}
-                setActiveMenu={setActiveMenu}
-              />
-            </div>
-          )}
+          {/* Tour & Products Unified View handled below */}
 
-          {/* Meta Management (Categories, Types, Locations) */}
+          {/* System Overview (Executive System Dashboard vs Performance Charts) */}
           {activeMenu === 'analytics' && (
-            <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-              <AnalyticsManager bookings={bookings} tours={tours} />
+            <div className="space-y-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
+              <OperationalDashboard
+                bookings={bookings}
+                tours={tours}
+                users={users}
+                wristbands={wristbands}
+                productsCount={globalAddOns.length + globalTransports.length}
+                currentUserProfile={currentUserProfile}
+                pendingDeleteRequests={pendingDeleteRequests}
+                onNavigate={(menuId, opts) => {
+                  if (menuId === 'nfc-write') {
+                    if (opts?.bookingId) {
+                      setBookingAutoWriteId(opts.bookingId);
+                    } else {
+                      setBookingInitialNfcFilter('not_written');
+                      setBookingNfcFilterToken((t) => t + 1);
+                    }
+                    setActiveMenu('bookings');
+                    return;
+                  }
+                  setActiveMenu(menuId as MenuId);
+                }}
+              />
             </div>
           )}
 
           {activeMenu === 'google-analytics' && (
             <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
+              <AnalyticsManager bookings={bookings} tours={tours} />
               <GoogleAnalytics />
             </div>
           )}
@@ -9975,6 +10676,7 @@ export default function Admin() {
                  bookings={bookings}
                  users={users}
                  wristbands={wristbands}
+                 activeBookingsOnly={effectiveRole === 'reservation'}
                  onOpenBooking={(booking) => {
                    setGlobalSelectedBooking(booking);
                    setOriginalBooking(booking);
@@ -9985,65 +10687,12 @@ export default function Admin() {
           )}
           {activeMenu === 'access-roles' && (
             <div className="space-y-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                <div className="bg-white p-6 md:p-8 rounded-[24px] border border-[#EEF2F6] shadow-2xs relative overflow-hidden">
-                    <div className="relative z-10">
-                      <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-                        <div className="flex items-center gap-3.5">
-                          <div className="h-12 w-12 rounded-2xl bg-[#FDF4EF] text-[#C2410C] flex items-center justify-center shrink-0">
-                            <Icons.ShieldAlert className="h-6 w-6" />
-                          </div>
-                          <div>
-                            <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Access Control &amp; Staff Roles</h2>
-                            <p className="text-xs sm:text-sm text-slate-500">6 operational staff roles plus partner accounts. All delete operations require Manager or Boss approval.</p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setActiveMenu('users-admins')}
-                          className="px-4 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <span>Assign User Roles</span>
-                          <Icons.ArrowRight className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {STAFF_ROLES_META.map((roleMeta) => (
-                          <div
-                            key={roleMeta.value}
-                            className="flex flex-col p-5 bg-[#FAFBFD] rounded-2xl border border-[#EEF2F6] hover:border-[#F5D0BE] transition-colors"
-                          >
-                            <div className="flex items-center justify-between gap-2 mb-3">
-                              <span className={cn('px-2.5 py-1 rounded-full text-[11px] font-bold', roleMeta.badgeClass)}>
-                                {roleMeta.label}
-                              </span>
-                              <span className="text-[11px] text-slate-400 tabular-nums">
-                                {users.filter((u) => normalizeRole(u.role, u.email) === roleMeta.value).length} users
-                              </span>
-                            </div>
-                            <p className="text-xs text-slate-600 mb-3 leading-relaxed">
-                              {roleMeta.description}
-                            </p>
-                            <div className="space-y-1.5 mt-auto">
-                              {roleMeta.permissions.map((perm, idx) => (
-                                <div key={idx} className="flex items-start gap-2 text-xs text-slate-700">
-                                  <Icons.CheckCircle2 className="h-3.5 w-3.5 text-[#C2410C] shrink-0 mt-0.5" />
-                                  <span>{perm}</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="mt-6 p-4 bg-amber-50/70 rounded-2xl border border-amber-200/80 flex items-start gap-3">
-                        <Icons.ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-                        <p className="text-xs text-amber-900 leading-relaxed">
-                          <span className="font-bold">Delete Governance Policy:</span> Direct deletion is restricted exclusively to <span className="font-bold">Boss (Superadmin)</span> and <span className="font-bold">Manager</span>. Delete attempts from Reservation, Field, Accounting, or Tour Operation automatically create an approval request in <span className="font-bold">System Logs &amp; Approvals</span>, and every system action is logged for Manager and Boss audit.
-                        </p>
-                      </div>
-                    </div>
-                </div>
+              <RbacRoleManager
+                users={users}
+                currentUserProfile={currentUserProfile}
+                onOpenUserDirectory={() => setActiveMenu('users-admins')}
+                onRbacMatrixUpdated={() => setRbacVersion((v) => v + 1)}
+              />
             </div>
           )}
           {activeMenu === 'system-logs' && canReadSystemLogs && (
@@ -10118,6 +10767,17 @@ export default function Admin() {
               onRequestDelete={setPendingDeleteTarget}
             />
           )}
+          {activeMenu === 'restaurant-fnb' && (
+            <RestaurantFnbHub
+              wristbands={wristbands}
+              canDirectDelete={canDirectDelete(effectiveRole, currentUserProfile?.email)}
+            />
+          )}
+          {activeMenu === 'fixed-assets' && (
+            <FixedAssetsDepreciation
+              canDirectDelete={canDirectDelete(effectiveRole, currentUserProfile?.email)}
+            />
+          )}
           {activeMenu === 'plugin-crm' && (
             <CRMPlugin bookings={bookings} tours={tours} inquiries={inquiries} />
           )}
@@ -10128,6 +10788,7 @@ export default function Admin() {
             <RedeemTopUpStation
               bookings={bookings}
               wristbands={wristbands}
+              effectiveRole={effectiveRole}
               onNavigateToWrite={(bookingId, uid) => {
                 if (uid) setNfcTargetPhysicalBandId(uid);
                 if (bookingId) setBookingAutoWriteId(bookingId);
@@ -10140,22 +10801,28 @@ export default function Admin() {
             <NfcWriteView
               bookings={bookings}
               wristbands={wristbands}
+              effectiveRole={effectiveRole}
               initialBookingId={nfcTargetBookingId || undefined}
               initialSlotIndex={nfcTargetSlotIndex}
               initialPhysicalBandId={nfcTargetPhysicalBandId || undefined}
               onWriteRecorded={() => setNfcTargetPhysicalBandId('')}
-              onNavigateToRead={(bookingId, uid) => {
-                if (bookingId) setNfcTargetBookingId(bookingId);
-                if (uid) setNfcTargetUid(uid);
-                setExpandedMenu('nfc-hub');
-                setActiveMenu('nfc-read');
-              }}
+              onNavigateToRead={
+                effectiveRole === 'reservation'
+                  ? undefined
+                  : (bookingId, uid) => {
+                      if (bookingId) setNfcTargetBookingId(bookingId);
+                      if (uid) setNfcTargetUid(uid);
+                      setExpandedMenu('nfc-hub');
+                      setActiveMenu('nfc-read');
+                    }
+              }
             />
           )}
           {activeMenu === 'nfc-read' && (
             <NfcReadView
               bookings={bookings}
               wristbands={wristbands}
+              effectiveRole={effectiveRole}
               initialBookingId={nfcTargetBookingId || undefined}
               initialUid={nfcTargetUid || undefined}
               initialSlotIndex={nfcTargetSlotIndex}
@@ -10197,6 +10864,7 @@ export default function Admin() {
               bookings={bookings}
               wristbands={wristbands}
               currentUserProfile={currentUserProfile}
+              effectiveRole={effectiveRole}
               onRequestDelete={setPendingDeleteTarget}
               onAssignBandToWrite={(bandId) => {
                 setNfcTargetPhysicalBandId(bandId);
@@ -10205,30 +10873,40 @@ export default function Admin() {
                 setExpandedMenu('operations');
                 setActiveMenu('bookings');
               }}
-              onOpenBandInReader={(bandBookingIdOrUid) => {
-                const suffixMatch = bandBookingIdOrUid.match(/^(.*)-(A\d+|C\d+)$/i);
-                if (suffixMatch) {
-                  setNfcTargetBookingId(suffixMatch[1]);
-                  setNfcTargetUid(bandBookingIdOrUid);
-                } else {
-                  setNfcTargetBookingId('');
-                  setNfcTargetUid(bandBookingIdOrUid);
-                }
-                setExpandedMenu('nfc-hub');
-                setActiveMenu('nfc-read');
-              }}
+              onOpenBandInReader={
+                effectiveRole === 'reservation'
+                  ? undefined
+                  : (bandBookingIdOrUid) => {
+                      const suffixMatch = bandBookingIdOrUid.match(/^(.*)-(A\d+|C\d+)$/i);
+                      if (suffixMatch) {
+                        setNfcTargetBookingId(suffixMatch[1]);
+                        setNfcTargetUid(bandBookingIdOrUid);
+                      } else {
+                        setNfcTargetBookingId('');
+                        setNfcTargetUid(bandBookingIdOrUid);
+                      }
+                      setExpandedMenu('nfc-hub');
+                      setActiveMenu('nfc-read');
+                    }
+              }
             />
           )}
           {activeMenu === 'plugin-rfid' && (
             <RFIDPlugin bookings={bookings} />
           )}
           {activeMenu === 'plugin-pos' && (
-            <POSPlugin tours={tours} />
+            <POSPlugin
+              tours={tours}
+              initialBandId={posPreselectedBandId}
+              onClearInitialBand={() => setPosPreselectedBandId('')}
+            />
           )}
           {activeMenu === 'plugin-ota' && (
             <OTAPlugin bookings={bookings} tours={tours} />
           )}
-          {(activeMenu === 'inventory-manager' ||
+          {(activeMenu === 'all-tours' ||
+            activeMenu === 'tours' ||
+            activeMenu === 'inventory-manager' ||
             activeMenu === 'inventory-activities' ||
             activeMenu === 'inventory-meals' ||
             activeMenu === 'inventory-rentals' ||
@@ -10236,6 +10914,16 @@ export default function Admin() {
             <InventoryManager
               currentUserProfile={currentUserProfile}
               onRequestDelete={setPendingDeleteTarget}
+              autoCreateNew={activeMenu === 'tours'}
+              tourSupplierFilter={tourSupplierFilter}
+              onClearSupplierFilter={() => setTourSupplierFilter(null)}
+              categories={categories}
+              locations={locations}
+              tourTypes={tourTypes}
+              labels={labels}
+              globalAddOns={globalAddOns}
+              globalTransports={globalTransports}
+              suppliers={users.filter((u) => u.role === 'supplier')}
               initialTab={
                 activeMenu === 'inventory-meals'
                   ? 'meals'
@@ -10243,1644 +10931,12 @@ export default function Admin() {
                   ? 'rentals'
                   : activeMenu === 'inventory-merchandise'
                   ? 'merchandise'
-                  : 'activities'
+                  : activeMenu === 'inventory-activities'
+                  ? 'activities'
+                  : 'tours'
               }
             />
           )}
-          {/* Add/Edit Tour View */}
-          {activeMenu === 'tours' && (
-            <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4 bg-white p-3 sm:p-4 rounded-[10px] border border-gray-100 shadow-xs">
-                <div className="flex gap-2 overflow-x-auto select-none scrollbar-none pb-1 sm:pb-0 w-full sm:w-auto shrink-0 whitespace-nowrap">
-                  <button onClick={() => { setActiveTab('basic'); setEditingId(null); }} className={cn("px-4 py-2 text-xs font-black uppercase tracking-widest rounded-lg transition-all cursor-pointer", !editingId ? "bg-primary text-white" : "text-gray-400 hover:bg-gray-50")}>+ Add New Tour</button>
-                  <button 
-                    onClick={() => {
-                        if (editingId) {
-                          setAiGenMode('partial');
-                        } else {
-                          setAiGenMode('complete');
-                          resetForm();
-                        }
-                        setShowAiModal(true);
-                    }} 
-                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-primary hover:bg-primary-hover text-white flex items-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <Sparkles className="h-4 w-4" /> {editingId ? "AI Rewrite Assistant" : "AI Magic Builder"}
-                  </button>
-                  <button onClick={() => setActiveMenu('all-tours')} className="px-4 py-2 text-xs font-black uppercase tracking-widest rounded-lg text-gray-400 hover:bg-gray-50 flex items-center gap-2 cursor-pointer">
-                    <List className="h-4 w-4" /> View Tour List
-                  </button>
-                </div>
-                {editingId && (
-                  <button onClick={resetForm} className="text-red-600 text-xs font-black uppercase tracking-widest flex items-center gap-2 hover:bg-red-50 px-4 py-2 rounded-lg cursor-pointer sm:ml-auto whitespace-nowrap">
-                    <X className="h-4 w-4" /> Cancel Editing
-                  </button>
-                )}
-              </div>
-
-              <div className="bg-white rounded-[10px] shadow-xl shadow-gray-200/50 border border-gray-100 overflow-hidden flex flex-col md:flex-row min-h-[700px] relative">
-                
-                {/* Mobile Slider Tab Navigation - Sticky and sleek */}
-                <div className="md:hidden sticky top-0 z-20 w-full bg-white border-b border-gray-100 flex flex-col shrink-0">
-                  <div className="flex items-center overflow-x-auto select-none scrollbar-none px-4 py-3 gap-2 scroll-smooth">
-                    {tabs.map((tab) => {
-                      const isActive = activeTab === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setActiveTab(tab.id)}
-                          className={cn(
-                            "flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-[10px] font-black uppercase tracking-widest whitespace-nowrap transition-all shrink-0 border cursor-pointer",
-                            isActive 
-                              ? "bg-primary text-white border-primary shadow-xs" 
-                              : "bg-gray-50/70 border-gray-100 text-gray-400 hover:text-gray-600 hover:bg-gray-100/80"
-                          )}
-                        >
-                          <tab.icon className={cn("h-3.5 w-3.5 shrink-0", isActive ? "text-white" : "text-gray-400")} />
-                          <span>{tab.label}</span>
-                        </button>
-                      );
-                    })}
-                    
-                    {/* Fast Copy Tools inside mobile tab slider as a quick action */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedCopySourceTourId('');
-                        setShowCopyModal(true);
-                      }}
-                      className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-[10px] font-black uppercase tracking-widest whitespace-nowrap transition-all shrink-0 border bg-orange-50 text-orange-700 border-orange-100 hover:bg-orange-100 cursor-pointer"
-                    >
-                      <Copy className="h-3.5 w-3.5 shrink-0 text-primary" />
-                      <span>Fast Copy</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Desktop Sidebar Tab Navigation */}
-                <div className="hidden md:flex w-64 bg-gray-50/50 border-r border-gray-100 p-6 flex-col gap-2 shrink-0">
-                  <div className="mb-6 px-2">
-                    <h3 className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Tour Settings</h3>
-                  </div>
-                  {tabs.map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveTab(tab.id)}
-                      className={cn(
-                        "w-full flex items-center gap-3 px-4 py-3.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all group relative overflow-hidden cursor-pointer",
-                        activeTab === tab.id 
-                          ? "bg-white text-primary shadow-sm border border-orange-50 translate-x-2" 
-                          : "text-gray-400 hover:text-gray-600 hover:bg-gray-100"
-                      )}
-                    >
-                      {activeTab === tab.id && <div className="absolute left-0 top-0 bottom-0 w-1 bg-primary" />}
-                      <tab.icon className={cn("h-4 w-4 transition-transform group-hover:scale-110", activeTab === tab.id ? "text-primary" : "text-gray-300")} />
-                      <span>{tab.label}</span>
-                      {activeTab === tab.id && <ChevronRight className="ml-auto h-3 w-3 text-primary animate-pulse" />}
-                    </button>
-                  ))}
-
-                  <div className="mt-auto pt-6 border-t border-gray-100 px-2 space-y-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedCopySourceTourId('');
-                        setShowCopyModal(true);
-                      }}
-                      className="w-full text-left bg-gradient-to-br from-orange-50/50 to-teal-50/30 hover:from-orange-50 hover:to-teal-50 border border-orange-100/50 rounded-xl p-3.5 space-y-1 cursor-pointer transition-all active:scale-[0.98] group"
-                    >
-                      <div className="flex items-center gap-1.5 text-orange-700">
-                        <Copy className="h-3.5 w-3.5 group-hover:rotate-12 transition-all" />
-                        <span className="text-[10px] font-black uppercase tracking-wider">Fast Copy Tools</span>
-                      </div>
-                      <p className="text-[9.5px] font-semibold text-gray-500 leading-normal">
-                        Copy packages, Incl/Excl, FAQs, or terms from another tour with 1-click.
-                      </p>
-                    </button>
-
-                    <div className="bg-white rounded-xl p-4 shadow-sm border border-orange-50">
-                      <p className="text-[9px] font-black text-primary uppercase mb-1">Status</p>
-                      <div className="flex items-center gap-2">
-                        <div className={cn("h-2 w-2 rounded-full", formData.status === 'published' ? 'bg-orange-500' : 'bg-amber-500')} />
-                        <span className="text-[10px] font-bold text-gray-900 uppercase">{formData.status || 'Draft'}</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto max-h-[800px] scrollbar-hide">
-                  <form onSubmit={handleSubmit} className="p-4 sm:p-6 md:p-10 space-y-6 md:space-y-8">
-              {/* Basic Info Tab */}
-              {activeTab === 'basic' && (
-                <div className="space-y-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                  <div className="grid md:grid-cols-2 gap-6">
-                    <div className="space-y-2">
-                        <label className="text-sm font-bold text-gray-700">Tour Title</label>
-                        <input
-                        required
-                        placeholder="e.g. Bali Tropical Jungle Trek"
-                        value={formData.title}
-                        onChange={e => setFormData({ ...formData, title: e.target.value })}
-                        className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all"
-                        />
-                    </div>
-                    {(isManagerOrBoss(currentUserProfile?.role, currentUserProfile?.email) || normalizeRole(currentUserProfile?.role, currentUserProfile?.email) === 'tour_operation') ? (
-                      <div className="space-y-2">
-                          <label className="text-sm font-bold text-gray-700">Assigned Supplier</label>
-                          <EntitySearchCombobox
-                            size="md"
-                            options={users
-                              .filter((u) => u.role === 'supplier')
-                              .map((s) => {
-                                const email = s.publicEmail || s.email;
-                                return {
-                                  id: s.uid,
-                                  label: s.companyName || s.displayName || s.email || 'Supplier',
-                                  category: 'Supplier',
-                                  sublabel: email || 'No email set',
-                                  meta: s.phoneNumber || undefined,
-                                  keywords: `${s.companyName || ''} ${s.displayName || ''} ${email || ''} ${s.phoneNumber || ''}`,
-                                  data: s,
-                                };
-                              })}
-                            value={formData.supplierId || ''}
-                            placeholder="Search existing supplier (or leave blank for Direct)..."
-                            emptyLabel="No supplier accounts found"
-                            onSelect={(opt) => {
-                              const s = opt?.data as UserProfile | undefined;
-                              setFormData({
-                                ...formData,
-                                supplierId: s ? s.uid : '',
-                                supplierName: s ? (s.companyName || s.displayName || '') : '',
-                                supplierEmail: s ? (s.publicEmail || s.email || '') : '',
-                              });
-                            }}
-                          />
-                          {formData.supplierId && !users.find(u => u.uid === formData.supplierId)?.email && !users.find(u => u.uid === formData.supplierId)?.publicEmail && (
-                            <p className="text-[10px] text-red-500 font-bold mt-1 animate-pulse">
-                              ⚠️ Warning: This supplier has no email set. They will not receive booking notifications!
-                            </p>
-                          )}
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        <label className="text-sm font-bold text-gray-700">Tour Slug (URL)</label>
-                        <input
-                        required
-                        placeholder="bali-tropical-jungle-trek"
-                        value={formData.slug}
-                        onChange={e => setFormData({ ...formData, slug: e.target.value.toLowerCase().replace(/\s+/g, '-') })}
-                        className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all bg-gray-50"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {(isManagerOrBoss(currentUserProfile?.role, currentUserProfile?.email) || normalizeRole(currentUserProfile?.role, currentUserProfile?.email) === 'tour_operation') && (
-                    <div className="grid md:grid-cols-2 gap-6">
-                      <div className="space-y-2">
-                        <label className="text-sm font-bold text-gray-700">Tour Slug (URL)</label>
-                        <input
-                        required
-                        placeholder="bali-tropical-jungle-trek"
-                        value={formData.slug}
-                        onChange={e => setFormData({ ...formData, slug: e.target.value.toLowerCase().replace(/\s+/g, '-') })}
-                        className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all bg-gray-50"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label className="text-sm font-bold text-gray-700">Approval Status</label>
-                        <select
-                          value={formData.status}
-                          onChange={e => setFormData({ ...formData, status: e.target.value as any })}
-                          className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all bg-white font-bold"
-                        >
-                          <option value="published">Published</option>
-                          <option value="pending">Pending Review</option>
-                          <option value="draft">Draft</option>
-                          <option value="rejected">Rejected</option>
-                        </select>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Move Labels here for higher visibility */}
-                  <div className="space-y-4 pt-4 bg-orange-50/10 p-6 rounded-2xl border border-dashed border-orange-100">
-                    <div className="flex items-center justify-between">
-                       <h3 className="text-sm font-black text-gray-900 border-l-4 border-primary pl-4">General Badge Labels</h3>
-                       <span className="text-[10px] font-bold text-gray-400">Select badges to display on tour cards</span>
-                    </div>
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                      {labels.map(l => (
-                        <label 
-                          key={l.id}
-                          className={cn(
-                            "flex items-center gap-2 p-3 rounded-xl border-2 transition-all cursor-pointer",
-                            formData.labelIds?.includes(l.id) ? "border-primary bg-white shadow-sm" : "border-gray-50 bg-gray-50/30"
-                          )}
-                        >
-                          <input 
-                            type="checkbox"
-                            className="hidden"
-                            checked={formData.labelIds?.includes(l.id) || false}
-                            onChange={(e) => {
-                              const ids = formData.labelIds || [];
-                              const newIds = e.target.checked ? [...ids, l.id] : ids.filter(id => id !== l.id);
-                              
-                              // Clear placements if label is removed
-                              const updates: any = { labelIds: newIds };
-                              if (!e.target.checked) {
-                                if (formData.imageLabelId === l.id) updates.imageLabelId = '';
-                                if (formData.belowTitleLabelId === l.id) updates.belowTitleLabelId = '';
-                                if (formData.priceLabelId === l.id) updates.priceLabelId = '';
-                              }
-                              
-                              setFormData({ ...formData, ...updates });
-                            }}
-                          />
-                          <div className={cn(
-                            "h-4 w-4 rounded border transition-all flex items-center justify-center shrink-0",
-                            formData.labelIds?.includes(l.id) ? "bg-primary border-primary text-white" : "border-gray-300"
-                          )}>
-                             {formData.labelIds?.includes(l.id) && <Check className="h-3 w-3" />}
-                          </div>
-                          <span className="text-xs font-bold text-gray-700 truncate">{l.name}</span>
-                          {l.color && (
-                             <div className="h-2 w-2 rounded-full ml-auto" style={{ backgroundColor: l.color }} />
-                          )}
-                        </label>
-                      ))}
-                    </div>
-                    {labels.length === 0 && (
-                      <p className="text-[10px] text-gray-400 font-medium">No labels created yet. Go to Inventory &gt; General Labels to add some.</p>
-                    )}
-
-                    <div className="pt-6 mt-6 border-t border-orange-100/50">
-                      <h4 className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-4">Label Placements</h4>
-                      <div className="grid md:grid-cols-3 gap-6">
-                        <div className="space-y-2">
-                          <label className="text-[10px] font-bold text-gray-500 uppercase">On Image Placement</label>
-                          <select 
-                            value={formData.imageLabelId || ''}
-                            onChange={e => setFormData({ ...formData, imageLabelId: e.target.value })}
-                            className="w-full rounded-[10px] border-2 border-gray-100 p-3 text-xs focus:border-primary focus:outline-none transition-all"
-                          >
-                            <option value="">No Label</option>
-                            {labels.filter(l => formData.labelIds?.includes(l.id)).map(l => (
-                              <option key={l.id} value={l.id}>{l.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="space-y-2">
-                          <label className="text-[10px] font-bold text-gray-500 uppercase">Below Title Placement</label>
-                          <select 
-                            value={formData.belowTitleLabelId || ''}
-                            onChange={e => setFormData({ ...formData, belowTitleLabelId: e.target.value })}
-                            className="w-full rounded-[10px] border-2 border-gray-100 p-3 text-xs focus:border-primary focus:outline-none transition-all"
-                          >
-                            <option value="">No Label</option>
-                            {labels.filter(l => formData.labelIds?.includes(l.id)).map(l => (
-                              <option key={l.id} value={l.id}>{l.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="space-y-2">
-                          <label className="text-[10px] font-bold text-gray-500 uppercase">On Price Placement</label>
-                          <select 
-                            value={formData.priceLabelId || ''}
-                            onChange={e => setFormData({ ...formData, priceLabelId: e.target.value })}
-                            className="w-full rounded-[10px] border-2 border-gray-100 p-3 text-xs focus:border-primary focus:outline-none transition-all"
-                          >
-                            <option value="">No Label</option>
-                            {labels.filter(l => formData.labelIds?.includes(l.id)).map(l => (
-                              <option key={l.id} value={l.id}>{l.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid md:grid-cols-2 gap-6">
-                    <div className="space-y-2">
-                      <label className="text-sm font-bold text-gray-700">Detailed Location</label>
-                      <input
-                        required
-                        placeholder="e.g. Ubud, Bali"
-                        value={formData.location}
-                        onChange={e => setFormData({ ...formData, location: e.target.value })}
-                        className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-bold text-gray-700">Duration</label>
-                      <input
-                        required
-                        placeholder="e.g. 5 Days / 4 Nights"
-                        value={formData.duration}
-                        onChange={e => setFormData({ ...formData, duration: e.target.value })}
-                        className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-4 pt-4">
-                    <h3 className="text-sm font-black text-gray-900 border-l-4 border-primary pl-4">Urgency Features</h3>
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                      {urgencyPoints.map(point => (
-                        <label 
-                          key={point.id}
-                          className={cn(
-                            "flex items-start gap-3 p-4 rounded-xl border-2 transition-all cursor-pointer",
-                            formData.urgencyPointIds?.includes(point.id) ? "border-primary bg-orange-50/10" : "border-gray-50 bg-gray-50/30 hover:border-orange-100"
-                          )}
-                        >
-                          <input 
-                            type="checkbox"
-                            className="hidden"
-                            checked={formData.urgencyPointIds?.includes(point.id) || false}
-                            onChange={(e) => {
-                              const ids = formData.urgencyPointIds || [];
-                              setFormData({
-                                ...formData,
-                                urgencyPointIds: e.target.checked ? [...ids, point.id] : ids.filter(id => id !== point.id)
-                              });
-                            }}
-                          />
-                          <div className={cn(
-                            "h-5 w-5 rounded border-2 transition-all flex items-center justify-center mt-0.5",
-                            formData.urgencyPointIds?.includes(point.id) ? "bg-primary border-primary text-white" : "border-gray-300"
-                          )}>
-                            {formData.urgencyPointIds?.includes(point.id) && <Check className="h-3 w-3" />}
-                          </div>
-                      <div>
-                        <p className="font-bold text-sm text-gray-900">{point.title}</p>
-                        <p className="text-xs text-gray-500 line-clamp-1">{point.description}</p>
-                      </div>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-4 pt-4">
-                    <h3 className="text-sm font-black text-gray-900 border-l-4 border-primary pl-4">Available Time Slots</h3>
-                    <div className="bg-gray-50/50 p-6 rounded-2xl border border-gray-100">
-                      <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-2">
-                        {TIME_SLOTS.map(time => (
-                          <button
-                            key={time}
-                            type="button"
-                            onClick={() => {
-                              const slots = formData.timeSlots || [];
-                              setFormData({
-                                ...formData,
-                                timeSlots: slots.includes(time) ? slots.filter(s => s !== time) : [...slots, time].sort()
-                              });
-                            }}
-                            className={cn(
-                              "py-2 rounded-lg text-[10px] font-bold border transition-all",
-                              formData.timeSlots?.includes(time) ? "bg-primary text-white border-primary shadow-sm" : "bg-white text-gray-500 border-gray-100 hover:border-orange-200"
-                            )}
-                          >
-                            {time}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="mt-4 flex items-center gap-2">
-                        <CheckCircle className="h-3 w-3 text-primary" />
-                        <span className="text-[10px] font-bold text-gray-500">
-                          {formData.timeSlots?.length || 0} time slot(s) selected
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid md:grid-cols-3 gap-6 pt-4 border-t border-gray-50 mt-4">
-                    <div className="space-y-2">
-                      <label className="text-sm font-black text-primary text-[10px]">Category</label>
-                      <select 
-                        value={formData.categoryId}
-                        onChange={e => setFormData({ ...formData, categoryId: e.target.value })}
-                        className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none bg-white text-sm font-bold"
-                      >
-                        <option value="">Select Category</option>
-                        {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                      </select>
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-black text-primary text-[10px]">Tour Type</label>
-                      <select 
-                        value={formData.tourTypeId}
-                        onChange={e => setFormData({ ...formData, tourTypeId: e.target.value })}
-                        className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none bg-white text-sm font-bold"
-                      >
-                        <option value="">Select Type</option>
-                        {tourTypes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-                      </select>
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-black text-primary text-[10px]">Location Zone</label>
-                      <select 
-                        value={formData.locationId}
-                        onChange={e => setFormData({ ...formData, locationId: e.target.value })}
-                        className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none bg-white text-sm font-bold"
-                      >
-                        <option value="">Select Zone</option>
-                        {locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700">Description</label>
-                    <textarea
-                      required
-                      rows={6}
-                      placeholder="A compelling story about this tour..."
-                      value={formData.description}
-                      onChange={e => setFormData({ ...formData, description: e.target.value })}
-                      className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Highlights & Gallery Tab */}
-              {activeTab === 'content' && (
-                <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 flex items-center gap-2">
-                      <Layout className="h-4 w-4 text-primary" /> Tour Highlights (One per line)
-                    </label>
-                    <textarea
-                      rows={8}
-                      placeholder="Visit sacred temples&#10;Sunset dinner on the beach&#10;Private jungle trek..."
-                      value={highlightsText}
-                      onChange={e => setHighlightsText(e.target.value)}
-                      className="w-full rounded-[10px] border-2 border-gray-100 p-4 font-medium focus:border-primary focus:outline-none transition-all"
-                    />
-                  </div>
-
-                  <div className="space-y-4 pt-6 border-t border-gray-50">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-gray-900 border-l-4 border-blue-600 pl-3">Gallery (Select Featured Image)</h3>
-                      <div className="flex gap-2.5">
-                        <div className="relative">
-                          <input
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            onChange={handleFileUpload}
-                            className="absolute inset-0 opacity-0 cursor-pointer"
-                            disabled={isUploading}
-                          />
-                          <button type="button" className="text-orange-700 text-sm font-bold flex items-center gap-1 py-1.5 px-3 bg-orange-50 rounded-lg border border-orange-100 hover:bg-orange-100 transition-colors">
-                            {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                            Upload New Images
-                          </button>
-                        </div>
-                        
-                        <button 
-                          type="button" 
-                          onClick={() => {
-                            openMediaGallery((urls) => {
-                              const currentGallery = formData.gallery || [];
-                              setFormData({ ...formData, gallery: [...currentGallery, ...urls] });
-                            }, true);
-                          }}
-                          className="text-blue-700 text-sm font-bold flex items-center gap-1 py-1.5 px-3 bg-blue-50 rounded-lg border border-blue-100 hover:bg-blue-100 transition-colors"
-                        >
-                          <ImageIcon className="h-4 w-4" />
-                          Pick From Gallery
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                       {formData.gallery?.map((url, i) => {
-                        const isFeatured = formData.featuredImage === url;
-                        return (
-                          <div key={i} className={cn("relative aspect-square overflow-hidden rounded-[10px] bg-gray-100 group border-2 transition-all", isFeatured ? "border-primary ring-4 ring-orange-50" : "border-gray-100")}>
-                            <img src={url} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2">
-                               <button 
-                                 type="button"
-                                 onClick={() => setFormData({ ...formData, featuredImage: url })}
-                                 className="px-3 py-1 bg-white text-gray-900 text-xs font-black uppercase rounded-[5px] hover:bg-primary hover:text-white transition-all"
-                               >
-                                 {isFeatured ? 'Featured' : 'Set Featured'}
-                               </button>
-                               <button 
-                                type="button" 
-                                onClick={() => {
-                                  if (isFeatured) setFormData({ ...formData, featuredImage: '' });
-                                  removeArrayItem('gallery', i);
-                                }} 
-                                className="px-3 py-1 bg-red-600 text-white text-xs font-black uppercase rounded-[5px] hover:bg-red-700 transition-all"
-                              >
-                                Delete
-                              </button>
-                            </div>
-                            {isFeatured && (
-                              <div className="absolute top-2 left-2 bg-primary text-white p-1 rounded-full shadow-lg">
-                                <Star className="h-3 w-3 fill-current" />
-                              </div>
-                            )}
-                          </div>
-                        );
-                       })}
-                    </div>
-                  </div>
-
-                    <div className="space-y-4 pt-4 border-t border-gray-50">
-                      <div className="flex items-center gap-2 mb-2">
-                        <Globe className="h-4 w-4 text-orange-500" />
-                        <h4 className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Free Map Builder (OpenStreetMap)</h4>
-                      </div>
-                      
-                      <div className="space-y-2">
-                        <label className="text-xs font-semibold text-gray-500">Search Location</label>
-                        <OSMLocationSelector onLocationSelect={(embedUrl) => {
-                          setFormData({ ...formData, locationMapUrl: embedUrl });
-                        }} />
-                        <p className="text-[10px] text-primary/60 font-medium italic px-1">
-                          Type a place name to instantly generate a free OpenStreetMap embed.
-                        </p>
-                      </div>
-
-                      <div className="space-y-2">
-                        <label className="text-xs font-semibold text-gray-500">Map Embed URL (iframe src)</label>
-                        <input
-                          placeholder="https://www.openstreetmap.org/export/embed.html?..."
-                          value={formData.locationMapUrl}
-                          onChange={e => setFormData({ ...formData, locationMapUrl: e.target.value })}
-                          className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all font-mono text-[10px]"
-                        />
-                      </div>
-                    </div>
-
-                </div>
-              )}
-
-               {/* Inclusions & Exclusions Tab */}
-              {activeTab === 'inclusions' && (
-                <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                   <div className="space-y-4">
-                    <label className="text-sm font-bold text-primary flex items-center gap-2 uppercase tracking-tight text-[10px]">
-                      <CheckCircle className="h-4 w-4" /> General Inclusions (One per line)
-                    </label>
-                    <textarea 
-                      rows={8}
-                      value={inclusionsText}
-                      onChange={e => setInclusionsText(e.target.value)}
-                      placeholder="e.g. Safety Equipment&#10;Professional Guide"
-                      className="w-full rounded-[10px] border-2 border-gray-100 p-4 text-sm focus:border-primary focus:outline-none font-medium min-h-[150px]"
-                    />
-                  </div>
-
-                  <div className="space-y-4">
-                    <label className="text-sm font-bold text-red-600 flex items-center gap-2 uppercase tracking-tight text-[10px]">
-                      <X className="h-4 w-4" /> General Exclusions (One per line)
-                    </label>
-                    <textarea 
-                      rows={8}
-                      value={exclusionsText}
-                      onChange={e => setExclusionsText(e.target.value)}
-                      placeholder="e.g. Personal Expenses&#10;Gratuities"
-                      className="w-full rounded-[10px] border-2 border-gray-100 p-4 text-sm focus:border-red-400 focus:outline-none font-medium min-h-[150px]"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Pricing Tab */}
-              {activeTab === 'pricing' && (
-                <div className="space-y-12 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                  <div className="grid md:grid-cols-2 gap-6 p-6 bg-gray-50 rounded-[10px] border-2 border-dashed border-gray-200">
-                    <div className="space-y-2">
-                      <label className="text-xs font-semibold text-gray-500">Display Price (Starts From)</label>
-                      <div className="relative">
-                        <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
-                        <input
-                          type="number"
-                          required
-                          value={formData.regularPrice || ''}
-                          onChange={e => setFormData({ ...formData, regularPrice: Number(e.target.value) })}
-                          className="w-full rounded-[10px] border-2 border-white bg-white p-4 pl-12 text-2xl font-black text-primary shadow-sm focus:border-primary focus:outline-none transition-all"
-                        />
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                       <label className="text-xs font-semibold text-gray-500">Discount Info (Optional)</label>
-                       <div className="relative">
-                        <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
-                        <input
-                          type="number"
-                          value={formData.discountPrice || ''}
-                          onChange={e => setFormData({ ...formData, discountPrice: Number(e.target.value) })}
-                          className="w-full rounded-[10px] border-2 border-white bg-white p-4 pl-12 text-2xl font-black text-secondary shadow-sm focus:border-secondary focus:outline-none transition-all"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid md:grid-cols-2 gap-6 p-6 bg-blue-50/50 rounded-[10px] border border-blue-100">
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-blue-800 flex items-center gap-2 uppercase tracking-tight text-[10px]">
-                        <Icons.Users className="h-4 w-4" /> Daily Capacity
-                      </label>
-                      <input
-                        type="number"
-                        placeholder="e.g. 20"
-                        value={formData.maxCapacity || ''}
-                        onChange={e => setFormData({ ...formData, maxCapacity: Number(e.target.value) })}
-                        className="w-full rounded-[10px] border-2 border-white bg-white p-4 font-bold text-gray-900 focus:border-blue-400 focus:outline-none transition-all"
-                      />
-                      <p className="text-[9px] text-blue-500 font-bold uppercase tracking-widest mt-1">Total participants allowed per day</p>
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-blue-800 flex items-center gap-2 uppercase tracking-tight text-[10px]">
-                        <Icons.Clock4 className="h-4 w-4" /> Capacity Per Slot (Optional)
-                      </label>
-                      <input
-                        type="number"
-                        placeholder="e.g. 10"
-                        value={formData.slotCapacity || ''}
-                        onChange={e => setFormData({ ...formData, slotCapacity: Number(e.target.value) })}
-                        className="w-full rounded-[10px] border-2 border-white bg-white p-4 font-bold text-gray-900 focus:border-blue-400 focus:outline-none transition-all"
-                      />
-                      <p className="text-[9px] text-blue-500 font-bold uppercase tracking-widest mt-1">Leave blank to use Daily Capacity for slots</p>
-                    </div>
-                  </div>
-
-                  {/* Complex Packages Section */}
-                  <div className="space-y-8">
-                     <div className="flex items-center justify-between">
-                        <h3 className="text-2xl font-black text-gray-900 tracking-tight">Tiered Pricing Packages</h3>
-                        <button 
-                          type="button" 
-                          onClick={() => addArrayItem('packages', { name: '', details: '', inclusions: [], exclusions: [], meetingPoint: '', meetingPointType: 'Meeting Point', tiers: [{ minParticipants: 1, maxParticipants: 1, adultPrice: 0, childPrice: 0 }] })} 
-                          className="flex items-center gap-2 rounded-lg bg-primary hover:bg-primary-hover px-5 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
-                        >
-                          <PlusCircle className="h-4 w-4" /> New Package
-                        </button>
-                    </div>
-
-                    <div className="space-y-12">
-                      {formData.packages?.map((pkg, pIdx) => (
-                        <div key={pIdx} className="relative rounded-[15px] border-2 border-gray-100 bg-white shadow-sm group overflow-hidden transition-all hover:border-orange-100">
-                          <div 
-                            className="p-5 bg-gray-50/50 border-b border-gray-100 flex items-center justify-between cursor-pointer hover:bg-gray-100/50 transition-colors" 
-                            onClick={() => setExpandedPackages(prev => prev.includes(pIdx) ? prev.filter(i => i !== pIdx) : [...prev, pIdx])}
-                          >
-                             <div className="flex items-center gap-4">
-                                <div className={cn(
-                                  "h-10 w-10 rounded-xl flex items-center justify-center font-black transition-all shadow-sm",
-                                  expandedPackages.includes(pIdx) ? "bg-primary text-white scale-110" : "bg-white text-gray-400 border border-gray-100"
-                                )}>
-                                   {pIdx + 1}
-                                </div>
-                                <div>
-                                   <h4 className="font-black text-gray-900 tracking-tight">{pkg.name || `Unnamed Package`}</h4>
-                                   {pkg.tiers && pkg.tiers.length > 0 && !expandedPackages.includes(pIdx) && (
-                                     <p className="text-[10px] font-bold text-primary uppercase tracking-widest mt-0.5">
-                                       {pkg.tiers.length} Pricing {pkg.tiers.length === 1 ? 'Tier' : 'Tiers'}
-                                     </p>
-                                   )}
-                                </div>
-                             </div>
-                             <div className="flex items-center gap-3">
-                                <div className="flex items-center gap-1">
-                                   <button 
-                                     type="button" 
-                                     onClick={(e) => {
-                                       e.stopPropagation();
-                                       const clonedPkg = { ...pkg, name: `${pkg.name} (Copy)` };
-                                       const currentPackages = [...(formData.packages || [])];
-                                       currentPackages.splice(pIdx + 1, 0, clonedPkg);
-                                       setFormData({ ...formData, packages: currentPackages });
-                                       setExpandedPackages(prev => [...prev.map(i => i > pIdx ? i + 1 : i), pIdx + 1]);
-                                     }}
-                                     className="p-2 text-orange-400 hover:text-primary hover:bg-orange-50 rounded-lg transition-all"
-                                     title="Clone Package"
-                                   >
-                                     <Copy className="h-5 w-5" />
-                                   </button>
-                                   <button 
-                                     type="button" 
-                                     onClick={(e) => { e.stopPropagation(); removeArrayItem('packages', pIdx); }}
-                                     className="p-2 text-red-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
-                                     title="Delete Package"
-                                   >
-                                     <Trash2 className="h-5 w-5" />
-                                   </button>
-                                </div>
-                                <div className="w-px h-6 bg-gray-200 mx-1" />
-                                <ChevronDown className={cn("h-6 w-6 text-gray-400 transition-transform duration-500", expandedPackages.includes(pIdx) && "rotate-180")} />
-                             </div>
-                          </div>
-
-                          {expandedPackages.includes(pIdx) && (
-                            <div className="p-8 space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-2">
-                              {/* Package Header */}
-                              <div className="space-y-4">
-                                <div className="grid md:grid-cols-2 gap-6">
-                                  <div className="space-y-2">
-                                    <label className="text-xs font-black text-gray-400 uppercase tracking-widest">Package Name</label>
-                                    <input
-                                      value={pkg.name}
-                                      onChange={e => {
-                                        const newPkg = { ...pkg, name: e.target.value };
-                                        updateArrayItem('packages', pIdx, newPkg);
-                                      }}
-                                      className="w-full rounded-[10px] border-2 border-gray-100 p-4 font-bold text-primary focus:border-primary focus:outline-none transition-all"
-                                      placeholder="e.g. Silver Package"
-                                    />
-                                  </div>
-                                  <div className="space-y-2">
-                                    <label className="text-xs font-black text-gray-400 uppercase tracking-widest">Package Details / Intro</label>
-                                    <input
-                                      value={pkg.details || ''}
-                                      onChange={e => {
-                                        const newPkg = { ...pkg, details: e.target.value };
-                                        updateArrayItem('packages', pIdx, newPkg);
-                                      }}
-                                      className="w-full rounded-[10px] border-2 border-gray-100 p-4 font-medium text-sm focus:border-primary focus:outline-none transition-all"
-                                      placeholder="A brief explanation of this package option..."
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Tiers Table */}
-                              <div className="space-y-4">
-                                <div className="flex items-center justify-between">
-                                  <h4 className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Pricing Tiers</h4>
-                                  <button 
-                                    type="button" 
-                                    onClick={() => {
-                                      const newPkg = { ...pkg, tiers: [...pkg.tiers, { minParticipants: 1, maxParticipants: 1, adultPrice: 0, childPrice: 0 }] };
-                                      updateArrayItem('packages', pIdx, newPkg);
-                                    }}
-                                    className="text-xs font-bold text-primary hover:bg-orange-50 px-3 py-1.5 rounded-lg transition-all"
-                                  >
-                                    + Add Tier
-                                  </button>
-                                </div>
-                                <div className="overflow-hidden rounded-[15px] border border-gray-100 shadow-sm">
-                                  <table className="w-full text-left text-sm">
-                                    <thead className="bg-gray-50 text-[10px] font-black text-gray-400 uppercase tracking-widest">
-                                      <tr>
-                                        <th className="px-6 py-4">Min Pax</th>
-                                        <th className="px-6 py-4">Max Pax</th>
-                                        <th className="px-6 py-4">Adult ($)</th>
-                                        <th className="px-6 py-4">Child ($)</th>
-                                        <th className="px-6 py-4"></th>
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-gray-100">
-                                      {pkg.tiers.map((tier, tIdx) => (
-                                        <tr key={tIdx} className="hover:bg-gray-50/50 transition-colors">
-                                          <td className="px-6 py-4">
-                                            <input 
-                                              type="number" 
-                                              value={tier.minParticipants} 
-                                              onChange={e => {
-                                                const newTiers = [...pkg.tiers];
-                                                newTiers[tIdx] = { ...tier, minParticipants: Number(e.target.value) };
-                                                updateArrayItem('packages', pIdx, { ...pkg, tiers: newTiers });
-                                              }}
-                                              className="w-16 rounded-[8px] border-2 border-gray-50 p-2 font-bold text-center focus:border-primary focus:outline-none" 
-                                            />
-                                          </td>
-                                          <td className="px-6 py-4">
-                                            <input 
-                                              type="number" 
-                                              value={tier.maxParticipants} 
-                                              onChange={e => {
-                                                const newTiers = [...pkg.tiers];
-                                                newTiers[tIdx] = { ...tier, maxParticipants: Number(e.target.value) };
-                                                updateArrayItem('packages', pIdx, { ...pkg, tiers: newTiers });
-                                              }}
-                                              className="w-16 rounded-[8px] border-2 border-gray-50 p-2 font-bold text-center focus:border-primary focus:outline-none" 
-                                            />
-                                          </td>
-                                          <td className="px-6 py-4">
-                                            <input 
-                                              type="number" 
-                                              value={tier.adultPrice} 
-                                              onChange={e => {
-                                                const newTiers = [...pkg.tiers];
-                                                newTiers[tIdx] = { ...tier, adultPrice: Number(e.target.value) };
-                                                updateArrayItem('packages', pIdx, { ...pkg, tiers: newTiers });
-                                              }}
-                                              className="w-24 rounded-[8px] border-2 border-gray-50 p-2 font-black text-primary focus:border-primary focus:outline-none" 
-                                            />
-                                          </td>
-                                          <td className="px-6 py-4">
-                                            <input 
-                                              type="number" 
-                                              value={tier.childPrice} 
-                                              onChange={e => {
-                                                const newTiers = [...pkg.tiers];
-                                                newTiers[tIdx] = { ...tier, childPrice: Number(e.target.value) };
-                                                updateArrayItem('packages', pIdx, { ...pkg, tiers: newTiers });
-                                              }}
-                                              className="w-24 rounded-[8px] border-2 border-gray-50 p-2 font-black text-secondary focus:border-secondary focus:outline-none" 
-                                            />
-                                          </td>
-                                          <td className="px-6 py-4">
-                                            <button 
-                                              type="button" 
-                                              onClick={() => {
-                                                const newTiers = [...pkg.tiers];
-                                                newTiers.splice(tIdx, 1);
-                                                updateArrayItem('packages', pIdx, { ...pkg, tiers: newTiers });
-                                              }}
-                                              className="p-2 text-red-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
-                                            >
-                                              <MinusCircle className="h-4 w-4" />
-                                            </button>
-                                          </td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </div>
-
-                              {/* Package Inclusions/Exclusions */}
-                              <div className="grid md:grid-cols-2 gap-8 pt-6 border-t border-gray-50">
-                                <div className="space-y-4">
-                                   <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Inclusions (One per line)</label>
-                                   <textarea 
-                                     rows={5}
-                                     placeholder="e.g. Hotel pickup&#10;Mineral water"
-                                     value={(pkg.inclusions || []).join('\n')}
-                                     onChange={e => {
-                                       updateArrayItem('packages', pIdx, { ...pkg, inclusions: e.target.value.split('\n') });
-                                     }}
-                                     className="w-full rounded-xl border-2 border-gray-50 p-4 text-xs font-medium focus:border-primary focus:outline-none min-h-[120px] bg-gray-50/30"
-                                   />
-                                </div>
-                                <div className="space-y-4">
-                                   <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Exclusions (One per line)</label>
-                                   <textarea 
-                                     rows={5}
-                                     placeholder="e.g. Lunch&#10;Gratuities"
-                                     value={(pkg.exclusions || []).join('\n')}
-                                     onChange={e => {
-                                       updateArrayItem('packages', pIdx, { ...pkg, exclusions: e.target.value.split('\n') });
-                                     }}
-                                     className="w-full rounded-xl border-2 border-gray-50 p-4 text-xs font-medium focus:border-amber-200 focus:outline-none min-h-[120px] bg-gray-50/30"
-                                   />
-                                </div>
-                              </div>
-
-                              {/* Meeting Point / Pickup Location Section */}
-                              <div className="pt-8 border-t-2 border-dashed border-gray-50 space-y-6">
-                                <div className="flex items-center justify-between">
-                                  <div className="flex items-center gap-2">
-                                    <div className="h-8 w-8 rounded-lg bg-orange-50 flex items-center justify-center text-primary">
-                                      <MapPin className="h-4 w-4" />
-                                    </div>
-                                    <h4 className="text-sm font-black text-gray-900 uppercase tracking-tight">Location Details</h4>
-                                  </div>
-                                  <div className="flex bg-gray-50 p-1 rounded-xl border border-gray-100">
-                                    <button
-                                      type="button"
-                                      onClick={() => updateArrayItem('packages', pIdx, { ...pkg, meetingPointType: 'Meeting Point' })}
-                                      className={cn(
-                                        "px-4 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all",
-                                        (pkg.meetingPointType === 'Meeting Point' || !pkg.meetingPointType) ? "bg-white text-primary shadow-sm" : "text-gray-400 hover:text-gray-600"
-                                      )}
-                                    >
-                                      Meeting Point
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => updateArrayItem('packages', pIdx, { ...pkg, meetingPointType: 'Pick up Location' })}
-                                      className={cn(
-                                        "px-4 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all",
-                                        pkg.meetingPointType === 'Pick up Location' ? "bg-white text-primary shadow-sm" : "text-gray-400 hover:text-gray-600"
-                                      )}
-                                    >
-                                      Pick up Location
-                                    </button>
-                                  </div>
-                                </div>
-
-                                <div className="grid gap-6">
-                                  <div className="space-y-4">
-                                    <div className="space-y-2">
-                                      <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest flex items-center gap-2">
-                                        Location Address
-                                      </label>
-                                      <textarea
-                                        rows={2}
-                                        placeholder="Enter the meeting point address or pick up area..."
-                                        value={pkg.meetingPoint || ''}
-                                        onChange={e => updateArrayItem('packages', pIdx, { ...pkg, meetingPoint: e.target.value })}
-                                        className="w-full rounded-xl border-2 border-gray-100 p-4 text-xs font-bold focus:border-primary outline-none transition-all"
-                                      />
-                                      <p className="text-[9px] text-gray-400 font-medium italic">Example: Sanur Beach Harbor or Jimbaran Area Hotels</p>
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Itinerary Tab */}
-              {activeTab === 'itinerary' && (
-                <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-bold text-gray-900 border-l-4 border-blue-600 pl-3 uppercase tracking-wider text-sm">Day-by-Day Journey</h3>
-                    <button type="button" onClick={() => addArrayItem('itinerary', { day: (formData.itinerary?.length || 0) + 1, title: '', description: '' })} className="font-bold text-blue-600 flex items-center gap-2">
-                       <PlusCircle className="h-5 w-5" /> Add New Day
-                    </button>
-                  </div>
-                   <div className="space-y-6">
-                    {formData.itinerary?.map((item, i) => (
-                      <div key={i} className="group relative border-2 border-gray-100 rounded-[15px] transition-all bg-white shadow-sm overflow-hidden hover:border-blue-100">
-                        <div 
-                          className="p-5 bg-gray-50/50 border-b border-gray-100 flex items-center justify-between cursor-pointer hover:bg-gray-100/50 transition-colors"
-                          onClick={() => setExpandedItinerary(prev => prev.includes(i) ? prev.filter(idx => idx !== i) : [...prev, i])}
-                        >
-                           <div className="flex items-center gap-4">
-                              <div className={cn(
-                                "h-10 w-10 rounded-full flex items-center justify-center font-black transition-all shadow-sm",
-                                expandedItinerary.includes(i) ? "bg-primary text-white" : "bg-white text-slate-500 border border-slate-200"
-                              )}>
-                                 {item.day}
-                              </div>
-                              <div>
-                                 <h4 className="font-black text-gray-900 tracking-tight">{item.title || `Day ${item.day}`}</h4>
-                                 {!expandedItinerary.includes(i) && item.description && (
-                                   <p className="text-[10px] font-bold text-gray-400 line-clamp-1 mt-0.5">{item.description}</p>
-                                 )}
-                              </div>
-                           </div>
-                           <div className="flex items-center gap-3">
-                              <button 
-                                type="button" 
-                                onClick={(e) => { e.stopPropagation(); removeArrayItem('itinerary', i); }} 
-                                className="p-2 text-red-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
-                                title="Delete Day"
-                              >
-                                 <Trash2 className="h-5 w-5"/>
-                              </button>
-                              <div className="w-px h-6 bg-gray-200 mx-1" />
-                              <ChevronDown className={cn("h-6 w-6 text-gray-400 transition-transform duration-500", expandedItinerary.includes(i) && "rotate-180")} />
-                           </div>
-                        </div>
-
-                        {expandedItinerary.includes(i) && (
-                          <div className="p-8 space-y-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-2">
-                            <input 
-                              placeholder="Day Title (e.g. Arrival & Discovery)"
-                              value={item.title} 
-                              onChange={e => updateArrayItem('itinerary', i, { ...item, title: e.target.value })}
-                              className="w-full font-black text-2xl mb-1 border-none focus:ring-0 p-0 text-gray-900 placeholder:text-gray-200"
-                            />
-                            
-                            <div className="space-y-4 pt-4 border-t border-gray-50">
-                              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Arrival / Pick-up Details</label>
-                              <div className="flex gap-6 items-start">
-                                <div className="flex-1 bg-gray-50/50 p-4 rounded-xl border-2 border-gray-50 focus-within:border-blue-200 focus-within:bg-white transition-all">
-                                  <input 
-                                    placeholder="Pick Up details (e.g. 08:30 AM at Hotel Lobby)"
-                                    value={typeof item.pickup === 'object' ? item.pickup?.description : item.pickup || ''} 
-                                    onChange={e => updateArrayItem('itinerary', i, { 
-                                      ...item, 
-                                      pickup: { ...(typeof item.pickup === 'object' ? item.pickup : {}), description: e.target.value } 
-                                    })}
-                                    className="w-full text-sm font-bold text-blue-600 bg-transparent border-none focus:ring-0 p-0 placeholder:text-blue-200"
-                                  />
-                                </div>
-                                <div className="w-32 aspect-video rounded-[10px] bg-gray-50 border-2 border-dashed border-gray-200 overflow-hidden relative group shadow-inner">
-                                   {typeof item.pickup === 'object' && item.pickup?.image ? (
-                                     <>
-                                       <img src={item.pickup.image} className="h-full w-full object-cover transition-transform group-hover:scale-110" />
-                                       <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                                          <button 
-                                            type="button" 
-                                            onClick={() => {
-                                              openMediaGallery((urls) => {
-                                                if (urls[0]) {
-                                                  updateArrayItem('itinerary', i, { 
-                                                    ...item, 
-                                                    pickup: { ...(typeof item.pickup === 'object' ? item.pickup : {}), image: urls[0], description: typeof item.pickup === 'object' ? item.pickup?.description || '' : item.pickup || '' } 
-                                                  });
-                                                }
-                                              }, false);
-                                            }} 
-                                            className="bg-primary text-white p-2 rounded-full hover:bg-primary-hover transition-colors cursor-pointer"
-                                            title="Change Image from Gallery"
-                                          >
-                                            <ImageIcon className="h-4 w-4" />
-                                          </button>
-                                          <button type="button" onClick={() => updateArrayItem('itinerary', i, { ...item, pickup: { ...item.pickup, image: '' } })} className="bg-red-600 text-white p-2 rounded-full hover:bg-red-700 transition-colors" title="Delete Image"><Trash2 className="h-4 w-4" /></button>
-                                       </div>
-                                     </>
-                                   ) : (
-                                     <div className="h-full w-full flex flex-col justify-center items-center p-2 relative">
-                                        <div className="flex gap-2 mb-1.5 shrink-0 z-10">
-                                          {/* Upload */}
-                                          <div className="relative">
-                                            <button type="button" className="bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 p-1.5 rounded-md text-xs font-bold leading-none shrink-0 shadow-xs flex items-center justify-center">
-                                              <Upload className="h-3.5 w-3.5 text-gray-400" />
-                                            </button>
-                                            <input 
-                                              type="file" 
-                                              onChange={async (e) => {
-                                                const file = e.target.files?.[0];
-                                                if (file) {
-                                                  try {
-                                                    const url = await uploadImage(file);
-                                                    updateArrayItem('itinerary', i, { 
-                                                      ...item, 
-                                                      pickup: { ...(typeof item.pickup === 'object' ? item.pickup : {}), image: url, description: typeof item.pickup === 'object' ? item.pickup?.description || '' : item.pickup || '' } 
-                                                    });
-                                                  } catch (err) {
-                                                    alert("Failed to upload pickup image");
-                                                  }
-                                                }
-                                              }} 
-                                              className="absolute inset-0 opacity-0 cursor-pointer" 
-                                            />
-                                          </div>
-                                          
-                                          {/* Gallery */}
-                                          <button 
-                                            type="button" 
-                                            onClick={() => {
-                                              openMediaGallery((urls) => {
-                                                if (urls[0]) {
-                                                  updateArrayItem('itinerary', i, { 
-                                                    ...item, 
-                                                    pickup: { ...(typeof item.pickup === 'object' ? item.pickup : {}), image: urls[0], description: typeof item.pickup === 'object' ? item.pickup?.description || '' : item.pickup || '' } 
-                                                  });
-                                                }
-                                              }, false);
-                                            }}
-                                            className="bg-blue-50 hover:bg-blue-100 border border-blue-100 text-blue-600 p-1.5 rounded-md text-xs font-bold leading-none shrink-0 shadow-xs flex items-center justify-center"
-                                          >
-                                            <ImageIcon className="h-3.5 w-3.5" />
-                                          </button>
-                                        </div>
-                                        <span className="text-[8px] text-gray-400 font-extrabold uppercase scale-90">Image</span>
-                                     </div>
-                                   )}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="grid md:grid-cols-4 gap-8 pt-4 border-t border-gray-50">
-                              <div className="md:col-span-2 space-y-2">
-                                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Main Description</label>
-                                <textarea 
-                                  placeholder="What will happen on this day? Be descriptive and engaging..."
-                                  rows={6}
-                                  value={item.description}
-                                  onChange={e => updateArrayItem('itinerary', i, { ...item, description: e.target.value })}
-                                  className="w-full text-sm font-medium text-gray-600 border-none focus:ring-0 p-0 bg-transparent scrollbar-hide min-h-[150px]"
-                                />
-                              </div>
-                              <div className="md:col-span-2 space-y-2">
-                                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest flex justify-between items-center">
-                                  <span>Featured Day Image</span>
-                                </label>
-                                <div className="relative aspect-video rounded-2xl bg-gray-100 border-4 border-white shadow-xl overflow-hidden group">
-                                   {item.image ? (
-                                     <>
-                                       <img src={item.image} className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110" />
-                                       <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-4">
-                                          <button 
-                                            type="button" 
-                                            onClick={() => {
-                                              openMediaGallery((urls) => {
-                                                if (urls[0]) {
-                                                  updateArrayItem('itinerary', i, { ...item, image: urls[0] });
-                                                }
-                                              }, false);
-                                            }} 
-                                            className="bg-primary text-white p-3 rounded-full hover:bg-primary-hover transition-colors shadow-lg cursor-pointer"
-                                            title="Change image from Gallery"
-                                          >
-                                            <ImageIcon className="h-6 w-6" />
-                                          </button>
-                                          <button type="button" onClick={() => updateArrayItem('itinerary', i, { ...item, image: '' })} className="bg-red-600 text-white p-3 rounded-full hover:bg-red-700 transition-colors shadow-lg" title="Delete image"><Trash2 className="h-6 w-6" /></button>
-                                       </div>
-                                     </>
-                                   ) : (
-                                     <div className="h-full w-full flex flex-col items-center justify-center gap-3 bg-gray-50/50 p-6">
-                                       <div className="flex gap-4">
-                                         {/* Drop/Upload */}
-                                         <div className="relative">
-                                           <button type="button" className="flex items-center gap-1.5 bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 duration-200 px-4 py-2 rounded-xl text-xs font-bold shadow-sm">
-                                             <Upload className="h-4 w-4 text-gray-500" />
-                                             Upload Image
-                                           </button>
-                                           <input type="file" onChange={(e) => handleItineraryImageUpload(i, e)} className="absolute inset-0 opacity-0 cursor-pointer" />
-                                         </div>
-                                         
-                                         {/* Gallery */}
-                                         <button 
-                                           type="button" 
-                                           onClick={() => {
-                                             openMediaGallery((urls) => {
-                                               if (urls[0]) {
-                                                 updateArrayItem('itinerary', i, { ...item, image: urls[0] });
-                                               }
-                                             }, false);
-                                           }}
-                                           className="flex items-center gap-1.5 bg-blue-50 hover:bg-blue-100 border border-blue-100 text-blue-600 duration-200 px-4 py-2 rounded-xl text-xs font-bold shadow-sm"
-                                         >
-                                           <ImageIcon className="h-4 w-4" />
-                                           Pick Gallery
-                                         </button>
-                                       </div>
-                                       <span className="text-[9px] text-gray-400 font-bold uppercase tracking-wider">Choose featured photo for Day {item.day}</span>
-                                     </div>
-                                   )}
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Add-ons Selection Tab */}
-              {activeTab === 'addOns' && (
-                <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                   <div className="bg-orange-50 p-6 rounded-[10px] border border-orange-100 flex items-center gap-4">
-                      <div className="h-12 w-12 rounded-full bg-white flex items-center justify-center text-primary shadow-sm">
-                         <PlusCircle className="h-6 w-6" />
-                      </div>
-                      <div>
-                         <h4 className="font-black text-gray-900 text-sm tracking-tight">Global Add-ons Selection</h4>
-                         <p className="text-xs text-gray-500 font-medium">Select the add-ons available for this specific tour.</p>
-                      </div>
-                   </div>
-
-                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                      {globalAddOns.map(addon => {
-                        const isSelected = formData.addOnIds?.includes(addon.id);
-                        return (
-                          <div 
-                            key={addon.id} 
-                            onClick={() => {
-                              const currentIds = formData.addOnIds || [];
-                              const newIds = isSelected 
-                                ? currentIds.filter(id => id !== addon.id)
-                                : [...currentIds, addon.id];
-                              setFormData({ ...formData, addOnIds: newIds });
-                            }}
-                            className={cn(
-                              "p-6 rounded-[10px] border-2 transition-all cursor-pointer flex items-center justify-between group",
-                              isSelected ? "border-primary bg-orange-50/20" : "border-gray-100 bg-white hover:border-orange-200"
-                            )}
-                          >
-                             <div className="flex items-center gap-3">
-                                <div className={cn("h-6 w-6 rounded-md border-2 flex items-center justify-center transition-all", isSelected ? "bg-primary border-primary" : "border-gray-200")}>
-                                   {isSelected && <CheckCircle className="h-4 w-4 text-white" />}
-                                </div>
-                                <div>
-                                   <p className="font-bold text-gray-900 group-hover:text-primary transition-colors text-sm">{addon.name}</p>
-                                   <p className="text-xs font-bold text-primary tracking-tight">{formatPrice(addon.price)} / {addon.unit}</p>
-                                </div>
-                             </div>
-                          </div>
-                        );
-                      })}
-                      {globalAddOns.length === 0 && (
-                        <div className="col-span-full py-12 text-center text-gray-400 font-bold border-2 border-dashed border-gray-100 rounded-[10px]">
-                           No global add-ons found. Please create them in the Add-ons Menu.
-                        </div>
-                      )}
-                   </div>
-                </div>
-              )}
-
-              {/* Transports Selection Tab */}
-              {activeTab === 'transports' && (
-                <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                   <div className="bg-orange-50 p-6 rounded-[10px] border border-orange-100 flex items-center gap-4">
-                      <div className="h-12 w-12 rounded-full bg-white flex items-center justify-center text-primary shadow-sm">
-                         <Car className="h-6 w-6" />
-                      </div>
-                      <div>
-                         <h4 className="font-black text-gray-900 text-sm tracking-tight">Global Transports & Meeting Point Configuration</h4>
-                         <p className="text-xs text-gray-500 font-medium">Configure meeting points and toggle transfer options available for this specific tour.</p>
-                      </div>
-                   </div>
-
-                   {(() => {
-                     const rawAddress = formData.meetingPoint || "";
-                     const urlRegex = /(https?:\/\/[^\s]+)/g;
-                     const match = rawAddress.match(urlRegex);
-                     const currentLink = match ? match[0] : "";
-                     const currentTitle = rawAddress.replace(urlRegex, "").replace(/^[\s\-,.:;]+|[\s\-,.:;]+$/g, "").trim();
-
-                     return (
-                       <div className="space-y-4 bg-white p-6 rounded-[10px] border border-gray-100 shadow-sm">
-                         <h4 className="font-bold text-sm text-gray-900 border-b border-gray-50 pb-2 flex items-center gap-2">
-                           <MapPin className="h-4 w-4 text-primary" />
-                           Default Meeting Point Details
-                         </h4>
-                         
-                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                           <div className="space-y-2">
-                             <label className="text-xs font-semibold text-gray-500 block">The Location Title</label>
-                             <input 
-                               placeholder="e.g. Gorilla ATV Adventure Basecamp"
-                               value={currentTitle}
-                               onChange={e => {
-                                 const newTitle = e.target.value;
-                                 setFormData({
-                                   ...formData,
-                                   meetingPoint: currentLink ? `${newTitle}\n${currentLink}` : newTitle
-                                 });
-                               }}
-                               className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all font-bold text-gray-800"
-                             />
-                           </div>
-                           
-                           <div className="space-y-2">
-                             <label className="text-xs font-semibold text-gray-500 block">Google Maps Link</label>
-                             <input 
-                               placeholder="e.g. https://maps.app.goo.gl/nM2C85Qdv4BQ4BgE6"
-                               value={currentLink}
-                               onChange={e => {
-                                 const newLink = e.target.value;
-                                 setFormData({
-                                   ...formData,
-                                   meetingPoint: newLink ? `${currentTitle}\n${newLink}` : currentTitle
-                                 });
-                               }}
-                               className="w-full rounded-[10px] border-2 border-gray-100 p-4 focus:border-primary focus:outline-none transition-all font-bold text-gray-800"
-                             />
-                           </div>
-                         </div>
-                         <p className="text-xs text-gray-400">
-                           This title and clickable map link will be displayed to customers when they select the self-arrival ("Own Transport") option on checkout and in confirmations.
-                         </p>
-                       </div>
-                     );
-                   })()}
-
-                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                      {globalTransports.map(t => {
-                        const isSelected = formData.transportIds?.includes(t.id);
-                        return (
-                          <div 
-                            key={t.id} 
-                            onClick={() => {
-                              const currentIds = formData.transportIds || [];
-                              const newIds = isSelected 
-                                ? currentIds.filter(id => id !== t.id)
-                                : [...currentIds, t.id];
-                              setFormData({ ...formData, transportIds: newIds });
-                            }}
-                            className={cn(
-                              "p-6 rounded-[10px] border-2 transition-all cursor-pointer flex flex-col justify-between group",
-                              isSelected ? "border-primary bg-orange-50/20" : "border-gray-100 bg-white hover:border-orange-200"
-                            )}
-                          >
-                             <div className="flex items-center gap-3">
-                                <div className={cn("h-6 w-6 rounded-md border-2 flex items-center justify-center transition-all", isSelected ? "bg-primary border-primary" : "border-gray-200")}>
-                                   {isSelected && <CheckCircle className="h-4 w-4 text-white" />}
-                                </div>
-                                <div>
-                                   <p className="font-bold text-gray-900 group-hover:text-primary transition-colors text-sm">{t.name}</p>
-                                   <p className="text-xs font-black text-gray-400 uppercase tracking-wider block mt-0.5">Type: {t.type}</p>
-                                   <p className="text-xs font-bold text-primary tracking-tight mt-1">
-                                     {t.type === 'meet' ? 'Free' : `${formatPrice(t.price)} / ${t.priceType === 'per_person' ? 'person' : 'vehicle'}`}
-                                   </p>
-                                </div>
-                             </div>
-                          </div>
-                        );
-                      })}
-                      {globalTransports.length === 0 && (
-                        <div className="col-span-full py-12 text-center text-gray-400 font-bold border-2 border-dashed border-gray-100 rounded-[10px]">
-                           No global transport options found. Please create them in the Global Transports Menu.
-                        </div>
-                      )}
-                   </div>
-                </div>
-              )}
-
-              {/* Important Info Tab */}
-              {activeTab === 'info' && (
-                <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="text-xl font-black text-gray-900 tracking-tight">Dynamic Info Sections</h3>
-                      <p className="text-sm text-gray-500 font-medium">Add sections like "What to Bring", "Cancellation Policy", etc.</p>
-                    </div>
-                    <button 
-                      type="button"
-                      onClick={() => addArrayItem('infoSections', { title: '', content: [] })}
-                      className="bg-primary text-white px-4 py-2 rounded-lg font-black text-[10px] uppercase tracking-widest flex items-center gap-2"
-                    >
-                      <Plus className="h-4 w-4" /> Add Section
-                    </button>
-                  </div>
-                  
-                  <div className="space-y-6">
-                    {formData.infoSections?.map((section, sIdx) => (
-                      <div key={sIdx} className="p-6 bg-gray-50 rounded-[15px] border border-gray-100 relative group">
-                        <button 
-                          type="button" 
-                          onClick={() => removeArrayItem('infoSections', sIdx)}
-                          className="absolute top-4 right-4 text-red-300 hover:text-red-600 transition-colors"
-                        >
-                          <Trash2 className="h-5 w-5" />
-                        </button>
-                        <div className="space-y-4">
-                          <div className="space-y-1">
-                            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Section Title</label>
-                            <input 
-                              placeholder="e.g. What to Bring"
-                              value={section.title}
-                              onChange={e => {
-                                const newSections = [...(formData.infoSections || [])];
-                                newSections[sIdx] = { ...newSections[sIdx], title: e.target.value };
-                                setFormData({ ...formData, infoSections: newSections });
-                              }}
-                              className="w-full bg-white rounded-xl border-2 border-gray-100 p-4 text-lg font-black text-gray-900 focus:outline-none focus:border-primary transition-all"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Content (One item per line)</label>
-                            <textarea 
-                              rows={5}
-                              placeholder="Point 1&#10;Point 2&#10;Point 3..."
-                              value={Array.isArray(section.content) ? section.content.join('\n') : ''}
-                              onChange={e => {
-                                const newSections = [...(formData.infoSections || [])];
-                                newSections[sIdx] = { ...newSections[sIdx], content: e.target.value.split('\n') };
-                                setFormData({ ...formData, infoSections: newSections });
-                              }}
-                              className="w-full bg-white rounded-xl border-2 border-gray-100 p-4 text-sm font-medium focus:border-primary focus:outline-none transition-all"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                    {(!formData.infoSections || formData.infoSections.length === 0) && (
-                      <div className="py-20 text-center border-2 border-dashed border-gray-200 rounded-[20px]">
-                        <ShieldAlert className="h-12 w-12 text-gray-200 mx-auto mb-4" />
-                        <p className="text-gray-400 font-bold uppercase text-xs tracking-widest">No info sections added yet</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* FAQ Tab */}
-              {activeTab === 'faq' && (
-                <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xl font-black text-gray-900 tracking-tight">Frequently Asked Questions</h3>
-                    <button 
-                      type="button" 
-                      onClick={() => addArrayItem('faqs', { question: '', answer: '' })} 
-                      className="text-xs font-black text-primary uppercase tracking-widest hover:underline flex items-center gap-2"
-                    >
-                      <PlusCircle className="h-4 w-4" /> Add Question
-                    </button>
-                  </div>
-                  
-                  <div className="space-y-8">
-                    <div className="space-y-2">
-                        <label className="text-xs font-black text-gray-400 tracking-widest uppercase">Policy & Terms (Direct Content)</label>
-                        <textarea 
-                          rows={6}
-                          placeholder="General policy and terms for this tour..."
-                          value={formData.importantInfo || ''}
-                          onChange={e => setFormData({ ...formData, importantInfo: e.target.value })}
-                          className="w-full rounded-[10px] border-2 border-gray-100 p-4 text-sm font-medium focus:border-primary focus:outline-none transition-all"
-                        />
-                    </div>
-
-                    <div className="space-y-6">
-                      {formData.faqs?.map((faq, fIdx) => (
-                        <div key={fIdx} className="space-y-3 p-6 bg-gray-50 rounded-[15px] relative group border border-gray-100">
-                          <button 
-                            type="button" 
-                            onClick={() => removeArrayItem('faqs', fIdx)}
-                            className="absolute top-4 right-4 text-red-300 hover:text-red-600 transition-colors"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                          <div className="space-y-1">
-                            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Question</label>
-                            <input
-                              placeholder="e.g. Is lunch included?"
-                              value={faq.question}
-                              onChange={e => {
-                                const newFaqs = [...(formData.faqs || [])];
-                                newFaqs[fIdx] = { ...faq, question: e.target.value };
-                                setFormData({ ...formData, faqs: newFaqs });
-                              }}
-                              className="w-full font-bold text-gray-900 border-b-2 border-gray-200 bg-transparent py-2 focus:border-primary focus:outline-none transition-all"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Detailed Answer</label>
-                            <textarea
-                              placeholder="Write the response here..."
-                              rows={3}
-                              value={faq.answer}
-                              onChange={e => {
-                                const newFaqs = [...(formData.faqs || [])];
-                                newFaqs[fIdx] = { ...faq, answer: e.target.value };
-                                setFormData({ ...formData, faqs: newFaqs });
-                              }}
-                              className="w-full text-sm font-medium text-gray-600 bg-white rounded-xl p-4 focus:ring-2 focus:ring-primary focus:outline-none transition-all shadow-sm"
-                            />
-                          </div>
-                        </div>
-                      ))}
-                      {(!formData.faqs || formData.faqs.length === 0) && (
-                        <div className="py-12 text-center text-gray-400 font-bold uppercase text-[10px] tracking-widest">
-                          No FAQs added for this tour yet.
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'seo' && (
-                <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
-                  <div className="bg-orange-50/30 p-8 rounded-3xl border border-dashed border-orange-100 mb-8">
-                    <div className="flex items-center gap-4 mb-4">
-                      <div className="h-12 w-12 rounded-2xl bg-white shadow-sm flex items-center justify-center text-primary border border-orange-50">
-                        <Icons.Search className="h-6 w-6" />
-                      </div>
-                      <div>
-                        <h3 className="text-lg font-black text-gray-900 tracking-tight">Search Engine Optimization</h3>
-                        <p className="text-gray-500 font-medium text-sm leading-relaxed">Customize how this tour appears on Google, Bing, and Social Media.</p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid md:grid-cols-2 gap-8">
-                    <div className="space-y-6">
-                      <div className="space-y-2">
-                        <label className="text-[11px] font-black text-gray-400 uppercase tracking-widest px-1 flex items-center justify-between">
-                          Meta Title
-                          <span className={cn("text-[9px] font-bold", (formData.seo?.title || '').length > 60 ? "text-amber-500" : "text-gray-300")}>
-                            {(formData.seo?.title || '').length} / 60
-                          </span>
-                        </label>
-                        <input 
-                          value={formData.seo?.title || ''}
-                          onChange={e => setFormData({ ...formData, seo: { ...formData.seo, title: e.target.value } })}
-                          className="w-full rounded-2xl border-2 border-gray-100 p-4 font-bold text-sm focus:border-primary focus:outline-none transition-all"
-                          placeholder="Recommended: Max 60 characters"
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <label className="text-[11px] font-black text-gray-400 uppercase tracking-widest px-1 flex items-center justify-between">
-                          Meta Description
-                          <span className={cn("text-[9px] font-bold", (formData.seo?.description || '').length > 160 ? "text-amber-500" : "text-gray-300")}>
-                            {(formData.seo?.description || '').length} / 160
-                          </span>
-                        </label>
-                        <textarea 
-                          rows={4}
-                          value={formData.seo?.description || ''}
-                          onChange={e => setFormData({ ...formData, seo: { ...formData.seo, description: e.target.value } })}
-                          className="w-full rounded-2xl border-2 border-gray-100 p-4 font-medium text-sm focus:border-primary focus:outline-none transition-all min-h-[120px]"
-                          placeholder="Short summary for search results (Max 160 chars)"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-6">
-                      <div className="space-y-2">
-                        <label className="text-[11px] font-black text-gray-400 uppercase tracking-widest px-1">Keywords</label>
-                        <input 
-                          value={formData.seo?.keywords || ''}
-                          onChange={e => setFormData({ ...formData, seo: { ...formData.seo, keywords: e.target.value } })}
-                          className="w-full rounded-2xl border-2 border-gray-100 p-4 font-bold text-sm focus:border-primary focus:outline-none transition-all"
-                          placeholder="e.g. bali trekking, mount batur, sunrise tour"
-                        />
-                      </div>
-
-                      <div className="space-y-4">
-                        <label className="text-[11px] font-black text-gray-400 uppercase tracking-widest px-1">OG Image (Social Preview)</label>
-                        <div className="flex gap-4 items-start">
-                          <div className="w-32 aspect-video rounded-xl bg-gray-50 border-2 border-dashed border-gray-200 overflow-hidden relative group shrink-0">
-                            {formData.seo?.ogImage ? (
-                              <img 
-                                src={formData.seo.ogImage} 
-                                className="w-full h-full object-cover" 
-                                referrerPolicy="no-referrer"
-                                alt="SEO Preview"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex flex-col items-center justify-center text-gray-300">
-                                <Icons.Image className="h-6 w-6 mb-1" />
-                                <span className="text-[8px] font-black">No Preview</span>
-                              </div>
-                            )}
-                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-all flex items-center justify-center">
-                              <Icons.Upload className="h-5 w-5 text-white" />
-                              <input 
-                                type="file"
-                                accept="image/*"
-                                onChange={async (e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    try {
-                                      const url = await uploadImage(file);
-                                      setFormData({ ...formData, seo: { ...formData.seo, ogImage: url } });
-                                    } catch (err) {
-                                      alert("Upload failed.");
-                                    }
-                                  }
-                                }}
-                                className="absolute inset-0 opacity-0 cursor-pointer"
-                              />
-                            </div>
-                          </div>
-                          <div className="flex-1 space-y-2">
-                            <p className="text-[9px] font-bold text-gray-400 uppercase">Image URL (recommended 1200x630px)</p>
-                            <input 
-                              value={formData.seo?.ogImage || ''}
-                              onChange={e => setFormData({ ...formData, seo: { ...formData.seo, ogImage: e.target.value } })}
-                              placeholder="https://..."
-                              className="w-full rounded-xl border border-gray-100 p-3 text-xs focus:border-primary focus:outline-none transition-all"
-                            />
-                            {formData.featuredImage && !formData.seo?.ogImage && (
-                              <button 
-                                type="button"
-                                onClick={() => setFormData({ ...formData, seo: { ...formData.seo, ogImage: formData.featuredImage } })}
-                                className="text-[9px] font-black text-primary uppercase hover:underline"
-                              >
-                                Use Featured Image as OG Image
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="bg-gray-50 rounded-2xl p-6 border border-gray-100 mt-4">
-                    <h4 className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-4">Google Search Preview</h4>
-                    <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-1.5 max-w-xl">
-                      <div className="flex items-center gap-2 text-[11px] text-gray-600">
-                        <span>gorillaatvadventure.com</span>
-                        <span>›</span>
-                        <span className="text-gray-400">tours</span>
-                        <span>›</span>
-                        <span className="text-gray-400">{formData.slug || 'tour-slug'}</span>
-                      </div>
-                      <h5 className="text-xl text-blue-800 hover:underline cursor-pointer font-medium leading-tight line-clamp-1">
-                        {formData.seo?.title || formData.title || 'Tour Title – Gorilla ATV Adventure'}
-                      </h5>
-                      <p className="text-sm text-gray-600 line-clamp-2 leading-relaxed">
-                        {formData.seo?.description || (highlightsText ? highlightsText.split('\n')[0] : 'Discover the beauty of Bali with this amazing tour experience...') }
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Form Actions */}
-              <div className="pt-8 border-t border-gray-100 flex justify-end gap-4">
-                 <button
-                  type="submit"
-                  className="flex items-center gap-2 rounded-lg bg-primary hover:bg-primary-hover px-8 py-3 font-semibold text-sm text-white transition-colors cursor-pointer"
-                >
-                  <Save className="h-5 w-5" />
-                  {editingId ? 'UPDATE TOUR' : 'PUBLISH TOUR'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      </div>
-    )}
 
       {/* Supplier & Agent Management */}
       {(activeMenu === 'suppliers' || activeMenu === 'agents') && (
@@ -11903,7 +10959,7 @@ export default function Admin() {
                   <img src={selectedPartner.photoURL} className="h-24 w-24 rounded-[10px] border-4 border-gray-50 shadow-sm" referrerPolicy="no-referrer" />
                   <div className="flex-1">
                     <div className="flex items-center gap-3 mb-2">
-                       <h3 className="text-3xl font-black text-gray-900 tracking-tight">{selectedPartner.displayName}</h3>
+                       <h3 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">{selectedPartner.displayName}</h3>
                        <span className={cn(
                          "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest",
                          selectedPartner.role === 'supplier' ? "bg-amber-100 text-amber-700" : "bg-blue-100 text-blue-700"
@@ -12085,8 +11141,8 @@ export default function Admin() {
       )}
 
       {/* Other Views Placeholders */}
-        {['schedule', 'payments'].includes(activeMenu) && (
-           <div className="h-[70vh] flex flex-col items-center justify-center bg-white rounded-[10px] border border-gray-100 border-dashed motion-safe:animate-in motion-safe:fade-in">
+        {activeMenu === 'payments' && (
+           <div className="h-[70vh] flex flex-col items-center justify-center bg-white rounded-[24px] border border-[#EBE9E2] border-dashed motion-safe:animate-in motion-safe:fade-in">
               <div className="h-20 w-20 bg-orange-50 rounded-full flex items-center justify-center mb-6">
                 {menuItems.find(m => m.id === activeMenu)?.icon && (
                   (() => {
@@ -12237,6 +11293,7 @@ export default function Admin() {
         sendBookingEmail={sendBookingEmail}
         formatPrice={formatPrice}
         userRole={currentUserProfile?.role}
+        effectiveRole={effectiveRole}
         loadingStates={loadingStates}
         updateBookingStatus={updateBookingStatus}
         onAssignGuide={(b) => { setAssignBooking(b); setIsAssignOpen(true); }}

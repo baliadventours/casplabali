@@ -197,7 +197,7 @@ export default function CasplaFastboatGate({
 
                   {/* Big Welcome Message */}
                   <div className="py-4">
-                    <h2 className="text-3xl font-black tracking-tight text-white uppercase leading-none">
+                    <h2 className="text-2xl font-bold tracking-tight text-white uppercase leading-none">
                       WELCOME
                     </h2>
                     <div className="text-6xl font-black font-mono text-white my-1">

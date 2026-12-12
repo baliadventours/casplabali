@@ -27,6 +27,7 @@ import {
   issueRfidAndSyncBookingToLedger,
   normalizeBookingSourceLabel,
   resolveCustomerIdFromBooking,
+  releaseInventoryForBooking,
 } from "../../plugins/PluginContext";
 import {
   classifyWebNfcError,
@@ -40,8 +41,10 @@ import RfidHardwareWriterModal from "./RfidHardwareWriterModal";
 import NfcWriteView from "./NfcWriteView";
 import NfcReadView from "./NfcReadView";
 import { buildGuestWristbandSlots, getBookingNfcSummary, GuestWristbandSlot, StoredWristbandDoc } from "./nfcHubHelpers";
+import QRCode from "react-qr-code";
 import BandRefillModal from "./BandRefillModal";
-import { canDirectDelete } from "../../lib/rbac";
+import BandReturnCleanModal from "./BandReturnCleanModal";
+import { canDirectDelete, canRedeemBand, NormalizedRole, normalizeRole } from "../../lib/rbac";
 import { logSystemEvent } from "../../lib/systemLogger";
 import { evaluateBandRecognition } from "../../lib/commissionEngine";
 import EntitySearchCombobox, { EntitySearchOption } from "./EntitySearchCombobox";
@@ -68,6 +71,7 @@ interface BookingManagerProps {
   onClearPhysicalBandId?: () => void;
   tours?: Tour[];
   commSettings?: any;
+  effectiveRole?: NormalizedRole;
 }
 
 export default function BookingManager({
@@ -91,20 +95,28 @@ export default function BookingManager({
   onClearInitialWrite,
   onClearPhysicalBandId,
   tours = [],
-  commSettings
+  commSettings,
+  effectiveRole,
 }: BookingManagerProps) {
-  // Navigation & Display Toggles
-  const [viewMode, setViewMode] = useState<'list' | 'daily' | 'calendar'>(() => {
+  const resolvedRole: NormalizedRole =
+    effectiveRole || normalizeRole(currentUserProfile?.role, currentUserProfile?.email);
+  const isFieldRedeemOnly = resolvedRole === 'field' || resolvedRole === 'tour_operation';
+  const canRedeemHere = canRedeemBand(resolvedRole);
+  const canWriteOrBook = !isFieldRedeemOnly && resolvedRole !== 'accounting';
+
+  // Navigation & Display Toggles — Sleek Table is the default view
+  const [viewMode, setViewMode] = useState<'cards' | 'list' | 'daily' | 'calendar'>(() => {
     if (initialView === 'calendar') return 'calendar';
-    const saved = localStorage.getItem("booking_manager_view_mode");
-    if (saved === 'list' || saved === 'daily' || saved === 'calendar') {
-      return saved as 'list' | 'daily' | 'calendar';
+    if (initialView === 'daily') return 'daily';
+    const saved = localStorage.getItem("booking_manager_view_mode_v3");
+    if (saved === 'cards' || saved === 'list' || saved === 'daily' || saved === 'calendar') {
+      return saved;
     }
-    return initialView || 'list';
+    return 'list';
   });
 
   useEffect(() => {
-    localStorage.setItem("booking_manager_view_mode", viewMode);
+    localStorage.setItem("booking_manager_view_mode_v3", viewMode);
   }, [viewMode]);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -116,6 +128,8 @@ export default function BookingManager({
   const [hardwareWriteBooking, setHardwareWriteBooking] = useState<Booking | null>(null);
   const [isHardwareWriterOpen, setIsHardwareWriterOpen] = useState(false);
   const [writerModalBooking, setWriterModalBooking] = useState<Booking | null>(null);
+  const [qrPassBooking, setQrPassBooking] = useState<Booking | null>(null);
+  const [checkoutBandTarget, setCheckoutBandTarget] = useState<StoredWristbandDoc | null>(null);
   const [refillModalBooking, setRefillModalBooking] = useState<{
     booking: Booking;
     slotIndex: number;
@@ -131,9 +145,9 @@ export default function BookingManager({
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
-  // Time-frame filters: Easily filter by Day, Month, Year
-  const [selectedYear, setSelectedYear] = useState<string>(new Date().getFullYear().toString());
-  const [selectedMonth, setSelectedMonth] = useState<string>((new Date().getMonth() + 1).toString().padStart(2, '0'));
+  // Time-frame filters: default to All Dates unless Calendar or explicit date filter is chosen
+  const [selectedYear, setSelectedYear] = useState<string>("all");
+  const [selectedMonth, setSelectedMonth] = useState<string>("all");
   const [selectedDay, setSelectedDay] = useState<string>("all");
   const [dateFilterType, setDateFilterType] = useState<'tour' | 'booked'>('tour'); // Filter by departure date or booking creation date
   const [customRange, setCustomRange] = useState<{ start: string; end: string }>({ start: "", end: "" });
@@ -167,7 +181,7 @@ export default function BookingManager({
   useEffect(() => {
     if (!initialNfcFilterToken) return;
     if (initialNfcFilter) {
-      setViewMode('list');
+      setViewMode((prev) => (prev === 'list' ? 'list' : 'cards'));
       setFilterNfcStatus(initialNfcFilter);
     }
   }, [initialNfcFilterToken, initialNfcFilter]);
@@ -215,7 +229,7 @@ export default function BookingManager({
 
   // Sync state with prop updates & global currency setting changes
   useEffect(() => {
-    if (initialView) {
+    if (initialView === 'calendar' || initialView === 'daily') {
       setViewMode(initialView);
     }
   }, [initialView]);
@@ -278,27 +292,8 @@ export default function BookingManager({
     return Array.from(years).sort().reverse();
   }, [bookings]);
 
-  // Computed real-time channel counts for header tabs
-  const channelCounts = useMemo(() => {
-    let direct = 0;
-    let ota = 0;
-    let agent = 0;
-    let walkin = 0;
-
-    bookings.forEach(b => {
-      const norm = normalizeBookingSourceLabel(b.bookingSource, b.paymentMethod);
-      if (norm === 'Direct Website' || norm === 'Direct') direct++;
-      else if (norm.startsWith('OTA') || /viator|getyourguide|gyg|klook|airbnb|expedia/i.test(b.bookingSource || '')) ota++;
-      else if (norm.startsWith('Agent') || /agent/i.test(b.bookingSource || '')) agent++;
-      else if (norm.includes('Walk-In') || norm.includes('Offline') || /pos|walkin|counter/i.test(b.bookingSource || '') || /pos|counter|cash/i.test(b.paymentMethod || '')) walkin++;
-      else direct++;
-    });
-
-    return { direct, ota, agent, walkin, total: bookings.length };
-  }, [bookings]);
-
-  // Complete highly optimized Filter Loop (Extremely fast under high volumes)
-  const filteredBookings = useMemo(() => {
+  // Stage 1: Apply role/tour/status/guide/date/search filters BEFORE channel tabs & NFC filter
+  const bookingsBeforeSourceFilter = useMemo(() => {
     const todayStr = format(new Date(), 'yyyy-MM-dd');
     const tomorrowStr = format(addDays(new Date(), 1), 'yyyy-MM-dd');
     const monthStartStr = format(startOfMonth(new Date()), 'yyyy-MM-dd');
@@ -306,57 +301,34 @@ export default function BookingManager({
 
     return bookings
       .filter(b => {
-        // Scoped to supplier roles
-        if (currentUserProfile?.role === 'supplier') {
-          return b.supplierId === currentUserProfile.uid;
+        if (currentUserProfile?.role === 'supplier' || resolvedRole === 'supplier') {
+          return b.supplierId === currentUserProfile?.uid;
         }
         return true;
       })
       .filter(b => {
-        // Filter by specific Tour
         if (filterTourId !== 'all') {
           return b.tourId === filterTourId || b.tourTitle === filterTourId;
         }
         return true;
       })
       .filter(b => {
-        // Direct booking status
         if (filterStatus !== 'all' && b.status !== filterStatus) return false;
         return true;
       })
       .filter(b => {
-        // Guide assigned filters
         if (filterGuideState === 'assigned') return !!b.assignedGuideId;
         if (filterGuideState === 'unassigned') return b.status !== 'cancelled' && !b.assignedGuideId;
         return true;
       })
       .filter(b => {
-        // Booking source channel filters (supports grouping & granular sources)
-        if (filterSource === 'all') return true;
-        const norm = normalizeBookingSourceLabel(b.bookingSource, b.paymentMethod);
-        if (filterSource === 'Direct') {
-          return norm === 'Direct Website' || norm === 'Direct';
-        }
-        if (filterSource === 'OTA') {
-          return norm.startsWith('OTA') || /viator|getyourguide|gyg|klook|airbnb|expedia/i.test(b.bookingSource || '');
-        }
-        if (filterSource === 'Agent') {
-          return norm.startsWith('Agent') || /agent/i.test(b.bookingSource || '');
-        }
-        if (filterSource === 'WalkIn') {
-          return norm.includes('Walk-In') || norm.includes('Offline') || /pos|walkin|counter/i.test(b.bookingSource || '') || /pos|counter|cash/i.test(b.paymentMethod || '');
-        }
-        return norm === filterSource || b.bookingSource === filterSource;
-      })
-      .filter(b => {
-        // Evaluate dynamic combinations of Day, Month, Year, Shortcuts, and Custom Range
-        let targetDateStr = b.date; // default tour departure date
+        let targetDateStr = b.date;
 
         if (dateFilterType === 'booked') {
           try {
             if (b.createdAt) {
-              const createdDate = typeof b.createdAt === 'string' 
-                ? parseISO(b.createdAt) 
+              const createdDate = typeof b.createdAt === 'string'
+                ? parseISO(b.createdAt)
                 : (b.createdAt.toDate ? b.createdAt.toDate() : new Date(b.createdAt));
               targetDateStr = format(createdDate, 'yyyy-MM-dd');
             }
@@ -367,7 +339,6 @@ export default function BookingManager({
 
         if (!targetDateStr) return false;
 
-        // Apply quick timeline shortcuts (preempts manual dropdowns)
         if (quickShortcut !== 'all') {
           if (quickShortcut === 'today') return targetDateStr === todayStr;
           if (quickShortcut === 'tomorrow') return targetDateStr === tomorrowStr;
@@ -379,7 +350,6 @@ export default function BookingManager({
           if (quickShortcut === 'this_month') return targetDateStr >= monthStartStr && targetDateStr <= monthEndStr;
         }
 
-        // Apply Custom Date Range picker
         if (customRange.start && customRange.end) {
           return targetDateStr >= customRange.start && targetDateStr <= customRange.end;
         } else if (customRange.start) {
@@ -388,7 +358,6 @@ export default function BookingManager({
           return targetDateStr <= customRange.end;
         }
 
-        // Split standard date yyyy-MM-dd if advanced date selectors are used
         if (selectedYear !== 'all' || selectedMonth !== 'all' || selectedDay !== 'all') {
           const dateParts = targetDateStr.split('-');
           if (dateParts.length < 3) return false;
@@ -402,11 +371,20 @@ export default function BookingManager({
         return true;
       })
       .filter(b => {
-        // Text Match search queries
         if (!searchQuery.trim()) return true;
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.toLowerCase().trim();
         const normSource = normalizeBookingSourceLabel(b.bookingSource, b.paymentMethod).toLowerCase();
+        const matchesBand = wristbands.some(
+          (w) =>
+            w.bookingId === b.id &&
+            (
+              (w.uid || '').toLowerCase().includes(q) ||
+              (w.bandCode || '').toLowerCase().includes(q) ||
+              (w.guestName || '').toLowerCase().includes(q)
+            )
+        );
         return (
+          matchesBand ||
           b.id.toLowerCase().includes(q) ||
           (b.paymentId || "").toLowerCase().includes(q) ||
           b.customerData.fullName.toLowerCase().includes(q) ||
@@ -416,24 +394,69 @@ export default function BookingManager({
           (b.tourTitle || "").toLowerCase().includes(q) ||
           (b.packageName || "").toLowerCase().includes(q) ||
           (b.assignedGuideName || "").toLowerCase().includes(q) ||
+          (b.agentName || "").toLowerCase().includes(q) ||
           (b.internalNotes || "").toLowerCase().includes(q) ||
           normSource.includes(q)
         );
-      })
+      });
+  }, [bookings, wristbands, filterStatus, filterGuideState, dateFilterType, selectedYear, selectedMonth, selectedDay, quickShortcut, customRange, searchQuery, currentUserProfile, resolvedRole, filterTourId]);
+
+  // Computed real-time channel counts for header tabs (aligned with current non-channel/non-NFC filters)
+  const channelCounts = useMemo(() => {
+    let direct = 0;
+    let ota = 0;
+    let agent = 0;
+    let walkin = 0;
+
+    bookingsBeforeSourceFilter.forEach(b => {
+      const norm = normalizeBookingSourceLabel(b.bookingSource, b.paymentMethod);
+      if (norm === 'Direct Website' || norm === 'Direct') direct++;
+      else if (norm.startsWith('OTA') || /viator|getyourguide|gyg|klook|airbnb|expedia/i.test(b.bookingSource || '')) ota++;
+      else if (norm.startsWith('Agent') || /agent/i.test(b.bookingSource || '')) agent++;
+      else if (norm.includes('Walk-In') || norm.includes('Offline') || /pos|walkin|counter/i.test(b.bookingSource || '') || /pos|counter|cash/i.test(b.paymentMethod || '')) walkin++;
+      else direct++;
+    });
+
+    return { direct, ota, agent, walkin, total: bookingsBeforeSourceFilter.length };
+  }, [bookingsBeforeSourceFilter]);
+
+  // Stage 2: Apply channel tab filter BEFORE NFC Written/Unwritten filter so KPI summary stays stable
+  const bookingsBeforeNfcFilter = useMemo(() => {
+    return bookingsBeforeSourceFilter.filter(b => {
+      if (filterSource === 'all') return true;
+      const norm = normalizeBookingSourceLabel(b.bookingSource, b.paymentMethod);
+      if (filterSource === 'Direct') {
+        return norm === 'Direct Website' || norm === 'Direct';
+      }
+      if (filterSource === 'OTA') {
+        return norm.startsWith('OTA') || /viator|getyourguide|gyg|klook|airbnb|expedia/i.test(b.bookingSource || '');
+      }
+      if (filterSource === 'Agent') {
+        return norm.startsWith('Agent') || /agent/i.test(b.bookingSource || '');
+      }
+      if (filterSource === 'WalkIn') {
+        return norm.includes('Walk-In') || norm.includes('Offline') || /pos|walkin|counter/i.test(b.bookingSource || '') || /pos|counter|cash/i.test(b.paymentMethod || '');
+      }
+      return norm === filterSource || b.bookingSource === filterSource;
+    });
+  }, [bookingsBeforeSourceFilter, filterSource]);
+
+  // Stage 3: Apply NFC Written/Unwritten toggle and sort for the table/cards view
+  const filteredBookings = useMemo(() => {
+    return bookingsBeforeNfcFilter
       .filter(b => {
-        if (filterNfcStatus === 'written') return isBookingNfcWritten(b);
-        if (filterNfcStatus === 'not_written') return !isBookingNfcWritten(b);
+        if (filterNfcStatus === 'written') return b.status !== 'cancelled' && isBookingNfcWritten(b);
+        if (filterNfcStatus === 'not_written') return b.status !== 'cancelled' && !isBookingNfcWritten(b);
         return true;
       })
       .sort((a, b) => {
-        // Default sorted chronologically by Scheduled Tour Date
         return b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '');
       });
-  }, [bookings, wristbands, filterStatus, filterGuideState, filterSource, filterNfcStatus, dateFilterType, selectedYear, selectedMonth, selectedDay, quickShortcut, customRange, searchQuery, currentUserProfile, filterTourId]);
+  }, [bookingsBeforeNfcFilter, filterNfcStatus, wristbands]);
 
-  // Aggregate stats telemetry (Dynamic calculations on active results)
+  // Aggregate stats telemetry (Computed BEFORE filterNfcStatus so Unwritten / Written / Total stay 100% consistent)
   const stats = useMemo(() => {
-    const list = filteredBookings;
+    const list = bookingsBeforeNfcFilter;
     const totalCount = list.length;
     const pendingCount = list.filter(b => b.status === 'pending').length;
     const confirmedCount = list.filter(b => b.status === 'confirmed').length;
@@ -500,7 +523,7 @@ export default function BookingManager({
       nfcWritten: nfcWrittenCount,
       nfcNotWritten: nfcNotWrittenCount,
     };
-  }, [filteredBookings, wristbands]);
+  }, [bookingsBeforeNfcFilter, wristbands]);
 
   // Core Pagination Renders
   const paginatedList = useMemo(() => {
@@ -658,6 +681,10 @@ export default function BookingManager({
         updatedAt: serverTimestamp(),
         logs: [...(booking.logs || []), logger]
       });
+
+      if (nextStatus === 'cancelled' && booking.status !== 'cancelled') {
+        await releaseInventoryForBooking(booking).catch(() => {});
+      }
     } catch (e) {
       console.error(e);
       alert("Error updating status inline.");
@@ -818,6 +845,9 @@ export default function BookingManager({
             updatedAt: serverTimestamp(),
             logs: [...(b.logs || []), logger]
           });
+          if (nextStatus === 'cancelled' && b.status !== 'cancelled') {
+            await releaseInventoryForBooking(b).catch(() => {});
+          }
         }
       }
       alert(`Bulk update complete! Modified status to ${nextStatus.toUpperCase()} on ${selectedIds.length} items.`);
@@ -1086,8 +1116,10 @@ export default function BookingManager({
     alert("📋 WhatsApp Courier Format Sheet copied to clipboard! Paste directly to driver or logistics channels.");
   };
 
-  // Calendar Engine Grid Calculations
-  const calendarMonthStart = startOfMonth(new Date(selectedYear + "-" + selectedMonth + "-15"));
+  // Calendar Engine Grid Calculations (safe when selectedYear/selectedMonth are 'all')
+  const effectiveCalendarYear = selectedYear !== 'all' ? selectedYear : new Date().getFullYear().toString();
+  const effectiveCalendarMonth = selectedMonth !== 'all' ? selectedMonth : (new Date().getMonth() + 1).toString().padStart(2, '0');
+  const calendarMonthStart = startOfMonth(new Date(`${effectiveCalendarYear}-${effectiveCalendarMonth}-15`));
   const calendarMonthEnd = endOfMonth(calendarMonthStart);
   const calendarWeekStart = startOfWeek(calendarMonthStart);
   const calendarWeekEnd = endOfWeek(calendarMonthEnd);
@@ -1159,119 +1191,210 @@ export default function BookingManager({
         </div>
       )}
 
-      {/* Tripbone-Style Summary & Filter Card */}
-      <div className="bg-white border border-slate-200/70 rounded-[24px] p-4 sm:p-5 space-y-4 shadow-2xs">
-        
-        {/* Top Header Row: Title & Primary Actions */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center justify-between sm:justify-start gap-3">
-            <div>
-              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-                Summary · Bookings
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {format(new Date(), 'EEEE, MMMM d')}
-              </p>
-            </div>
+      {/* Swiss Minimalist Bookings Header, Wristband Status Strip & Filter Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-xl font-bold text-slate-950 tracking-tight leading-tight">
+              {isFieldRedeemOnly ? 'Booking List' : 'Booking & Pair'}
+            </h1>
+            <p className="text-sm font-medium text-slate-500 mt-1">
+              {format(new Date(), 'EEEE, MMMM d')} ·{' '}
+              {isFieldRedeemOnly
+                ? 'Search bookings and redeem active guest wristbands'
+                : 'Create bookings, pair wristbands, and add extra points'}
+            </p>
           </div>
           
           <div className="flex flex-wrap items-center gap-2">
-            {/* View Mode Segmented Switcher */}
-            <div className="flex items-center bg-[#F4F5F7] p-1 rounded-full">
+            <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
               <button
+                type="button"
                 onClick={() => { setViewMode('list'); setQuickShortcut('all'); }}
                 className={cn(
-                  "px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer",
-                  viewMode === 'list' ? "bg-white text-slate-900 font-semibold shadow-2xs" : "text-slate-500 hover:text-slate-900"
+                  "min-h-[38px] px-3 py-1.5 rounded-md text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer",
+                  viewMode === 'list' ? "bg-slate-950 text-white font-bold" : "text-slate-600 hover:text-slate-950"
                 )}
               >
-                <Icons.List className="h-3.5 w-3.5" /> List
+                <Icons.List className="h-4 w-4" /> Table
               </button>
               <button
+                type="button"
+                onClick={() => { setViewMode('cards'); }}
+                className={cn(
+                  "min-h-[38px] px-3 py-1.5 rounded-md text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer",
+                  viewMode === 'cards' ? "bg-slate-950 text-white font-bold" : "text-slate-600 hover:text-slate-950"
+                )}
+              >
+                <Icons.LayoutGrid className="h-4 w-4" /> Cards
+              </button>
+              <button
+                type="button"
                 onClick={() => { setViewMode('daily'); }}
                 className={cn(
-                  "px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer",
-                  viewMode === 'daily' ? "bg-white text-slate-900 font-semibold shadow-2xs" : "text-slate-500 hover:text-slate-900"
+                  "min-h-[38px] px-3 py-1.5 rounded-md text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer",
+                  viewMode === 'daily' ? "bg-slate-950 text-white font-bold" : "text-slate-600 hover:text-slate-950"
                 )}
               >
-                <Icons.Clock4 className="h-3.5 w-3.5" /> Schedule
+                <Icons.Clock4 className="h-4 w-4" /> Schedule
               </button>
               <button
+                type="button"
                 onClick={() => { setViewMode('calendar'); }}
                 className={cn(
-                  "px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer",
-                  viewMode === 'calendar' ? "bg-white text-slate-900 font-semibold shadow-2xs" : "text-slate-500 hover:text-slate-900"
+                  "min-h-[38px] px-3 py-1.5 rounded-md text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer",
+                  viewMode === 'calendar' ? "bg-slate-950 text-white font-bold" : "text-slate-600 hover:text-slate-950"
                 )}
               >
-                <Icons.CalendarDays className="h-3.5 w-3.5" /> Calendar
+                <Icons.CalendarDays className="h-4 w-4" /> Calendar
               </button>
             </div>
 
-            <button
-              onClick={exportToExcelFormat}
-              title="Export CSV"
-              className="h-9 w-9 rounded-full border border-slate-200/80 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer shadow-2xs"
-            >
-              <Icons.Download className="h-4 w-4" />
-            </button>
+            {canWriteOrBook && (
+              <>
+                <button
+                  onClick={exportToExcelFormat}
+                  title="Export CSV"
+                  className="h-10 w-10 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-700 hover:text-slate-950 flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <Icons.Download className="h-4 w-4" />
+                </button>
 
-            <button
-              onClick={() => setIsImportModalOpen(true)}
-              className="px-3.5 py-2 rounded-full text-xs font-semibold border border-slate-200/80 bg-white hover:bg-slate-50 text-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-            >
-              <Icons.DownloadCloud className="h-3.5 w-3.5 text-slate-500" />
-              <span>Import OTA</span>
-            </button>
+                <button
+                  onClick={() => setIsImportModalOpen(true)}
+                  className="min-h-[40px] px-3.5 py-2 rounded-lg text-sm font-bold border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-900 transition-colors flex items-center gap-2 cursor-pointer"
+                >
+                  <Icons.DownloadCloud className="h-4 w-4 text-slate-500" />
+                  <span>Import OTA</span>
+                </button>
 
-            <button
-              onClick={() => setIsCreateModalOpen(true)}
-              className="px-4 py-2 rounded-full text-xs font-semibold bg-primary hover:bg-primary-hover text-white transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-            >
-              <Icons.Plus className="h-3.5 w-3.5" />
-              <span>New Booking</span>
-            </button>
+                <button
+                  onClick={() => setIsCreateModalOpen(true)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg text-sm font-bold bg-[#0F766E] hover:bg-[#115E59] text-white transition-colors flex items-center gap-2 cursor-pointer"
+                >
+                  <Icons.Plus className="h-4 w-4" />
+                  <span>New Booking</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Soft Gray Bento Summary Grid (Matches Attached Tripbone Summary Card) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
-          <div className="bg-[#F4F5F7] rounded-[18px] p-3.5 space-y-1">
-            <span className="text-xs text-slate-500 block">In queue</span>
-            <div className="text-2xl font-bold text-slate-900">{filteredBookings.length}</div>
-            <span className="text-xs text-slate-500 block">
-              {stats.confirmed} confirmed · {stats.pending} pending
-            </span>
-          </div>
+        {/* Clean 4-Metric Summary Strip */}
+        {(() => {
+          const totalTracked = Math.max(1, stats.nfcWritten + stats.nfcNotWritten);
+          const writtenPct = Math.round((stats.nfcWritten / totalTracked) * 100);
+          return (
+            <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y sm:divide-y-0 sm:divide-x divide-slate-200 tabular-nums">
+              <button
+                type="button"
+                onClick={() =>
+                  setFilterNfcStatus((prev) => (prev === 'not_written' ? 'all' : 'not_written'))
+                }
+                className={cn(
+                  'text-left p-4 sm:p-5 transition-colors cursor-pointer',
+                  filterNfcStatus === 'not_written'
+                    ? 'bg-slate-950 text-white'
+                    : 'hover:bg-slate-50 text-slate-950'
+                )}
+              >
+                <div
+                  className={cn(
+                    'text-xs font-bold uppercase tracking-wider',
+                    filterNfcStatus === 'not_written' ? 'text-slate-300' : 'text-slate-500'
+                  )}
+                >
+                  Unwritten
+                </div>
+                <div
+                  className={cn(
+                    'text-xl sm:text-2xl font-bold tracking-tight mt-1 leading-tight',
+                    filterNfcStatus === 'not_written'
+                      ? 'text-white'
+                      : stats.nfcNotWritten > 0
+                      ? 'text-red-600'
+                      : 'text-slate-950'
+                  )}
+                >
+                  {stats.nfcNotWritten}
+                </div>
+                <p
+                  className={cn(
+                    'text-xs mt-1 font-medium truncate',
+                    filterNfcStatus === 'not_written' ? 'text-slate-300' : 'text-slate-500'
+                  )}
+                >
+                  Needs band pairing
+                </p>
+              </button>
 
-          <div className="bg-[#F4F5F7] rounded-[18px] p-3.5 space-y-1">
-            <span className="text-xs text-slate-500 block">Guests</span>
-            <div className="text-2xl font-bold text-slate-900">{stats.pax}</div>
-            <span className="text-xs text-slate-500 block">
-              {stats.assigned} assigned · {stats.unassigned} unassigned
-            </span>
-          </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setFilterNfcStatus((prev) => (prev === 'written' ? 'all' : 'written'))
+                }
+                className={cn(
+                  'text-left p-4 sm:p-5 transition-colors cursor-pointer',
+                  filterNfcStatus === 'written'
+                    ? 'bg-slate-950 text-white'
+                    : 'hover:bg-slate-50 text-slate-950'
+                )}
+              >
+                <div
+                  className={cn(
+                    'text-xs font-bold uppercase tracking-wider',
+                    filterNfcStatus === 'written' ? 'text-slate-300' : 'text-slate-500'
+                  )}
+                >
+                  Written &amp; Ready
+                </div>
+                <div
+                  className={cn(
+                    'text-xl sm:text-2xl font-bold tracking-tight mt-1 leading-tight',
+                    filterNfcStatus === 'written' ? 'text-white' : 'text-emerald-700'
+                  )}
+                >
+                  {stats.nfcWritten}
+                </div>
+                <p
+                  className={cn(
+                    'text-xs mt-1 font-medium truncate',
+                    filterNfcStatus === 'written' ? 'text-slate-300' : 'text-slate-500'
+                  )}
+                >
+                  {writtenPct}% ready
+                </p>
+              </button>
 
-          <div className="bg-[#F4F5F7] rounded-[18px] p-3.5 space-y-1">
-            <span className="text-xs text-slate-500 block">Wristbands</span>
-            <div className="text-2xl font-bold text-slate-900">{stats.nfcWritten}</div>
-            <span className="text-xs text-slate-500 block">
-              {stats.nfcNotWritten} pending write
-            </span>
-          </div>
+              <div className="p-4 sm:p-5">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Total Bookings
+                </div>
+                <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-950 mt-1 leading-tight">
+                  {stats.total}
+                </div>
+                <p className="text-xs font-medium text-slate-500 mt-1 truncate">
+                  {stats.pax} guests · {stats.confirmed} confirmed
+                </p>
+              </div>
 
-          <div className="bg-[#F4F5F7] rounded-[18px] p-3.5 space-y-1">
-            <span className="text-xs text-slate-500 block">Net revenue (redeemed / +1d no-show)</span>
-            <div className="text-xl sm:text-2xl font-bold text-emerald-700 truncate">
-              {formatPrice(stats.redeemedNetRevenue)}
+              <div className="p-4 sm:p-5 min-w-0">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500 truncate">
+                  Net Revenue
+                </div>
+                <div className="text-lg sm:text-xl font-bold tracking-tight text-emerald-700 mt-1 truncate leading-tight">
+                  {formatPrice(stats.redeemedNetRevenue)}
+                </div>
+                <p className="text-xs font-medium text-slate-500 mt-1 truncate">
+                  {stats.redeemedBands}/{stats.totalBands} redeemed
+                </p>
+              </div>
             </div>
-            <span className="text-xs text-slate-500 block truncate">
-              Pending rev: {formatPrice(stats.pendingRevenue)} · {stats.redeemedBands}/{stats.totalBands} bands
-            </span>
-          </div>
-        </div>
+          );
+        })()}
 
-        {/* Clean Underline Channel Tabs (Tripbone Scheduled Posts Pattern) */}
-        <div className="flex items-center gap-6 border-b border-slate-100 text-xs overflow-x-auto pt-1 tabular-nums">
+        {/* Crisp Underline Channel Tabs */}
+        <div className="flex items-center gap-6 border-b border-slate-200 text-sm overflow-x-auto pt-1 tabular-nums">
           {[
             { id: 'all', label: `All (${channelCounts.total})` },
             { id: 'Agent', label: `Agent (${channelCounts.agent})` },
@@ -1283,10 +1406,10 @@ export default function BookingManager({
               key={tab.id}
               onClick={() => setFilterSource(tab.id)}
               className={cn(
-                "pb-2.5 -mb-px transition-colors cursor-pointer whitespace-nowrap",
+                "pb-3 -mb-px transition-colors cursor-pointer whitespace-nowrap",
                 filterSource === tab.id
-                  ? "border-b-2 border-slate-900 text-slate-900 font-bold"
-                  : "text-slate-400 font-medium hover:text-slate-700"
+                  ? "border-b-2 border-slate-950 text-slate-950 font-bold"
+                  : "text-slate-500 font-semibold hover:text-slate-950"
               )}
             >
               {tab.label}
@@ -1296,27 +1419,25 @@ export default function BookingManager({
 
         {/* Single-Row Search & Quick Filter Bar */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Search Input */}
-          <div className="relative flex-1 min-w-[200px]">
-            <Icons.Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+          <div className="relative flex-1 min-w-[240px]">
+            <Icons.Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
             <input
               type="text"
-              placeholder="Search guest name, booking ID, phone, or agent..."
+              placeholder="Search guest, #booking ID, wristband code/UID, phone..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-7 py-2.5 bg-[#F4F5F7] rounded-[16px] text-xs text-slate-800 focus:ring-2 focus:ring-primary/20 outline-none transition-colors"
+              className="w-full min-h-[42px] pl-10 pr-9 py-2 bg-white rounded-lg text-sm font-medium text-slate-950 placeholder:text-slate-400 border border-slate-200 focus:border-slate-950 outline-none transition-colors"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600"
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-900 cursor-pointer"
               >
-                <Icons.X className="h-3.5 w-3.5" />
+                <Icons.X className="h-4 w-4" />
               </button>
             )}
           </div>
 
-          {/* Date Filter */}
           <select
             value={quickShortcut}
             onChange={(e) => {
@@ -1326,8 +1447,8 @@ export default function BookingManager({
               }
             }}
             className={cn(
-              "bg-[#F4F5F7] rounded-[14px] px-3 py-2.5 text-xs font-medium outline-none cursor-pointer transition-colors",
-              quickShortcut !== 'all' || customRange.start ? "text-primary font-semibold" : "text-slate-700"
+              "min-h-[42px] bg-white border border-slate-200 focus:border-slate-950 rounded-lg px-3 py-2 text-sm font-semibold outline-none cursor-pointer transition-colors",
+              quickShortcut !== 'all' || customRange.start ? "text-[#0F766E] border-[#99F6E4]" : "text-slate-800"
             )}
           >
             <option value="all">All Dates</option>
@@ -1344,66 +1465,62 @@ export default function BookingManager({
                 type="date"
                 value={customRange.start}
                 onChange={(e) => setCustomRange(p => ({ ...p, start: e.target.value }))}
-                className="min-w-0 flex-1 sm:flex-none appearance-none bg-[#F4F5F7] rounded-xl px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                className="min-h-[42px] min-w-0 flex-1 sm:flex-none appearance-none bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 outline-none focus:border-slate-950"
               />
-              <span className="text-slate-400 text-xs">–</span>
+              <span className="text-slate-400 text-sm">–</span>
               <input
                 type="date"
                 value={customRange.end}
                 onChange={(e) => setCustomRange(p => ({ ...p, end: e.target.value }))}
-                className="min-w-0 flex-1 sm:flex-none appearance-none bg-[#F4F5F7] rounded-xl px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                className="min-h-[42px] min-w-0 flex-1 sm:flex-none appearance-none bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium text-slate-900 outline-none focus:border-slate-950"
               />
             </div>
           )}
 
-          {/* Status Filter */}
           <select
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value)}
             className={cn(
-              "bg-[#F4F5F7] rounded-[14px] px-3 py-2.5 text-xs font-medium outline-none cursor-pointer transition-colors",
-              filterStatus !== 'all' ? "text-primary font-semibold" : "text-slate-700"
+              "min-h-[42px] bg-white border border-slate-200 focus:border-slate-950 rounded-lg px-3 py-2 text-sm font-semibold outline-none cursor-pointer transition-colors",
+              filterStatus !== 'all' ? "text-[#0F766E] border-[#99F6E4]" : "text-slate-800"
             )}
           >
             <option value="all">All Status</option>
             <option value="confirmed">Confirmed</option>
             <option value="pending">Pending</option>
             <option value="completed">Completed</option>
-            <option value="no_show">No Show (+1d Calc)</option>
+            <option value="no_show">No Show</option>
             <option value="cancelled">Cancelled</option>
           </select>
 
-          {/* NFC Written Status Filter */}
           <select
             value={filterNfcStatus}
             onChange={(e) => setFilterNfcStatus(e.target.value as 'all' | 'written' | 'not_written')}
             className={cn(
-              "bg-[#F4F5F7] rounded-[14px] px-3 py-2.5 text-xs font-medium outline-none cursor-pointer transition-colors",
-              filterNfcStatus !== 'all' ? "text-primary font-semibold" : "text-slate-700"
+              "min-h-[42px] bg-white border border-slate-200 focus:border-slate-950 rounded-lg px-3 py-2 text-sm font-semibold outline-none cursor-pointer transition-colors",
+              filterNfcStatus !== 'all' ? "text-[#0F766E] border-[#99F6E4]" : "text-slate-800"
             )}
           >
-            <option value="all">NFC: All</option>
-            <option value="written">NFC Written</option>
-            <option value="not_written">NFC Not Written</option>
+            <option value="all">All Wristbands</option>
+            <option value="written">Written &amp; Ready</option>
+            <option value="not_written">Unwritten · Needs Band</option>
           </select>
 
-          {/* Searchable Tour Filter */}
           {tours.length > 0 && (
-            <div className="w-full sm:w-52">
+            <div className="w-full sm:w-56">
               <EntitySearchCombobox
-                size="xs"
+                size="sm"
                 options={tourFilterOptions}
                 value={filterTourId === 'all' ? '' : filterTourId}
-                placeholder="Filter by existing tour..."
+                placeholder="Filter by tour..."
                 emptyLabel="No matching tours"
                 onSelect={(opt) => setFilterTourId(opt && opt.id !== 'all' ? opt.id : 'all')}
-                inputClassName="bg-[#F4F5F7] border-transparent rounded-[14px] py-2"
+                inputClassName="min-h-[42px] bg-white border-slate-200 rounded-lg text-sm"
               />
             </div>
           )}
 
-          {/* Reset Filters */}
-          {(filterStatus !== 'all' || filterSource !== 'all' || filterNfcStatus !== 'all' || filterTourId !== 'all' || quickShortcut !== 'all' || filterGuideState !== 'all' || searchQuery || customRange.start) && (
+          {(filterStatus !== 'all' || filterSource !== 'all' || filterNfcStatus !== 'all' || filterTourId !== 'all' || quickShortcut !== 'all' || filterGuideState !== 'all' || selectedYear !== 'all' || selectedMonth !== 'all' || selectedDay !== 'all' || searchQuery || customRange.start) && (
             <button
               onClick={() => {
                 setFilterStatus('all');
@@ -1412,48 +1529,51 @@ export default function BookingManager({
                 setFilterTourId('all');
                 setQuickShortcut('all');
                 setFilterGuideState('all');
+                setSelectedYear('all');
+                setSelectedMonth('all');
+                setSelectedDay('all');
                 setSearchQuery('');
                 setCustomRange({ start: '', end: '' });
               }}
-              className="text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors px-2 py-1 flex items-center gap-1 cursor-pointer"
+              className="min-h-[42px] text-sm font-bold text-slate-600 hover:text-slate-950 transition-colors px-3 py-2 flex items-center gap-1.5 cursor-pointer"
             >
-              <Icons.RotateCcw className="h-3 w-3" /> Reset
+              <Icons.RotateCcw className="h-4 w-4" /> Reset
             </button>
           )}
         </div>
       </div>
 
       {/* Multi-Select Bulk Actions Bar */}
-      {selectedIds.length > 0 && (
-        <div className="bg-white text-slate-900 rounded-[20px] p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-lg border border-slate-200 sticky bottom-4 z-40">
+      {canWriteOrBook && selectedIds.length > 0 && (
+        <div className="bg-slate-950 text-white rounded-xl p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 border border-slate-800 sticky bottom-4 z-40">
           <div className="flex items-center gap-2.5">
-            <div className="h-7 w-7 rounded-full bg-primary text-white font-mono font-semibold text-xs flex items-center justify-center tabular-nums">
+            <div className="h-7 w-7 rounded-lg bg-[#0F766E] text-white font-mono font-bold text-xs flex items-center justify-center tabular-nums">
               {selectedIds.length}
             </div>
             <div>
-              <p className="text-xs font-semibold text-slate-900 leading-none">Selected bookings</p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Apply bulk status or guide assignment</p>
+              <p className="text-sm font-bold text-white leading-none">Selected bookings</p>
+              <p className="text-xs text-slate-400 mt-0.5">Apply bulk status or guide assignment</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => executeBulkStatusChange('confirmed')}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-full transition-colors cursor-pointer"
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
               disabled={isBulkProcessing}
             >
               Confirm
             </button>
             <button
               onClick={() => executeBulkStatusChange('completed')}
-              className="px-3 py-1.5 bg-[#F4F5F7] hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-full transition-colors cursor-pointer"
+              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
               disabled={isBulkProcessing}
             >
               Complete
             </button>
             <button
               onClick={() => executeBulkStatusChange('cancelled')}
-              className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-medium rounded-full transition-colors cursor-pointer"
+              className="px-3 py-1.5 bg-rose-950 hover:bg-rose-900 text-rose-200 border border-rose-800 text-xs font-bold rounded-lg transition-colors cursor-pointer"
               disabled={isBulkProcessing}
             >
               Cancel
@@ -1462,16 +1582,16 @@ export default function BookingManager({
             {canDirectDelete(currentUserProfile?.role, currentUserProfile?.email) && (
               <button
                 onClick={executeBulkDelete}
-                className="px-3 py-1.5 bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 text-xs font-medium rounded-full transition-colors cursor-pointer"
+                className="px-3 py-1.5 bg-transparent hover:bg-rose-950 text-rose-300 border border-slate-700 text-xs font-bold rounded-lg transition-colors cursor-pointer"
                 disabled={isBulkProcessing}
               >
                 Delete
               </button>
             )}
 
-            <div className="h-5 w-px bg-slate-200 hidden md:block" />
+            <div className="h-5 w-px bg-slate-700 hidden md:block" />
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 text-slate-900">
               <div className="w-48">
                 <EntitySearchCombobox
                   size="xs"
@@ -1490,13 +1610,339 @@ export default function BookingManager({
               </div>
               <button
                 onClick={executeBulkGuideAssign}
-                className="px-3.5 py-1.5 bg-primary text-white hover:bg-primary-hover rounded-full text-xs font-semibold transition-colors disabled:opacity-40 cursor-pointer"
+                className="px-3.5 py-1.5 bg-[#0F766E] text-white hover:bg-[#115E59] rounded-lg text-xs font-bold transition-colors disabled:opacity-40 cursor-pointer"
                 disabled={!bulkGuide || isBulkProcessing}
               >
                 Apply
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 0. SIMPLE GUEST CARDS VIEW (DEFAULT — 1-TAP PAIR BAND) */}
+      {viewMode === 'cards' && (
+        <div className="space-y-4">
+          {/* Plain-English 1-Tap Quick Filters */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+              {[
+                {
+                  id: 'today',
+                  label: 'Today',
+                  active: quickShortcut === 'today' && filterNfcStatus === 'all',
+                  onClick: () => {
+                    setQuickShortcut('today');
+                    setFilterNfcStatus('all');
+                  },
+                },
+                {
+                  id: 'need_band',
+                  label: `Need Band (${stats.nfcNotWritten})`,
+                  active: filterNfcStatus === 'not_written',
+                  onClick: () => {
+                    setFilterNfcStatus('not_written');
+                  },
+                },
+                {
+                  id: 'band_ready',
+                  label: `Band Ready (${stats.nfcWritten})`,
+                  active: filterNfcStatus === 'written',
+                  onClick: () => {
+                    setFilterNfcStatus('written');
+                  },
+                },
+                {
+                  id: 'all',
+                  label: 'All',
+                  active: quickShortcut === 'all' && filterNfcStatus === 'all',
+                  onClick: () => {
+                    setQuickShortcut('all');
+                    setFilterNfcStatus('all');
+                  },
+                },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={tab.onClick}
+                  className={cn(
+                    'min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer tabular-nums whitespace-nowrap',
+                    tab.active
+                      ? 'bg-slate-950 text-white'
+                      : 'text-slate-600 hover:text-slate-950'
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <span className="text-xs font-semibold text-slate-500 tabular-nums">
+              Showing {paginatedList.length} of {filteredBookings.length} bookings
+            </span>
+          </div>
+
+          {paginatedList.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+              <Icons.CalendarCheck className="h-9 w-9 text-slate-300 mx-auto" />
+              <div>
+                <h3 className="text-base font-bold text-slate-950">No guests match this filter</h3>
+                <p className="text-sm text-slate-500 mt-1">
+                  Switch to All or add a new guest booking to get started.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickShortcut('all');
+                    setFilterNfcStatus('all');
+                    setSearchQuery('');
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                >
+                  Show All Guests
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCreateModalOpen(true)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Icons.Plus className="h-4 w-4" />
+                  <span>New Booking</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {paginatedList.map((booking) => {
+                const adults = Number(booking.participants?.adults || 0);
+                const children = Number(booking.participants?.children || 0);
+                const totalPax = Math.max(1, adults + children);
+                const nfcSummary = getBookingNfcSummary(booking, wristbands);
+                const isCancelled = booking.status === 'cancelled';
+                const missingBands = Math.max(0, nfcSummary.required - nfcSummary.written);
+                const needsBand = !isCancelled && nfcSummary.state !== 'complete';
+                const shortCode = `#${booking.id.slice(-6).toUpperCase()}`;
+                const normSource = normalizeBookingSourceLabel(booking.bookingSource, booking.paymentMethod);
+                const activeBandsForBooking = wristbands.filter(
+                  (w) =>
+                    w.bookingId === booking.id &&
+                    w.status !== 'returned' &&
+                    w.status !== 'lost'
+                );
+                const firstWrittenSlot = nfcSummary.slots.find((s) => s.written) || null;
+                const firstUnredeemedSlot =
+                  nfcSummary.slots.find((s) => s.written && !s.redeemed) || firstWrittenSlot;
+                const totalBandCoins = activeBandsForBooking.reduce(
+                  (sum, w) => sum + Number(w.pointsBalance || 0),
+                  0
+                );
+
+                const openDetails = () => {
+                  setGlobalSelectedBooking(booking);
+                  setOriginalBooking(booking);
+                  setIsBookingDetailOpen(true);
+                };
+
+                return (
+                  <div
+                    key={booking.id}
+                    className={cn(
+                      'bg-white border rounded-xl p-5 transition-colors flex flex-col justify-between gap-4',
+                      isCancelled
+                        ? 'border-slate-200 opacity-75'
+                        : needsBand
+                        ? 'border-[#99F6E4] hover:border-[#0F766E]/60'
+                        : 'border-slate-200 hover:border-slate-300'
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider tabular-nums border',
+                        isCancelled
+                          ? 'bg-slate-50 border-slate-200 text-slate-500'
+                          : booking.status === 'completed' && activeBandsForBooking.length === 0
+                          ? 'bg-slate-50 border-slate-200 text-slate-700'
+                          : needsBand
+                          ? 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E]'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      )}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {isCancelled ? (
+                          <Icons.XCircle className="h-4 w-4 text-rose-500 shrink-0" />
+                        ) : needsBand ? (
+                          <Icons.Radio className="h-4 w-4 text-[#0F766E] shrink-0" />
+                        ) : (
+                          <Icons.CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {isCancelled
+                            ? 'Cancelled'
+                            : booking.status === 'completed' && activeBandsForBooking.length === 0
+                            ? 'Checked Out · Returned'
+                            : nfcSummary.written === 0
+                            ? `Unwritten · Needs ${missingBands} ${missingBands === 1 ? 'Band' : 'Bands'}`
+                            : needsBand
+                            ? `Partial · ${nfcSummary.written}/${nfcSummary.required} Written`
+                            : `Written & Ready · ${nfcSummary.written}/${nfcSummary.required}`}
+                        </span>
+                      </div>
+
+                      {!isCancelled && nfcSummary.written > 0 && (
+                        <span className="text-xs font-mono font-bold shrink-0 normal-case">
+                          {totalBandCoins > 0 ? `${totalBandCoins.toLocaleString()} pts` : `${nfcSummary.redeemed}/${nfcSummary.written} used`}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="text-lg font-bold text-slate-950 tracking-tight truncate">
+                            {booking.customerData?.fullName || 'Guest'}
+                          </h3>
+                          <p className="text-sm font-medium text-slate-500 mt-0.5 tabular-nums">
+                            <span>{booking.date || 'No date'}</span>
+                            <span aria-hidden="true"> · </span>
+                            <span>
+                              {adults}A{children > 0 ? ` + ${children}C` : ''}
+                            </span>
+                            <span aria-hidden="true"> · </span>
+                            <span className="font-mono font-bold text-slate-800">{shortCode}</span>
+                          </p>
+                        </div>
+                        <span className="text-base font-bold text-slate-950 tabular-nums shrink-0">
+                          {formatPrice(Number(booking.totalAmount || 0))}
+                        </span>
+                      </div>
+
+                      <p className="text-[15px] font-bold text-slate-900 truncate">
+                        {booking.tourTitle || 'Custom Booking'}
+                        {booking.packageName ? ` — ${booking.packageName}` : ''}
+                      </p>
+
+                      <p className="text-sm font-medium text-slate-500 truncate">
+                        <span>{booking.agentName ? `Agent: ${booking.agentName}` : normSource}</span>
+                        <span aria-hidden="true"> · </span>
+                        <span>{totalPax} {totalPax === 1 ? 'guest' : 'guests'}</span>
+                        {activeBandsForBooking[0]?.bandCode && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="font-mono text-slate-800 font-bold">
+                              Band {activeBandsForBooking[0].bandCode}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="pt-3.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setQrPassBooking(booking)}
+                          title="Show Booking QR"
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-sm font-bold text-slate-800 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Icons.QrCode className="h-4 w-4 text-slate-600" />
+                          <span>QR</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={openDetails}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-sm font-bold text-slate-800 transition-colors cursor-pointer"
+                        >
+                          Details
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {canRedeemHere && !isCancelled && nfcSummary.written > 0 && firstWrittenSlot && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReaderModalState({
+                                booking,
+                                slotIndex: firstUnredeemedSlot?.slotIndex || firstWrittenSlot.slotIndex,
+                                suffix: firstUnredeemedSlot?.suffix || firstWrittenSlot.suffix,
+                                uid: firstUnredeemedSlot?.uid || firstWrittenSlot.uid,
+                              })
+                            }
+                            className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Icons.ScanLine className="h-4 w-4" />
+                            <span>Redeem</span>
+                          </button>
+                        )}
+                        {canWriteOrBook && !isCancelled && nfcSummary.written > 0 && firstWrittenSlot && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRefillModalBooking({
+                                booking,
+                                slotIndex: firstWrittenSlot.slotIndex,
+                              })
+                            }
+                            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1]/70 text-[#0F766E] text-sm font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Icons.Plus className="h-4 w-4" />
+                            <span>Points</span>
+                          </button>
+                        )}
+                        {canWriteOrBook && !isCancelled && activeBandsForBooking.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setCheckoutBandTarget(activeBandsForBooking[0])}
+                            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-sm font-bold text-red-700 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Icons.RotateCcw className="h-4 w-4" />
+                            <span>Return</span>
+                          </button>
+                        )}
+                        {canWriteOrBook && !isCancelled && needsBand && (
+                          <button
+                            type="button"
+                            onClick={() => setWriterModalBooking(booking)}
+                            className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Icons.Radio className="h-4 w-4" />
+                            <span>Write Band</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between pt-2 text-xs text-slate-600">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage === 1}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-40 font-bold cursor-pointer"
+              >
+                Previous
+              </button>
+              <span className="font-bold text-slate-950 tabular-nums">
+                Page {currentPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={currentPage === totalPages}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-40 font-bold cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1588,21 +2034,21 @@ export default function BookingManager({
         });
 
         return (
-          <div className="bg-white border border-slate-200/70 rounded-[24px] overflow-hidden shadow-2xs">
-            {/* Mobile Card List (Tripbone Bento Inner Cards) */}
-            <div className="md:hidden p-3 space-y-2.5 tabular-nums">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {/* Mobile Card List */}
+            <div className="md:hidden divide-y divide-slate-200 tabular-nums">
               {paginatedList.length > 0 && (
-                <div className="px-2 py-1 flex items-center justify-between text-xs font-medium text-slate-500">
+                <div className="px-4 py-2.5 bg-slate-50 flex items-center justify-between text-xs font-bold text-slate-600">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={paginatedList.length > 0 && paginatedList.every(b => selectedIds.includes(b.id))}
                       onChange={handleToggleSelectAll}
-                      className="rounded border-slate-300 text-primary focus:ring-primary cursor-pointer h-3.5 w-3.5"
+                      className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer h-3.5 w-3.5"
                     />
                     <span>Select all ({paginatedList.length})</span>
                   </label>
-                  <span>Tap card for details</span>
+                  <span>Tap row for details</span>
                 </div>
               )}
 
@@ -1634,161 +2080,151 @@ export default function BookingManager({
                   key={booking.id}
                   onClick={openDetails}
                   className={cn(
-                    "bg-[#F4F5F7] rounded-[18px] p-4 space-y-2.5 transition-colors cursor-pointer",
-                    isRowSelected && "ring-2 ring-primary/30"
+                    "bg-white transition-colors cursor-pointer",
+                    isCancelled && "opacity-75",
+                    isRowSelected && "bg-[#F0FDFA]/50"
                   )}
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div
+                    className={cn(
+                      "px-4 py-2 flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider border-b border-slate-100",
+                      isCancelled
+                        ? "bg-slate-50 text-slate-500"
+                        : nfcSummary.allWritten
+                        ? "bg-emerald-50/70 text-emerald-900"
+                        : nfcSummary.written > 0
+                        ? "bg-red-50 text-red-700"
+                        : "bg-[#F0FDFA] text-[#0F766E]"
+                    )}
+                  >
+                    <span className="truncate">
+                      {isCancelled
+                        ? "Cancelled"
+                        : nfcSummary.allWritten
+                        ? `Written & Ready · ${nfcSummary.written}/${nfcSummary.required}`
+                        : nfcSummary.written > 0
+                        ? `Partial · ${nfcSummary.written}/${nfcSummary.required} Written`
+                        : `Unwritten · Needs ${nfcSummary.required} Band`}
+                    </span>
+                    <span
+                      className={cn(
+                        "text-xs font-bold capitalize shrink-0",
+                        booking.status === "confirmed"
+                          ? "text-emerald-700"
+                          : booking.status === "cancelled"
+                          ? "text-rose-700"
+                          : "text-slate-600"
+                      )}
+                    >
+                      {booking.status}
+                    </span>
+                  </div>
+
+                  <div className="p-4 space-y-3">
                     <div className="flex items-start gap-2.5 min-w-0">
-                      <div className="pt-0.5 shrink-0" onClick={e => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={isRowSelected}
-                          onChange={(e) => handleSelectRow(booking.id, e)}
-                          className="rounded border-slate-300 text-primary focus:ring-primary cursor-pointer h-4 w-4"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 text-sm truncate">
+                      {canWriteOrBook && (
+                        <div className="pt-1 shrink-0" onClick={e => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={isRowSelected}
+                            onChange={(e) => handleSelectRow(booking.id, e)}
+                            className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer h-4 w-4"
+                          />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-slate-950 text-base truncate">
                           {booking.customerData.fullName}
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5">
+                        <div className="text-sm font-medium text-slate-500 mt-0.5">
                           #{booking.id.slice(-6).toUpperCase()} · {booking.date} · {totalPassengers} {totalPassengers === 1 ? 'Guest' : 'Guests'}
+                        </div>
+                        <div className="font-bold text-slate-900 text-sm leading-snug mt-1.5 line-clamp-2">
+                          {primaryItem.title}
+                          {primaryItem.packageName && (
+                            <span className="text-slate-500 font-medium ml-1">
+                              ({primaryItem.packageName})
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-sm text-slate-500 truncate mt-0.5">
+                          {channelLabel}
+                          {ptsVal > 0 && (
+                            <span className="text-[#0F766E] font-bold"> · {ptsVal.toLocaleString()} pts</span>
+                          )}
+                          {extraItems.length > 0 && (
+                            <span className="text-slate-800 font-semibold">
+                              {' · '}+{extraItems.length} more {extraItems.length === 1 ? 'item' : 'items'}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span
-                        className={cn(
-                          "px-2.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums",
-                          nfcSummary.allWritten
-                            ? "bg-emerald-100 text-emerald-800"
-                            : nfcSummary.written > 0
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-white text-slate-600"
-                        )}
-                      >
-                        {nfcSummary.written}/{nfcSummary.required} NFC
-                      </span>
-                      <span className={cn(
-                        "px-2.5 py-0.5 rounded-full text-[11px] font-semibold capitalize",
-                        booking.status === 'confirmed' ? "bg-emerald-100 text-emerald-800" :
-                        booking.status === 'completed' ? "bg-white text-slate-700" :
-                        booking.status === 'cancelled' ? "bg-rose-100 text-rose-700" :
-                        "bg-amber-100 text-amber-800"
-                      )}>
-                        {booking.status}
-                      </span>
-                    </div>
-                  </div>
 
-                  <div className="pl-6 space-y-0.5 min-w-0">
-                    <div className="font-semibold text-slate-900 text-xs leading-snug line-clamp-2">
-                      {primaryItem.title}
-                      {primaryItem.packageName && (
-                        <span className="text-slate-500 font-normal ml-1">
-                          ({primaryItem.packageName})
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-slate-500 truncate">
-                      {channelLabel}
-                      {ptsVal > 0 && (
-                        <span className="text-primary font-semibold"> · {ptsVal.toLocaleString()} pts</span>
-                      )}
-                      {extraItems.length > 0 && (
-                        <span className="text-slate-700 font-medium">
-                          {' · '}+{extraItems.length} more {extraItems.length === 1 ? 'item' : 'items'}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="pl-6 pt-2.5 border-t border-slate-200/70 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-900 text-sm">
-                        {formatPrice(netAmt)}
+                    <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-950 text-base">
+                          {formatPrice(netAmt)}
+                        </div>
+                        <div className="text-xs font-medium text-slate-500 truncate">
+                          {commAmt > 0
+                            ? `Gross ${formatPrice(grossAmt)} (-${commPct > 0 ? `${commPct}%` : formatPrice(commAmt)})`
+                            : booking.paymentStatus === 'paid'
+                            ? 'Paid'
+                            : 'Pending'}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500 truncate">
-                        {commAmt > 0
-                          ? `Gross ${formatPrice(grossAmt)} (-${commPct > 0 ? `${commPct}%` : formatPrice(commAmt)})`
-                          : booking.paymentStatus === 'paid'
-                          ? 'Paid'
-                          : 'Pending'}
-                        {' · '}
-                        {booking.assignedGuideName ? booking.assignedGuideName : 'Unassigned'}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        disabled={!canWrite}
-                        onClick={() => canWrite && handleDirectNfcWrite(booking)}
-                        title={canWrite ? `Write NFC bands (${nfcSummary.written}/${nfcSummary.required})` : 'All bands written'}
-                        className={cn(
-                          "px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap",
-                          canWrite
-                            ? "bg-primary hover:bg-primary-hover text-white cursor-pointer shadow-2xs"
-                            : "bg-slate-200/70 text-slate-400 cursor-not-allowed"
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
+                        {canWriteOrBook && canWrite && (
+                          <button
+                            type="button"
+                            onClick={() => handleDirectNfcWrite(booking)}
+                            className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            Write Band
+                          </button>
                         )}
-                      >
-                        Write
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canRedeem}
-                        onClick={() =>
-                          canRedeem &&
-                          setReaderModalState({
-                            booking,
-                            slotIndex: firstUnredeemedSlot?.slotIndex || 1,
-                            suffix: firstUnredeemedSlot?.suffix,
-                            uid: firstUnredeemedSlot?.uid,
-                          })
-                        }
-                        title={
-                          canRedeem
-                            ? 'Redeem / inspect written NFC wristband'
-                            : nfcSummary.written === 0
-                            ? 'Write wristband first before redeeming'
-                            : nfcSummary.allRedeemed
-                            ? 'All bands redeemed'
-                            : 'Write remaining wristbands before redeeming'
-                        }
-                        className={cn(
-                          "px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap",
-                          canRedeem
-                            ? "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-2xs"
-                            : "bg-slate-200/70 text-slate-400 cursor-not-allowed"
+                        {canRedeemHere && canRedeem && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReaderModalState({
+                                booking,
+                                slotIndex: firstUnredeemedSlot?.slotIndex || 1,
+                                suffix: firstUnredeemedSlot?.suffix,
+                                uid: firstUnredeemedSlot?.uid,
+                              })
+                            }
+                            className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            Redeem
+                          </button>
                         )}
-                      >
-                        Redeem
-                      </button>
-                      {!isCancelled && nfcSummary.written > 0 && (
+                        {canWriteOrBook && !isCancelled && nfcSummary.written > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const firstWritten = nfcSummary.slots.find((s) => s.written);
+                              if (firstWritten) {
+                                setRefillModalBooking({
+                                  booking,
+                                  slotIndex: firstWritten.slotIndex,
+                                });
+                              }
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1]/70 text-[#0F766E] text-sm font-bold transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            + Pts
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => {
-                            const firstWritten = nfcSummary.slots.find((s) => s.written);
-                            if (firstWritten) {
-                              setRefillModalBooking({
-                                booking,
-                                slotIndex: firstWritten.slotIndex,
-                              });
-                            }
-                          }}
-                          title="Mid-trip coin refill for written wristband"
-                          className="px-3 py-1.5 rounded-full bg-[#FDF4EF] hover:bg-[#FCE7DA] text-[#C2410C] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                          onClick={openDetails}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-sm font-bold transition-colors cursor-pointer"
                         >
-                          Refill
+                          Details
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={openDetails}
-                        className="px-3 py-1.5 rounded-full bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer shadow-2xs"
-                      >
-                        Details
-                      </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1796,30 +2232,31 @@ export default function BookingManager({
               })}
 
               {filteredBookings.length === 0 && (
-                <div className="bg-[#F4F5F7] rounded-[18px] p-10 text-center text-slate-400 text-xs">
+                <div className="p-10 text-center text-slate-400 text-sm font-medium">
                   No matching bookings found.
                 </div>
               )}
             </div>
 
-            {/* Desktop Table */}
-            <table className="hidden md:table w-full table-fixed border-collapse text-left text-xs bg-white tabular-nums">
+            {/* Clean, Simple Zero-Scroll Desktop Table */}
+            <table className="hidden md:table w-full table-fixed border-collapse text-left bg-white tabular-nums">
               <thead>
-                <tr className="bg-[#F4F5F7]/70 text-slate-500 border-b border-slate-100 text-xs font-semibold">
-                  <th className="py-3.5 px-3 text-center w-[38px]">
-                    <input
-                      type="checkbox"
-                      checked={paginatedList.length > 0 && paginatedList.every(b => selectedIds.includes(b.id))}
-                      onChange={handleToggleSelectAll}
-                      className="rounded border-slate-300 text-primary focus:ring-primary cursor-pointer h-3.5 w-3.5"
-                    />
-                  </th>
-                  <th className="py-3.5 px-3 w-[19%]">Guest &amp; Date</th>
-                  <th className="py-3.5 px-3 w-[24%]">Booked Items &amp; Channel</th>
-                  <th className="py-3.5 px-3 w-[13%] text-right">Amount</th>
-                  <th className="py-3.5 px-3 w-[21%]">NFC (Write | Redeem)</th>
-                  <th className="py-3.5 px-3 w-[13%]">Status &amp; Guide</th>
-                  <th className="py-3.5 px-3 w-[10%] text-right">Action</th>
+                <tr className="bg-slate-50 text-slate-500 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider">
+                  {canWriteOrBook && (
+                    <th className="py-3 px-3 text-center w-[40px]">
+                      <input
+                        type="checkbox"
+                        checked={paginatedList.length > 0 && paginatedList.every(b => selectedIds.includes(b.id))}
+                        onChange={handleToggleSelectAll}
+                        className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer h-4 w-4"
+                      />
+                    </th>
+                  )}
+                  <th className="py-3 px-3 w-[23%]">Guest &amp; Date</th>
+                  <th className="py-3 px-3 w-[23%]">Tour &amp; Source</th>
+                  <th className="py-3 px-3 w-[18%]">Status</th>
+                  <th className="py-3 px-3 w-[14%] text-right">Amount</th>
+                  <th className="py-3 px-3 w-[22%] text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1827,8 +2264,6 @@ export default function BookingManager({
                   booking,
                   totalPassengers,
                   isRowSelected,
-                  grossAmt,
-                  commAmt,
                   netAmt,
                   primaryItem,
                   extraItems,
@@ -1838,26 +2273,41 @@ export default function BookingManager({
                   const nfcSummary = getBookingNfcSummary(booking, wristbands);
                   const isCancelled = booking.status === 'cancelled';
                   const canWrite = !isCancelled && !nfcSummary.allWritten;
-                  const canRedeem = !isCancelled && nfcSummary.slots.some((s) => s.written && !s.redeemed);
+                  const firstWrittenSlot = nfcSummary.slots.find((s) => s.written) || null;
                   const firstUnredeemedSlot =
-                    nfcSummary.slots.find((s) => s.written && !s.redeemed) || null;
+                    nfcSummary.slots.find((s) => s.written && !s.redeemed) || firstWrittenSlot;
+                  const bookingBands = wristbands.filter(
+                    (w) => w.bookingId === booking.id && w.status !== 'returned' && w.status !== 'lost'
+                  );
+                  const bandCodes = bookingBands
+                    .map((w) => w.bandCode || w.uid.slice(-6).toUpperCase())
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .join(', ');
+                  const totalBandPoints = bookingBands.reduce(
+                    (sum, w) => sum + Number(w.pointsBalance || 0),
+                    0
+                  );
+
                   return (
-                  <tr 
-                    key={booking.id} 
+                  <tr
+                    key={booking.id}
                     className={cn(
-                      "hover:bg-slate-50/80 transition-colors cursor-pointer",
-                      isRowSelected && "bg-slate-50"
+                      "hover:bg-slate-50/70 transition-colors cursor-pointer group",
+                      isRowSelected && "bg-[#F0FDFA]/50"
                     )}
                     onClick={openDetails}
                   >
-                    <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        checked={isRowSelected}
-                        onChange={(e) => handleSelectRow(booking.id, e)}
-                        className="rounded border-slate-300 text-primary focus:ring-primary cursor-pointer h-3.5 w-3.5"
-                      />
-                    </td>
+                    {canWriteOrBook && (
+                      <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={isRowSelected}
+                          onChange={(e) => handleSelectRow(booking.id, e)}
+                          className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer h-4 w-4"
+                        />
+                      </td>
+                    )}
 
                     {/* 1. Guest & Date */}
                     <td className="py-3.5 px-3 min-w-0">
@@ -1865,152 +2315,136 @@ export default function BookingManager({
                         {booking.customerData.fullName}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5 truncate">
-                        #{booking.id.slice(-6).toUpperCase()} · {booking.date} · {totalPassengers} {totalPassengers === 1 ? 'Guest' : 'Guests'}
+                        <span className="font-mono font-medium text-slate-700">
+                          #{booking.id.slice(-6).toUpperCase()}
+                        </span>
+                        <span> · {booking.date} · {totalPassengers} pax</span>
                       </div>
                     </td>
 
-                    {/* 2. Booked Items & Channel */}
+                    {/* 2. Tour & Source */}
                     <td className="py-3.5 px-3 min-w-0">
-                      <div className="font-medium text-slate-900 text-sm truncate">
+                      <div className="font-medium text-slate-800 text-sm truncate">
                         {primaryItem.title}
-                        {primaryItem.packageName && (
-                          <span className="text-slate-500 font-normal ml-1">
-                            ({primaryItem.packageName})
-                          </span>
-                        )}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5 truncate">
                         <span>{channelLabel}</span>
                         {extraItems.length > 0 && (
-                          <span className="text-slate-700 font-medium">
-                            {' · '}+{extraItems.length} more {extraItems.length === 1 ? 'item' : 'items'}
+                          <span className="text-slate-700 font-semibold">
+                            {' · '}+{extraItems.length} more
                           </span>
                         )}
                       </div>
                     </td>
 
-                    {/* 3. Settlement Amount */}
+                    {/* 3. Simple Status */}
+                    <td className="py-3.5 px-3 min-w-0" onClick={e => e.stopPropagation()}>
+                      {isCancelled ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-600">
+                          <span className="h-2 w-2 rounded-full bg-red-500 shrink-0" />
+                          <span>Cancelled</span>
+                        </span>
+                      ) : booking.status === 'completed' && bookingBands.length === 0 && nfcSummary.written > 0 ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                          <span className="h-2 w-2 rounded-full bg-slate-400 shrink-0" />
+                          <span>Returned</span>
+                        </span>
+                      ) : nfcSummary.allWritten ? (
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                            <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                            <span>Written ({nfcSummary.written}/{nfcSummary.required})</span>
+                            {totalBandPoints > 0 && (
+                              <span className="text-slate-500 font-medium">
+                                · {totalBandPoints.toLocaleString()} pts
+                              </span>
+                            )}
+                          </div>
+                          {bandCodes && (
+                            <div className="text-[11px] font-mono text-slate-400 truncate pl-3.5">
+                              {bandCodes}
+                            </div>
+                          )}
+                        </div>
+                      ) : nfcSummary.written > 0 ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-600">
+                          <span className="h-2 w-2 rounded-full bg-red-500 shrink-0" />
+                          <span>Partial ({nfcSummary.written}/{nfcSummary.required})</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-600">
+                          <span className="h-2 w-2 rounded-full bg-red-500 shrink-0" />
+                          <span>Unwritten (0/{nfcSummary.required})</span>
+                        </span>
+                      )}
+                    </td>
+
+                    {/* 4. Amount */}
                     <td className="py-3.5 px-3 text-right whitespace-nowrap">
                       <div className="font-semibold text-slate-900 text-sm">
                         {formatPrice(netAmt)}
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5 truncate">
-                        {commAmt > 0
-                          ? `Gross ${formatPrice(grossAmt)}`
-                          : booking.paymentStatus === 'paid'
-                          ? 'Paid'
-                          : 'Pending'}
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {booking.paymentStatus === 'paid' ? 'Paid' : 'Pending'}
                       </div>
                     </td>
 
-                    {/* 4. NFC Column: Write | Redeem with Active / Inactive status */}
-                    <td className="py-3.5 px-3 min-w-0" onClick={e => e.stopPropagation()}>
-                      <div className="flex flex-col items-start gap-1.5">
-                        <div className="inline-flex items-center gap-1.5">
+                    {/* 5. Quick Actions */}
+                    <td className="py-3.5 px-3 text-right" onClick={e => e.stopPropagation()}>
+                      <div className="flex items-center justify-end gap-1.5">
+                        {canWriteOrBook && canWrite ? (
                           <button
                             type="button"
-                            disabled={!canWrite}
-                            onClick={() => canWrite && handleDirectNfcWrite(booking)}
-                            title={
-                              canWrite
-                                ? `Write bands (${nfcSummary.written}/${nfcSummary.required} written)`
-                                : 'All bands written'
-                            }
-                            className={cn(
-                              "px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums",
-                              canWrite
-                                ? "bg-primary hover:bg-primary-hover text-white cursor-pointer"
-                                : "bg-slate-100 text-slate-400 border border-slate-200/70 cursor-not-allowed"
-                            )}
+                            onClick={() => handleDirectNfcWrite(booking)}
+                            className="min-h-[34px] px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                           >
-                            Write
+                            Write Band
                           </button>
-                          <span className="text-slate-300 text-xs select-none">|</span>
-                          <button
-                            type="button"
-                            disabled={!canRedeem}
-                            onClick={() =>
-                              canRedeem &&
-                              setReaderModalState({
-                                booking,
-                                slotIndex: firstUnredeemedSlot?.slotIndex || 1,
-                                suffix: firstUnredeemedSlot?.suffix,
-                                uid: firstUnredeemedSlot?.uid,
-                              })
-                            }
-                            title={
-                              canRedeem
-                                ? `Redeem written bands (${nfcSummary.redeemed}/${nfcSummary.written} written)`
-                                : nfcSummary.written === 0
-                                ? 'Write wristband first before redeeming'
-                                : nfcSummary.allRedeemed
-                                ? 'All bands redeemed'
-                                : 'Write remaining wristbands before redeeming'
-                            }
-                            className={cn(
-                              "px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums",
-                              canRedeem
-                                ? "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-                                : "bg-slate-100 text-slate-400 border border-slate-200/70 cursor-not-allowed"
-                            )}
-                          >
-                            Redeem
-                          </button>
-                          {!isCancelled && nfcSummary.written > 0 && (
-                            <>
-                              <span className="text-slate-300 text-xs select-none">|</span>
+                        ) : !isCancelled && firstWrittenSlot ? (
+                          <>
+                            {canRedeemHere && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const firstWritten = nfcSummary.slots.find((s) => s.written);
-                                  if (firstWritten) {
-                                    setRefillModalBooking({
-                                      booking,
-                                      slotIndex: firstWritten.slotIndex,
-                                    });
-                                  }
-                                }}
-                                title="Mid-trip coin refill"
-                                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#FDF4EF] hover:bg-[#FCE7DA] text-[#C2410C] transition-colors whitespace-nowrap cursor-pointer"
+                                onClick={() =>
+                                  setReaderModalState({
+                                    booking,
+                                    slotIndex: firstUnredeemedSlot?.slotIndex || firstWrittenSlot.slotIndex,
+                                    suffix: firstUnredeemedSlot?.suffix || firstWrittenSlot.suffix,
+                                    uid: firstUnredeemedSlot?.uid || firstWrittenSlot.uid,
+                                  })
+                                }
+                                className="min-h-[34px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                               >
-                                Refill
+                                Redeem
                               </button>
-                            </>
-                          )}
-                        </div>
-                        <span className="text-[11px] text-slate-500 tabular-nums truncate max-w-full">
-                          {nfcSummary.written}/{nfcSummary.required} written · {nfcSummary.redeemed}/{nfcSummary.required} redeemed
-                        </span>
-                      </div>
-                    </td>
+                            )}
+                            {canWriteOrBook && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRefillModalBooking({
+                                    booking,
+                                    slotIndex: firstWrittenSlot.slotIndex,
+                                  })
+                                }
+                                title="Add extra points to active wristband"
+                                className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#0F766E] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                + Pts
+                              </button>
+                            )}
+                          </>
+                        ) : null}
 
-                    {/* 5. Status & Guide */}
-                    <td className="py-3.5 px-3 min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className={cn(
-                          "font-semibold text-xs capitalize",
-                          booking.status === 'confirmed' ? "text-emerald-700" :
-                          booking.status === 'completed' ? "text-slate-700" :
-                          booking.status === 'cancelled' ? "text-rose-700" :
-                          "text-amber-700"
-                        )}>
-                          {booking.status}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={openDetails}
+                          aria-label="Open booking details"
+                          className="min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          Details
+                        </button>
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5 truncate">
-                        {booking.assignedGuideName ? booking.assignedGuideName : 'Unassigned'}
-                      </div>
-                    </td>
-
-                    {/* 6. Action: Details */}
-                    <td className="py-3.5 px-3 text-right" onClick={e => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={openDetails}
-                        className="px-3 py-1.5 rounded-full bg-[#F4F5F7] hover:bg-slate-200/70 text-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        Details
-                      </button>
                     </td>
                   </tr>
                   );
@@ -2018,7 +2452,7 @@ export default function BookingManager({
 
                 {filteredBookings.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="p-10 text-center text-slate-400 text-xs">
+                    <td colSpan={canWriteOrBook ? 6 : 5} className="p-12 text-center text-slate-400 text-sm font-medium">
                       No matching bookings found.
                     </td>
                   </tr>
@@ -2028,13 +2462,13 @@ export default function BookingManager({
 
           {/* Minimalist Paginator Footer */}
           {filteredBookings.length > 0 && (
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-100 text-xs text-slate-500">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-200 text-xs font-semibold text-slate-600">
               <div className="flex items-center gap-2.5">
                 <span>Rows per page</span>
                 <select
                   value={pageSize}
                   onChange={e => setPageSize(Number(e.target.value))}
-                  className="bg-[#F4F5F7] rounded-full px-2.5 py-1 font-medium outline-none text-slate-700"
+                  className="bg-white border border-slate-200 rounded-lg px-2.5 py-1 font-bold outline-none text-slate-900"
                 >
                   <option value={25}>25</option>
                   <option value={50}>50</option>
@@ -2145,9 +2579,9 @@ export default function BookingManager({
               <p className="text-xs font-medium text-emerald-700">Dispatched crews</p>
               <p className="text-xl font-bold text-emerald-800 mt-0.5">{dailyScheduleStats.assigned} Guides</p>
             </div>
-            <div className="bg-white border p-3.5 rounded-xl border-amber-200 bg-amber-50/30">
-              <p className="text-xs font-medium text-amber-700">Remaining vacancies</p>
-              <p className="text-xl font-bold text-amber-800 mt-0.5">{dailyScheduleStats.unassigned} Vacant</p>
+            <div className="bg-red-50/60 border p-3.5 rounded-xl border-red-200">
+              <p className="text-xs font-medium text-red-700">Remaining vacancies</p>
+              <p className="text-xl font-bold text-red-700 mt-0.5">{dailyScheduleStats.unassigned} Vacant</p>
             </div>
           </div>
 
@@ -2167,7 +2601,7 @@ export default function BookingManager({
                   className={cn(
                     "bg-white rounded-xl border p-4 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between space-y-3 relative group tabular-nums",
                     b.status === 'cancelled' ? "border-rose-200 opacity-60" :
-                    isUrgentUnassigned ? "border-amber-300 bg-amber-50/20 hover:border-amber-400" :
+                    isUrgentUnassigned ? "border-red-200 bg-red-50/30 hover:border-red-300" :
                     "border-slate-200 hover:border-primary"
                   )}
                 >
@@ -2184,7 +2618,7 @@ export default function BookingManager({
                         b.status === 'confirmed' ? "bg-brand-soft text-primary-hover border-brand-border" :
                         b.status === 'completed' ? "bg-emerald-50 text-emerald-700 border-emerald-200" :
                         b.status === 'cancelled' ? "bg-rose-50 text-rose-700 border-rose-200" :
-                        "bg-amber-50 text-amber-700 border-amber-200"
+                        "bg-red-50 text-red-700 border-red-200"
                       )}>
                         {b.status}
                       </span>
@@ -2238,7 +2672,7 @@ export default function BookingManager({
                           {b.assignedGuideId ? (
                             <span className="text-[10px] font-semibold text-primary bg-orange-50 px-1.5 py-0.5 rounded">Dispatched</span>
                           ) : (
-                            <span className="text-[10px] font-semibold text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded">Needs Assignment</span>
+                            <span className="text-[10px] font-semibold text-red-700 bg-red-50 px-1.5 py-0.5 rounded">Needs Assignment</span>
                           )}
                         </div>
                         <EntitySearchCombobox
@@ -2257,7 +2691,7 @@ export default function BookingManager({
                           inputClassName={cn(
                             b.assignedGuideId
                               ? 'bg-emerald-50/70 text-emerald-900 border-emerald-200'
-                              : 'bg-amber-50/50 text-slate-800 border-amber-200'
+                              : 'bg-red-50/60 text-red-900 border-red-200'
                           )}
                         />
                       </div>
@@ -2320,7 +2754,11 @@ export default function BookingManager({
               
               {calendarDays.map((day, idx) => {
                 const dayBookings = getBookingsForDay(day);
-                const isSelected = isSameDay(day, new Date(selectedYear + "-" + selectedMonth + "-" + selectedDay));
+                const isSelected =
+                  selectedYear !== 'all' &&
+                  selectedMonth !== 'all' &&
+                  selectedDay !== 'all' &&
+                  isSameDay(day, new Date(`${selectedYear}-${selectedMonth}-${selectedDay}`));
                 const isCurrentMonth = isSameMonth(day, calendarMonthStart);
                 const totalPaxCount = dayBookings.reduce((sum, b) => sum + ((b.participants?.adults || 0) + (b.participants?.children || 0)), 0);
 
@@ -2412,21 +2850,27 @@ export default function BookingManager({
         }}
       />
 
-      {writerModalBooking && (
+      {writerModalBooking && canWriteOrBook && (
         <div
           className="fixed inset-0 z-[210] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
           onClick={() => setWriterModalBooking(null)}
         >
           <div
-            className="w-full max-w-xl bg-[#F4F6F8] rounded-[28px] p-4 sm:p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3"
+            className="w-full max-w-3xl bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-xl max-h-[92vh] overflow-y-auto space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-1">
-              <h2 className="text-sm font-bold text-slate-900">Write NFC Bands</h2>
+            <div className="flex items-center justify-between pb-2.5 border-b border-slate-200">
+              <div>
+                <h2 className="text-base font-bold text-slate-950 tracking-tight">Write NFC Wristband</h2>
+                <p className="text-xs font-medium text-slate-500">
+                  Auto-advances through group bands and closes automatically when complete
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setWriterModalBooking(null)}
-                className="h-8 w-8 rounded-full bg-white text-slate-500 hover:text-slate-900 flex items-center justify-center shadow-2xs cursor-pointer"
+                aria-label="Close write modal"
+                className="h-9 w-9 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-950 hover:bg-slate-50 flex items-center justify-center cursor-pointer"
               >
                 <Icons.X className="h-4 w-4" />
               </button>
@@ -2434,6 +2878,7 @@ export default function BookingManager({
             <NfcWriteView
               bookings={bookings}
               wristbands={wristbands}
+              effectiveRole={resolvedRole}
               initialBookingId={writerModalBooking.id}
               initialPhysicalBandId={initialPhysicalBandId || undefined}
               onWriteRecorded={() => onClearPhysicalBandId?.()}
@@ -2444,28 +2889,29 @@ export default function BookingManager({
         </div>
       )}
 
-      {readerModalState && (
+      {readerModalState && canRedeemHere && (
         <div
           className="fixed inset-0 z-[210] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
           onClick={() => setReaderModalState(null)}
         >
           <div
-            className="w-full max-w-2xl bg-[#F4F6F8] rounded-[28px] p-4 sm:p-5 shadow-2xl max-h-[92vh] overflow-y-auto space-y-3"
+            className="w-full max-w-2xl bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-xl max-h-[92vh] overflow-y-auto space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-1">
+            <div className="flex items-center justify-between pb-2.5 border-b border-slate-200">
               <div>
-                <h2 className="text-sm font-bold text-slate-900">
+                <h2 className="text-base font-bold text-slate-950 tracking-tight">
                   Redeem NFC Band · {readerModalState.booking.customerData.fullName}
                 </h2>
-                <p className="text-xs text-slate-500">
-                  #{readerModalState.booking.id.slice(-6).toUpperCase()} · {readerModalState.booking.date}
+                <p className="text-xs font-medium text-slate-500">
+                  #{readerModalState.booking.id.slice(-6).toUpperCase()} · {readerModalState.booking.date} · Auto-advances or closes after redeem
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setReaderModalState(null)}
-                className="h-8 w-8 rounded-full bg-white text-slate-500 hover:text-slate-900 flex items-center justify-center shadow-2xs cursor-pointer"
+                aria-label="Close redeem modal"
+                className="h-9 w-9 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-950 hover:bg-slate-50 flex items-center justify-center cursor-pointer"
               >
                 <Icons.X className="h-4 w-4" />
               </button>
@@ -2473,15 +2919,21 @@ export default function BookingManager({
             <NfcReadView
               bookings={bookings}
               wristbands={wristbands}
+              effectiveRole={resolvedRole}
               initialBookingId={readerModalState.booking.id}
               initialSlotIndex={readerModalState.slotIndex}
               initialSuffix={readerModalState.suffix}
               initialUid={readerModalState.uid}
-              onNavigateToWrite={(bookingId) => {
-                const target = bookings.find((b) => b.id === bookingId) || readerModalState.booking;
-                setReaderModalState(null);
-                setWriterModalBooking(target);
-              }}
+              onClose={() => setReaderModalState(null)}
+              onNavigateToWrite={
+                canWriteOrBook
+                  ? (bookingId) => {
+                      const target = bookings.find((b) => b.id === bookingId) || readerModalState.booking;
+                      setReaderModalState(null);
+                      setWriterModalBooking(target);
+                    }
+                  : undefined
+              }
             />
           </div>
         </div>
@@ -2533,6 +2985,119 @@ export default function BookingManager({
           />
         );
       })()}
+      {/* Step 1 & 2: Guest Booking QR Code & Identity Verification Pass */}
+      {qrPassBooking && (
+        <div
+          className="fixed inset-0 z-[220] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setQrPassBooking(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-3xl border border-[#EEF2F6] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#EEF2F6] flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Booking QR &amp; Check-In</h3>
+                <p className="text-xs text-slate-500">
+                  Step 1–2 · Verify guest identity &amp; link NFC band
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrPassBooking(null)}
+                aria-label="Close QR pass"
+                className="h-9 w-9 rounded-full bg-[#F8FAFC] hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <Icons.X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 text-center">
+              <div className="inline-flex flex-col items-center bg-white border border-[#EEF2F6] rounded-2xl p-5">
+                <QRCode
+                  value={`CASPLA:${qrPassBooking.id}`}
+                  size={168}
+                  bgColor="#FFFFFF"
+                  fgColor="#0F172A"
+                />
+                <div className="mt-3 font-mono text-lg font-bold text-slate-900 tracking-wider">
+                  #{qrPassBooking.id.slice(-6).toUpperCase()}
+                </div>
+              </div>
+
+              <div className="bg-[#F8FAFC] border border-[#EEF2F6] rounded-2xl p-4 text-left space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Guest Name</span>
+                  <span className="font-bold text-slate-900">
+                    {qrPassBooking.customerData?.fullName || 'Guest'}
+                  </span>
+                </div>
+                {qrPassBooking.customerData?.phone && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">WhatsApp / Phone</span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      {qrPassBooking.customerData.phone}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Package</span>
+                  <span className="font-semibold text-slate-900 text-right truncate max-w-[220px]">
+                    {qrPassBooking.tourTitle || 'Tour'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Date &amp; Guests</span>
+                  <span className="font-semibold text-slate-900 tabular-nums">
+                    {qrPassBooking.date} ·{' '}
+                    {Number(qrPassBooking.participants?.adults || 0) +
+                      Number(qrPassBooking.participants?.children || 0)}{' '}
+                    pax
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Total</span>
+                  <span className="font-bold text-[#0F766E] tabular-nums">
+                    {formatPrice(Number(qrPassBooking.totalAmount || 0))}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQrPassBooking(null)}
+                  className="flex-1 min-h-[46px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Close
+                </button>
+                {canWriteOrBook && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = qrPassBooking;
+                      setQrPassBooking(null);
+                      setWriterModalBooking(target);
+                    }}
+                    className="flex-1 min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Icons.Radio className="h-4 w-4" />
+                    <span>Verify &amp; Pair Band</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Step 5: Direct Check-Out & Band Return Modal from Guest Cards */}
+      <BandReturnCleanModal
+        isOpen={Boolean(checkoutBandTarget)}
+        onClose={() => setCheckoutBandTarget(null)}
+        wristband={checkoutBandTarget}
+        station="Front Desk Check-Out"
+      />
     </div>
   );
 }

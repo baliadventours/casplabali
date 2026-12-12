@@ -5,6 +5,24 @@ export interface PricingTier {
   childPrice: number;
 }
 
+export type RedeemCheckpointCategory =
+  | 'Gate'
+  | 'Activity'
+  | 'Equipment'
+  | 'Meal'
+  | 'Transport'
+  | 'Add-On';
+
+export interface ProductInclusionItem {
+  id?: string;
+  label: string;
+  redeemable?: boolean;
+  category?: RedeemCheckpointCategory;
+  order?: number;
+  title?: string;
+  name?: string;
+}
+
 export interface ProductPackage {
   id?: string;
   name: string;
@@ -14,6 +32,7 @@ export interface ProductPackage {
   flatChildPrice?: number;
   unitLabel?: string; // e.g. 'per person', 'per hour', 'per day', 'per item', 'per group'
   inclusions: string[];
+  redeemableItems?: ProductInclusionItem[];
   exclusions?: string[];
   meetingPoint?: string;
   meetingPointType?: 'Meeting Point' | 'Pick up Location';
@@ -29,6 +48,7 @@ export interface TourPackage {
   flatChildPrice?: number;
   unitLabel?: string;
   inclusions: string[];
+  redeemableItems?: ProductInclusionItem[];
   exclusions: string[];
   meetingPoint?: string; // New: map embed URL or address
   meetingPointType?: 'Meeting Point' | 'Pick up Location'; // New: selection
@@ -101,6 +121,7 @@ export interface Tour {
   priceLabelId?: string; // New field for placement
   highlights: string[];
   inclusions: string[]; // Global inclusions
+  redeemableItems?: ProductInclusionItem[]; // Structured inclusions with per-checkpoint band redeem toggle
   exclusions: string[]; // Global exclusions
   itinerary: {
     day: number;
@@ -122,6 +143,7 @@ export interface Tour {
   featuredImage?: string; // New field
   regularPrice: number; // For display on cards/grid
   discountPrice?: number;
+  cogsIDR?: number; // Unit cost / COGS in IDR for Accounting gross margin
   packages: TourPackage[];
   addOnIds?: string[]; // Selection from global add-ons
   addOns?: AddOn[]; // Kept for backward compatibility or snapshots
@@ -224,6 +246,9 @@ export interface BookedLineItem {
   adultPrice?: number;
   childPrice?: number;
   subtotal: number;
+  cogsIDR?: number; // Unit cost in IDR for Accounting P&L
+  sourceCollection?: 'tours' | 'activities' | 'meals' | 'rentals' | 'merchandise' | 'globalAddOns';
+  redeemableItems?: ProductInclusionItem[];
   date?: string;
   timeSlot?: string;
 }
@@ -409,6 +434,8 @@ export type UserRole =
   | 'manager'
   | 'reservation'
   | 'field'
+  | 'operator'
+  | 'band_admin'
   | 'accounting'
   | 'tour_operation'
   | 'admin'
@@ -476,6 +503,8 @@ export interface UserProfile {
   photoURL: string;
   role: UserRole;
   status: 'active' | 'pending' | 'suspended';
+  useCustomPermissions?: boolean;
+  customPermissions?: string[]; // Optional per-user allowed menu IDs
   commissionRate?: number; // For suppliers (percentage 0-100)
   discountRate?: number; // For agents (percentage 0-100)
   companyName?: string;
@@ -752,6 +781,7 @@ export interface Activity {
   description: string;
   highlights?: string[];
   inclusions: string[];
+  redeemableItems?: ProductInclusionItem[];
   exclusions?: string[];
   duration: string;
   timeSlots: string[];
@@ -760,6 +790,7 @@ export interface Activity {
   price: number;
   regularPrice?: number;
   discountPrice?: number;
+  cogsIDR?: number;
   location: string;
   locationMapUrl?: string;
   meetingPoint?: string;
@@ -785,6 +816,7 @@ export interface Meal {
   description: string;
   highlights?: string[];
   inclusions?: string[];
+  redeemableItems?: ProductInclusionItem[];
   exclusions?: string[];
   mealType?: 'Set Menu' | 'Buffet' | 'À La Carte' | 'Floating Breakfast' | 'Day Pass' | string;
   dietaryTags: string[]; // e.g. ["Vegan", "Halal", "Gluten-Free"]
@@ -799,6 +831,7 @@ export interface Meal {
   price: number;
   regularPrice?: number;
   discountPrice?: number;
+  cogsIDR?: number;
   featuredImage: string;
   gallery: string[];
   packages?: ProductPackage[];
@@ -818,6 +851,7 @@ export interface Rental {
   description: string;
   highlights?: string[];
   inclusions?: string[];
+  redeemableItems?: ProductInclusionItem[];
   exclusions?: string[];
   rentalType: 'Scooter' | 'ATV' | 'Surfboard' | 'E-Bike' | 'Car' | 'Equipment' | string;
   billingUnit?: 'hour' | 'day' | 'session';
@@ -825,6 +859,7 @@ export interface Rental {
   hourlyRate?: number;
   price?: number;
   discountPrice?: number;
+  cogsIDR?: number;
   stockCount: number;
   maxCapacity?: number;
   timeSlots?: string[];
@@ -851,10 +886,12 @@ export interface Merchandise {
   description: string;
   highlights?: string[];
   inclusions?: string[];
+  redeemableItems?: ProductInclusionItem[];
   exclusions?: string[];
   sku: string;
   price: number;
   discountPrice?: number;
+  cogsIDR?: number;
   stockCount: number;
   maxCapacity?: number;
   timeSlots?: string[];

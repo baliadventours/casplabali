@@ -65,7 +65,7 @@ export default function DeleteRequestModal({
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-2xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center shrink-0">
+            <div className="h-10 w-10 rounded-2xl bg-red-50 text-red-600 border border-red-200 flex items-center justify-center shrink-0">
               <ShieldAlert className="h-5 w-5" />
             </div>
             <div>

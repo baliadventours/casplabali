@@ -240,12 +240,53 @@ export async function generateContentWithFallback(ai: any, params: any) {
 
 const uploadsMemoryCache = new Map<string, { buffer: Buffer; mimetype: string; name: string }>();
 
+function resolveListenPort(): number {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith("--port=")) {
+      const n = Number(arg.split("=")[1]);
+      if (Number.isFinite(n) && n > 0) return n;
+    } else if ((arg === "--port" || arg === "-p") && argv[i + 1]) {
+      const n = Number(argv[i + 1]);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  const isDev = process.env.NODE_ENV !== "production";
+  // In Cloud Run dev containers, PORT=8080 may be set for the front proxy (nginx),
+  // while the Node/Vite backend must listen on 3000 unless explicitly overridden.
+  if (Number.isFinite(envPort) && envPort > 0 && !(isDev && envPort === 8080)) {
+    return envPort;
+  }
+  return 3000;
+}
+
+function resolveListenHost(): string {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith("--host=")) {
+      const h = arg.split("=")[1]?.trim();
+      if (h) return h;
+    } else if (arg === "--host" && argv[i + 1]) {
+      const h = argv[i + 1].trim();
+      if (h) return h;
+    }
+  }
+  return process.env.HOST || "0.0.0.0";
+}
+
 // Start of server logic
 export async function createServer() {
   const db = getAdminDb();
   const app = express();
   const httpServer = http.createServer(app);
-  const PORT = process.env.PORT || 3000;
+  const PORT = resolveListenPort();
+
+  app.get("/api/health", (_req, res) => {
+    res.status(200).json({ status: "ok", port: PORT, uptime: Math.round(process.uptime()) });
+  });
 
   app.use(compression());
   app.use(express.json());
@@ -3270,18 +3311,85 @@ RULES:
     (typeof __filename !== "undefined" && (__filename.includes("server.cjs") || __filename.includes("dist"))) ||
     (typeof import.meta !== "undefined" && import.meta.url && (import.meta.url.includes("server.cjs") || import.meta.url.includes("dist")));
 
+  // Block direct HTTP access to internal config/source files in both dev and production
+  app.use((req, res, next) => {
+    const reqPath = decodeURIComponent(req.path || '').toLowerCase();
+    const blockedExactOrSuffix = [
+      '/firebase-applet-config.json',
+      '/firebase-blueprint.json',
+      '/firebase.json',
+      '/firestore.rules',
+      '/package.json',
+      '/package-lock.json',
+      '/bun.lock',
+      '/tsconfig.json',
+      '/vite.config.ts',
+      '/server.ts',
+      '/metadata.json',
+    ];
+    const isBlocked =
+      blockedExactOrSuffix.some((p) => reqPath === p || reqPath.endsWith(p)) ||
+      reqPath.includes('/.env') ||
+      reqPath.includes('/.git') ||
+      reqPath.endsWith('.env');
+    if (isBlocked) {
+      return res.status(404).set({ 'Content-Type': 'text/plain' }).send('Not Found');
+    }
+    return next();
+  });
+
   if (!isProd) {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-      },
-      appType: "spa",
+    const isHmrDisabled = process.env.DISABLE_HMR === 'true';
+    const disableHmrClientWsPlugin = isHmrDisabled
+      ? [
+          {
+            name: "disable-hmr-client-ws",
+            enforce: "post" as const,
+            transform(code: string, id: string) {
+              const normalizedId = id.replace(/\\/g, "/");
+              if (!normalizedId.endsWith("/vite/dist/client/client.mjs")) {
+                return null;
+              }
+              let patched = code.replace(
+                /const transport = normalizeModuleRunnerTransport\([\s\S]*?\n\);\s*\nlet willUnload = false;/,
+                `const transport = normalizeModuleRunnerTransport({\n  async connect() {},\n  async disconnect() {},\n  send() {}\n});\nlet willUnload = false;`
+              );
+              patched = patched.replace(
+                /transport\.connect\(createHMRHandler\(handleMessage\)\);/,
+                "/* HMR WebSocket connection disabled via DISABLE_HMR=true */"
+              );
+              return patched === code ? null : { code: patched, map: null };
+            },
+          },
+        ]
+      : [];
+
+    // Initialize Vite asynchronously so httpServer binds port 3000 immediately
+    // without triggering platform dev-server startup timeouts.
+    const viteReady = import("vite").then(({ createServer: createViteServer }) =>
+      createViteServer({
+        plugins: disableHmrClientWsPlugin,
+        server: {
+          middlewareMode: true,
+          ...(isHmrDisabled ? { ws: false, hmr: false } : { hmr: { server: httpServer } }),
+        },
+        appType: "spa",
+      })
+    );
+
+    viteReady.catch((err) => {
+      console.error("[Server] Vite initialization failed:", err);
     });
 
-    // Mount Vite development middleware FIRST to handle assets, sourcemaps, and client websockets correctly
-    app.use(vite.middlewares);
+    // Mount Vite development middleware FIRST (awaiting initialization only if still warming up)
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await viteReady;
+        return vite.middlewares(req, res, next);
+      } catch (err) {
+        return next(err);
+      }
+    });
 
     app.get('*', async (req, res, next) => {
       // Skip API and logic for file extensions (images, scripts, etc)
@@ -3289,6 +3397,7 @@ RULES:
         return next();
       }
 
+      const vite = await viteReady;
       try {
         const url = req.originalUrl;
         let type: 'tour' | 'blog' | undefined;
@@ -3325,7 +3434,6 @@ RULES:
         '/var/task/dist',
         '/var/task/app/dist',
         path.resolve(process.cwd(), 'dist'),
-        process.cwd()
       ];
       for (const cand of candidates) {
         if (fs.existsSync(cand) && hasIndexFile(cand)) {
@@ -3477,9 +3585,14 @@ RULES:
 
 // Start the server
 createServer().then(({ httpServer }) => {
-  const PORT = Number(process.env.PORT) || 3000;
-  httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  const PORT = resolveListenPort();
+  const HOST = resolveListenHost();
+  httpServer.on("error", (err: any) => {
+    console.error(`[Server] Failed to bind ${HOST}:${PORT}:`, err);
+    process.exit(1);
+  });
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
   });
 }).catch(err => {
   console.error("Failed to start server:", err);

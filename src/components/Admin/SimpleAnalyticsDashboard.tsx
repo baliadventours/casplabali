@@ -205,7 +205,7 @@ export default function SimpleAnalyticsDashboard() {
     const total = logs.length || 1;
 
     return [
-      { name: 'Mobile', value: mobile, percentage: Math.round((mobile / total) * 100), color: '#C2410C', icon: Phone },
+      { name: 'Mobile', value: mobile, percentage: Math.round((mobile / total) * 100), color: '#0F766E', icon: Phone },
       { name: 'Desktop', value: desktop, percentage: Math.round((desktop / total) * 100), color: '#D97706', icon: Laptop },
       { name: 'Tablet', value: tablet, percentage: Math.round((tablet / total) * 100), color: '#64748B', icon: Tablet }
     ];
@@ -313,8 +313,8 @@ export default function SimpleAnalyticsDashboard() {
                 <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <defs>
                     <linearGradient id="colorPVBrand" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#C2410C" stopOpacity={0.22} />
-                      <stop offset="95%" stopColor="#C2410C" stopOpacity={0} />
+                      <stop offset="5%" stopColor="#0F766E" stopOpacity={0.22} />
+                      <stop offset="95%" stopColor="#0F766E" stopOpacity={0} />
                     </linearGradient>
                     <linearGradient id="colorVTBrand" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#D97706" stopOpacity={0.2} />
@@ -343,7 +343,7 @@ export default function SimpleAnalyticsDashboard() {
                       fontWeight: 600
                     }}
                   />
-                  <Area type="monotone" dataKey="pageviews" name="Pageviews" stroke="#C2410C" strokeWidth={2} fillOpacity={1} fill="url(#colorPVBrand)" />
+                  <Area type="monotone" dataKey="pageviews" name="Pageviews" stroke="#0F766E" strokeWidth={2} fillOpacity={1} fill="url(#colorPVBrand)" />
                   <Area type="monotone" dataKey="visitors" name="Unique Visitors" stroke="#D97706" strokeWidth={2} fillOpacity={1} fill="url(#colorVTBrand)" />
                 </AreaChart>
               </ResponsiveContainer>
