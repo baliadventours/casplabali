@@ -31,13 +31,24 @@ export interface UserCredential {
   user: User;
 }
 
+export type AuthListener = (user: User | null) => void;
+export type AuthObserver =
+  | AuthListener
+  | {
+      next?: AuthListener;
+      error?: (err: Error) => void;
+      complete?: () => void;
+    };
+
 export interface ConvexAuthInstance {
   __kind: 'convexAuth';
   currentUser: User | null;
   authStateReady: () => Promise<void>;
+  onAuthStateChanged: (nextOrObserver: AuthObserver) => () => void;
+  onIdTokenChanged: (nextOrObserver: AuthObserver) => () => void;
+  signOut: () => Promise<void>;
+  updateCurrentUser: (user: User | null) => Promise<void>;
 }
-
-type AuthListener = (user: User | null) => void;
 
 const listeners = new Set<AuthListener>();
 let activeUser: User | null = null;
@@ -85,6 +96,16 @@ const singletonAuth: ConvexAuthInstance = {
     activeUser = u;
   },
   authStateReady: () => ensureInitialized(),
+  onAuthStateChanged: (nextOrObserver: AuthObserver) =>
+    onAuthStateChanged(singletonAuth, nextOrObserver),
+  onIdTokenChanged: (nextOrObserver: AuthObserver) =>
+    onAuthStateChanged(singletonAuth, nextOrObserver),
+  signOut: () => signOut(singletonAuth),
+  updateCurrentUser: async (user: User | null) => {
+    activeUser = user;
+    initialized = true;
+    notifyListeners();
+  },
 };
 
 function notifyListeners() {
@@ -159,8 +180,19 @@ export async function setPersistence(_auth: any, _persistence: any): Promise<voi
 
 export function onAuthStateChanged(
   _auth: any,
-  callback: AuthListener
+  nextOrObserver: AuthObserver
 ): () => void {
+  const callback: AuthListener | null =
+    typeof nextOrObserver === 'function'
+      ? nextOrObserver
+      : typeof nextOrObserver?.next === 'function'
+      ? nextOrObserver.next.bind(nextOrObserver)
+      : null;
+
+  if (!callback) {
+    return () => {};
+  }
+
   listeners.add(callback);
   if (initialized) {
     callback(activeUser);
@@ -174,6 +206,13 @@ export function onAuthStateChanged(
   return () => {
     listeners.delete(callback);
   };
+}
+
+export function onIdTokenChanged(
+  _auth: any,
+  nextOrObserver: AuthObserver
+): () => void {
+  return onAuthStateChanged(_auth, nextOrObserver);
 }
 
 export async function signInWithEmailAndPassword(
