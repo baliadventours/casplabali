@@ -26,6 +26,7 @@ import {
 } from '../components/Admin/nfcHubHelpers';
 import { evaluateBandRecognition } from '../lib/commissionEngine';
 import { CASPLA_V31_PARSED_IMPORT, deriveBundledRedeemableItems } from '../lib/casplaPdfCatalogData';
+import { resolveBookingRevenueSplit } from '../lib/packageAccounting';
 
 export type PluginId = 'accounting' | 'crm' | 'kiosk' | 'rfid' | 'pos' | 'ota';
 
@@ -1778,14 +1779,36 @@ export async function recognizeBookingRevenueOnRedeem(
       credit: 0,
     });
   }
-  lines.push({
-    accountCode: bookingSource.includes('POS') ? '4100' : '4000',
-    accountName: bookingSource.includes('POS')
-      ? `Walk-In & On-Site POS Revenue (${recognitionTag})`
-      : `Tour, Activity, Meal & Rental Sales Revenue (${recognitionTag})`,
-    debit: 0,
-    credit: netRevenueBeforeComm,
-  });
+  const isEntryInIdrScale = grossIDR === Math.round(gross) || gross >= 50000;
+  const revSplitTarget = isEntryInIdrScale
+    ? Math.round(netRevenueBeforeComm)
+    : Math.round(netRevenueBeforeComm * 100);
+  const bookingItemSplit = resolveBookingRevenueSplit(bookingData, revSplitTarget);
+
+  if (bookingItemSplit.items.length > 0 && revSplitTarget > 0) {
+    bookingItemSplit.items
+      .filter((it) => it.allocatedIDR > 0)
+      .forEach((it) => {
+        const creditAmount = isEntryInIdrScale
+          ? it.allocatedIDR
+          : Number((it.allocatedIDR / 100).toFixed(2));
+        lines.push({
+          accountCode: it.accountCode,
+          accountName: `${it.accountName} — ${it.label} (${recognitionTag})`,
+          debit: 0,
+          credit: creditAmount,
+        });
+      });
+  } else {
+    lines.push({
+      accountCode: bookingSource.includes('POS') ? '4100' : '4000',
+      accountName: bookingSource.includes('POS')
+        ? `Walk-In & On-Site POS Revenue (${recognitionTag})`
+        : `Tour, Activity, Meal & Rental Sales Revenue (${recognitionTag})`,
+      debit: 0,
+      credit: netRevenueBeforeComm,
+    });
+  }
   if (tax > 0) {
     lines.push({
       accountCode: '2200',

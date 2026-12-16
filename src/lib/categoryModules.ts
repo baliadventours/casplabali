@@ -33,6 +33,9 @@ export interface CategoryPackageInclusion {
   categoryKey: CounterCategoryKey;
   divisionCode: DivisionCode;
   allocatedRevenue: number;
+  unitPublishedPrice?: number;
+  unitNetPrice?: number;
+  qty?: number;
   iconKey?: ItemIconKey;
   reiconName?: string;
   iconWeight?: 'Outline' | 'Filled';

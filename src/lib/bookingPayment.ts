@@ -3,6 +3,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -10,6 +13,9 @@ import {
 import { auth, db } from './firebase';
 import { Booking, BookingLog } from '../types';
 import { DEFAULT_ACCOUNTING_SETTINGS, JournalLineItem } from '../components/Admin/EnterpriseAccounting/accountingSchema';
+import { CategoryProductDoc } from './categoryModules';
+import { ProductBundleDoc } from './erpBlueprintEngine';
+import { resolveBookingRevenueSplit } from './packageAccounting';
 
 export type BookingPaymentStatus =
   | 'pending'
@@ -230,6 +236,40 @@ export async function ensureBookingInvoice(
   );
   const itemSummary = `${booking.tourTitle || 'Tour Booking'}${booking.packageName ? ` (${booking.packageName})` : ''} · ${totalPax} Pax · Guest: ${booking.customerData?.fullName || 'Guest'}`;
 
+  // Resolve per-item & per-division revenue split (loads catalog fallback if bookedItems lack item prices)
+  const hasExplicitMultiItemPrices =
+    Array.isArray(booking.bookedItems) &&
+    booking.bookedItems.some(
+      (bi) =>
+        Array.isArray(bi.redeemableItems) &&
+        bi.redeemableItems.length > 0 &&
+        bi.redeemableItems.every((ri) => Number(ri.allocatedRevenue || 0) > 0)
+    );
+
+  let catalogProducts: CategoryProductDoc[] = [];
+  let productBundles: ProductBundleDoc[] = [];
+  if (!hasExplicitMultiItemPrices && billableTotal > 0) {
+    try {
+      const [cpSnap, pbSnap] = await Promise.all([
+        getDocs(query(collection(db, 'category_products'), limit(250))),
+        getDocs(query(collection(db, 'product_bundles'), limit(100))),
+      ]);
+      catalogProducts = cpSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as CategoryProductDoc));
+      productBundles = pbSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as ProductBundleDoc));
+    } catch {
+      // Non-blocking fallback when offline or restricted
+    }
+  }
+
+  const revenueSplit = resolveBookingRevenueSplit(
+    booking,
+    billableTotal,
+    catalogProducts,
+    productBundles
+  );
+  const primaryDivCode =
+    revenueSplit.byDivision.length === 1 ? revenueSplit.byDivision[0].divisionCode : divCode;
+
   const docStatus: 'OPEN' | 'PARTIAL' | 'PAID' =
     booking.paymentStatus === 'paid' || (billableTotal > 0 && paidAmount >= billableTotal)
       ? 'PAID'
@@ -255,8 +295,19 @@ export async function ensureBookingInvoice(
       agentId: booking.agentId || '',
       agentName: booking.agentName || '',
       agentContractMode: booking.agentContractMode || (comm > 0 ? 'commission' : undefined) || null,
-      divisionCode: divCode,
+      divisionCode: primaryDivCode,
       itemSummary,
+      itemizedLines: revenueSplit.items.map((it) => ({
+        label: it.label,
+        divisionCode: it.divisionCode,
+        accountCode: it.accountCode,
+        accountName: it.accountName,
+        baseItemPriceIDR: it.baseItemPriceIDR,
+        allocatedIDR: it.allocatedIDR,
+        quantity: it.quantity,
+        ...(it.fromPackageName ? { fromPackageName: it.fromPackageName } : {}),
+      })),
+      divisionBreakdown: revenueSplit.byDivision,
       grossAmountIDR: gross,
       commissionAmountIDR: comm,
       subtotalIDR: billableTotal,
@@ -283,26 +334,43 @@ export async function ensureBookingInvoice(
     { merge: true }
   );
 
-  // Post Accounts Receivable journal (Dr 1-00-04 AR / Cr Revenue) idempotently when requested
+  // Post Accounts Receivable journal (Dr 1-00-04 AR / Cr per-item division Revenue) idempotently when requested
   if (opts?.postArJournal && billableTotal > 0) {
-    const revAccount = getRevenueAccountForDivision(divCode);
+    const creditLines: JournalLineItem[] =
+      revenueSplit.items.length > 0
+        ? revenueSplit.items
+            .filter((it) => it.allocatedIDR > 0)
+            .map((it) => ({
+              accountCode: it.accountCode,
+              accountName: it.accountName,
+              divisionCode: it.divisionCode,
+              debit: 0,
+              credit: it.allocatedIDR,
+              memo: it.fromPackageName
+                ? `${it.label} (${it.fromPackageName}) · ${it.quantity}x`
+                : `${it.label} · ${it.quantity}x`,
+            }))
+        : [
+            {
+              accountCode: getRevenueAccountForDivision(primaryDivCode),
+              accountName: `Pendapatan Div ${primaryDivCode}`,
+              divisionCode: primaryDivCode,
+              debit: 0,
+              credit: billableTotal,
+              memo: itemSummary,
+            },
+          ];
+
     const lines: JournalLineItem[] = [
       {
         accountCode: DEFAULT_ACCOUNTING_SETTINGS.defaultAccounts.arAccount,
         accountName: 'Piutang Usaha (AR)',
-        divisionCode: divCode,
+        divisionCode: primaryDivCode,
         debit: billableTotal,
         credit: 0,
         memo: `${invoiceNumber} · ${partyName}`,
       },
-      {
-        accountCode: revAccount,
-        accountName: `Pendapatan Div ${divCode}`,
-        divisionCode: divCode,
-        debit: 0,
-        credit: billableTotal,
-        memo: itemSummary,
-      },
+      ...creditLines,
     ];
     await setDoc(
       doc(db, 'accounting_journals', `je_${invoiceId}`),

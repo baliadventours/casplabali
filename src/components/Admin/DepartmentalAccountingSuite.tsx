@@ -42,6 +42,12 @@ import {
   seedDefaultErpChartOfAccounts,
   validateDoubleEntryLines,
 } from '../../lib/erpBlueprintEngine';
+import { CategoryProductDoc } from '../../lib/categoryModules';
+import {
+  buildProductBundleFromCategoryPackage,
+  hydratePackageInclusionsWithCatalogPrices,
+  normalizeRevenueDivision,
+} from '../../lib/packageAccounting';
 
 export interface DepartmentalAccountingSuiteProps {
   canDirectDelete?: boolean;
@@ -65,6 +71,7 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
   const [fixedAssets, setFixedAssets] = useState<FixedAssetDoc[]>([]);
   const [ingredients, setIngredients] = useState<IngredientDoc[]>([]);
   const [bundles, setBundles] = useState<ProductBundleDoc[]>([]);
+  const [catalogProducts, setCatalogProducts] = useState<CategoryProductDoc[]>([]);
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -153,6 +160,16 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
       () => {}
     );
 
+    const unsubCatalog = onSnapshot(
+      query(collection(db, 'category_products'), limit(300)),
+      (snap) => {
+        setCatalogProducts(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }) as CategoryProductDoc)
+        );
+      },
+      () => {}
+    );
+
     return () => {
       unsubAcc();
       unsubJrn();
@@ -160,6 +177,7 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
       unsubAssets();
       unsubIngs();
       unsubBundles();
+      unsubCatalog();
     };
   }, []);
 
@@ -378,6 +396,63 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
     (s, a) => s + Number(a.allocatedRevenue || 0),
     0
   );
+
+  // Catalog items available to pick directly into Bundle Revenue Split with their real prices
+  const pickableSingleProducts = useMemo(
+    () =>
+      catalogProducts
+        .filter((p) => p.isActive !== false && !p.isPackage && p.categoryKey !== 'package')
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+    [catalogProducts]
+  );
+
+  // Merge product_bundles with Packages from category_products so every package appears with its item splits
+  const displayedBundles = useMemo<Array<ProductBundleDoc & { isFromCatalog?: boolean }>>(() => {
+    const byKey = new Map<string, ProductBundleDoc & { isFromCatalog?: boolean }>();
+    bundles.forEach((b) => {
+      byKey.set((b.sku || b.name || b.id).trim().toLowerCase(), b);
+    });
+    catalogProducts
+      .filter((p) => (p.isPackage || p.categoryKey === 'package') && Array.isArray(p.includedItems) && p.includedItems.length > 0)
+      .forEach((p) => {
+        const key = (p.sku || p.name || p.id).trim().toLowerCase();
+        if (byKey.has(key)) return;
+        const hydrated = hydratePackageInclusionsWithCatalogPrices(p.includedItems || [], catalogProducts);
+        const derived = buildProductBundleFromCategoryPackage({
+          packageDocId: p.id,
+          sku: p.sku,
+          name: p.name,
+          publishedPrice: p.publishedPrice,
+          netAgentPrice: p.netAgentPrice,
+          inclusions: hydrated,
+          isActive: p.isActive !== false,
+        });
+        byKey.set(key, { id: `bundle_${p.id}`, ...derived, isFromCatalog: true });
+      });
+    return Array.from(byKey.values());
+  }, [bundles, catalogProducts]);
+
+  const handlePickCatalogItemIntoBundle = (cp: CategoryProductDoc) => {
+    const div = normalizeRevenueDivision(cp.divisionCode, cp.categoryKey, cp.name);
+    const entType: ProductBundleAllocation['entitlementType'] =
+      div === '01' ? 'BOAT' : div === '02' ? 'BUFFET' : div === '03' ? 'WATERSPORT' : 'TOUR';
+    const price = Math.max(0, Math.round(Number(cp.publishedPrice || 0)));
+    const nextRows: ProductBundleAllocation[] = [
+      ...bundleAllocations,
+      {
+        id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        label: cp.redeemLabel || cp.name,
+        divisionCode: div,
+        entitlementType: entType,
+        entitlementQty: 1,
+        allocatedRevenue: price,
+      },
+    ];
+    setBundleAllocations(nextRows);
+    const nextSum = nextRows.reduce((s, r) => s + Math.max(0, Number(r.allocatedRevenue || 0)), 0);
+    setBundlePublished(String(nextSum));
+    setBundleNetAgent(String(Math.round(nextSum * 0.8)));
+  };
 
   return (
     <div className="space-y-5 tabular-nums">
@@ -989,7 +1064,31 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
                 </div>
               </div>
 
-              <div className="space-y-2 pt-2 border-t border-[#F1EFE9]">
+              <div className="space-y-2.5 pt-2 border-t border-[#F1EFE9]">
+                {pickableSingleProducts.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Quick-Pick from Catalog (auto-fills item price &amp; division):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                      {pickableSingleProducts.map((cp) => (
+                        <button
+                          key={cp.id}
+                          type="button"
+                          onClick={() => handlePickCatalogItemIntoBundle(cp)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-[#FAF9F6] hover:bg-[#F0FDFA] hover:border-[#0F766E]/40 text-[11px] font-medium text-slate-800 cursor-pointer transition-colors"
+                        >
+                          <Plus className="h-3 w-3 text-[#0F766E]" />
+                          <span>{cp.name}</span>
+                          <span className="font-semibold text-[#0F766E] tabular-nums">
+                            {formatIdr(cp.publishedPrice)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between text-xs font-bold text-slate-800">
                   <span>Divisional Entitlements &amp; Allocated Revenue</span>
                   <button
@@ -1108,7 +1207,7 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {bundles.map((b) => (
+            {displayedBundles.map((b) => (
               <div
                 key={b.id}
                 className="bg-white border border-[#EBE9E2] rounded-2xl p-5 space-y-3"
@@ -1122,7 +1221,7 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
                       Net Agent: <span className="font-semibold text-slate-900">{formatIdr(b.netAgentPrice)}</span>
                     </div>
                   </div>
-                  {canDirectDelete && (
+                  {canDirectDelete && !b.isFromCatalog && (
                     <button
                       type="button"
                       onClick={() => deleteDoc(doc(db, 'product_bundles', b.id))}
