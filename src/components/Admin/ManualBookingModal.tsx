@@ -50,7 +50,6 @@ import {
   PAYMENT_STATUS_OPTIONS,
 } from '../../lib/bookingPayment';
 import { useOtaChannels } from '../../lib/otaChannels';
-import { hydratePackageInclusionsWithCatalogPrices } from '../../lib/packageAccounting';
 
 interface ManualBookingModalProps {
   isOpen: boolean;
@@ -149,21 +148,15 @@ function resolveAgentAwareItemPrices(
 
 function mapCategoryProductToInventoryItem(
   cp: CategoryProductDoc,
-  bookedCategory: LiveInventoryItem['category'],
-  allCatalogProducts: CategoryProductDoc[] = []
+  bookedCategory: LiveInventoryItem['category']
 ): LiveInventoryItem {
   const publishedPrice = Math.max(0, Number(cp.publishedPrice || 0));
   const netAgentPrice = Math.max(0, Number(cp.netAgentPrice || publishedPrice));
   const comm = computeProductCommission(publishedPrice, netAgentPrice, cp.commissionRatePct);
 
-  const hydratedInclusions =
-    Array.isArray(cp.includedItems) && cp.includedItems.length > 0
-      ? hydratePackageInclusionsWithCatalogPrices(cp.includedItems, allCatalogProducts)
-      : [];
-
   const redeemableItems: ProductInclusionItem[] =
-    hydratedInclusions.length > 0
-      ? hydratedInclusions.map((inc, idx) => {
+    Array.isArray(cp.includedItems) && cp.includedItems.length > 0
+      ? cp.includedItems.map((inc, idx) => {
           const checkpointCat: RedeemCheckpointCategory =
             inc.categoryKey === 'boat'
               ? 'Transport'
@@ -183,9 +176,7 @@ function mapCategoryProductToInventoryItem(
             ...(inc.iconKey ? { iconKey: inc.iconKey } : {}),
             ...(inc.reiconName ? { reiconName: inc.reiconName } : {}),
             ...(inc.customIconSvg ? { customIconSvg: inc.customIconSvg } : {}),
-            ...(typeof inc.allocatedRevenue === 'number'
-              ? { allocatedRevenue: inc.allocatedRevenue }
-              : {}),
+            allocatedRevenue: 0,
           };
         })
       : [
@@ -427,7 +418,7 @@ export default function ManualBookingModal({
       .forEach((cp) => {
         const key = (cp.name || '').trim().toLowerCase();
         if (!key || map.has(key)) return;
-        map.set(key, mapCategoryProductToInventoryItem(cp, 'tour', liveCategoryProducts));
+        map.set(key, mapCategoryProductToInventoryItem(cp, 'tour'));
       });
 
     // 2. Fresh Firestore tours (falling back to prop while loading)
@@ -467,7 +458,7 @@ export default function ManualBookingModal({
       .forEach((cp) => {
         const key = (cp.name || '').trim().toLowerCase();
         if (!key || map.has(key)) return;
-        map.set(key, mapCategoryProductToInventoryItem(cp, 'activity', liveCategoryProducts));
+        map.set(key, mapCategoryProductToInventoryItem(cp, 'activity'));
       });
     liveActivities.forEach((item) => {
       const key = item.title.trim().toLowerCase();
@@ -485,7 +476,7 @@ export default function ManualBookingModal({
       .forEach((cp) => {
         const key = (cp.name || '').trim().toLowerCase();
         if (!key || map.has(key)) return;
-        map.set(key, mapCategoryProductToInventoryItem(cp, 'tour', liveCategoryProducts));
+        map.set(key, mapCategoryProductToInventoryItem(cp, 'tour'));
       });
     return Array.from(map.values());
   }, [liveCategoryProducts]);
@@ -498,7 +489,7 @@ export default function ManualBookingModal({
       .forEach((cp) => {
         const key = (cp.name || '').trim().toLowerCase();
         if (!key || map.has(key)) return;
-        map.set(key, mapCategoryProductToInventoryItem(cp, 'meal', liveCategoryProducts));
+        map.set(key, mapCategoryProductToInventoryItem(cp, 'meal'));
       });
     liveMeals.forEach((item) => {
       const key = item.title.trim().toLowerCase();

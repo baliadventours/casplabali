@@ -1262,17 +1262,11 @@ export default function MobileBandReader() {
         1,
         resolvedPackage.allItems.filter((i) => i.source !== 'pos_addon').length
       );
+      // Bundled package items carry 0 independent item price (full package price is recorded once on the booking)
       const allocatedRevenue =
         item.source === 'pos_addon'
           ? Math.round(Number(item.allocatedRevenue || item.pointsPaid || 0))
-          : Math.round(
-              Number(
-                item.allocatedRevenue ||
-                  matchedProd?.publishedPrice ||
-                  perBandValue / packageItemCount ||
-                  0
-              )
-            );
+          : 0;
 
       await addDoc(collection(db, 'rfid_logs'), {
         uid: attachedBand.uid,
@@ -1326,7 +1320,7 @@ export default function MobileBandReader() {
         }).catch(() => {});
       }
 
-      // Stage 3 Accounting: Unearned Revenue -> Division Final Revenue (+ Agent Commission Payable if POS Add-On)
+      // Stage 3 Accounting: Log NFC tap; only standalone POS Add-Ons post independent per-item revenue
       try {
         const divCode =
           CATEGORY_MODULE_BY_KEY[item.categoryKey]?.divisionCode ||
@@ -1364,9 +1358,12 @@ export default function MobileBandReader() {
       setFeedback({
         type: 'success',
         title: `Redeemed: ${item.label}`,
-        detail: `${attachedBand.guestName || 'Guest'} (${bandCode}) · Final Revenue Recognized${
-          allocatedRevenue > 0 ? ` (${formatIDR(allocatedRevenue)})` : ''
-        }`,
+        detail:
+          item.source === 'pos_addon'
+            ? `${attachedBand.guestName || 'Guest'} (${bandCode}) · POS Add-On Redeemed${
+                allocatedRevenue > 0 ? ` (${formatIDR(allocatedRevenue)})` : ''
+              }`
+            : `${attachedBand.guestName || 'Guest'} (${bandCode}) · Package Entitlement Redeemed`,
       });
     } catch (err: any) {
       playNfcBeep('err', true);

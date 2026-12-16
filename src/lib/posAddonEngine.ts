@@ -636,7 +636,12 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
     .slice(0, 95);
   const idempotencyKey = `redeem_${safeEntKey}`;
   const divCode = normalizeDivisionCode(params.divisionCode, params.categoryKey, params.itemName);
-  const revAmount = Math.max(0, Math.round(Number(params.allocatedRevenueIDR || 0)));
+  // Bundled package items are already recorded as one single package price on the booking/invoice.
+  // Only standalone POS add-ons post independent per-item revenue upon redemption.
+  const revAmount =
+    params.source === 'pos_addon'
+      ? Math.max(0, Math.round(Number(params.allocatedRevenueIDR || 0)))
+      : 0;
   const commAmount =
     params.source === 'pos_addon' && params.agentId
       ? Math.max(0, Math.round(Number(params.allocatedCommissionIDR || 0)))

@@ -46,13 +46,6 @@ import { NFC_COIN_VALUE_IDR, StoredWristbandDoc } from './nfcHubHelpers';
 import { canDirectDelete as checkCanDirectDelete, NormalizedRole } from '../../lib/rbac';
 import { BUILTIN_REICON_PRESETS } from '../../lib/reiconUtils';
 import ReiconPicker, { SafeSvgIcon } from './ReiconPicker';
-import {
-  buildProductBundleFromCategoryPackage,
-  hydratePackageInclusionsWithCatalogPrices,
-  normalizeRevenueDivision,
-  REVENUE_ACCOUNT_BY_DIVISION,
-  scaleAmountsToTarget,
-} from '../../lib/packageAccounting';
 
 interface CategoryModuleHubProps {
   categoryKey: CategoryModuleKey;
@@ -344,50 +337,8 @@ export default function CategoryModuleHub({
     setShowProductModal(true);
   };
 
-  const syncPackageTotalsFromInclusions = (
-    nextInclusions: CategoryPackageInclusion[],
-    forceUpdate = false,
-    prevInclusions?: CategoryPackageInclusion[]
-  ) => {
-    if (!isPackageModule) return;
-    const prevSum = (prevInclusions || prodInclusions).reduce(
-      (s, inc) => s + Math.max(0, Number(inc.allocatedRevenue || 0)),
-      0
-    );
-    const currentPub = Math.max(0, Number(prodPublishedPrice) || 0);
-    // Auto-sync package totals if forced, or if package rate was 0, or if it previously tracked the sum of items
-    const shouldAutoSync = forceUpdate || currentPub === 0 || Math.abs(currentPub - prevSum) <= 1;
-    if (!shouldAutoSync) return;
-
-    const nextPubSum = nextInclusions.reduce(
-      (s, inc) => s + Math.max(0, Math.round(Number(inc.allocatedRevenue || 0))),
-      0
-    );
-    const pct = Math.max(0, Math.min(100, Number(prodCommissionPct) || 0));
-    const nextNetSum = nextInclusions.reduce((s, inc) => {
-      const alloc = Math.max(0, Math.round(Number(inc.allocatedRevenue || 0)));
-      const unitNet =
-        typeof inc.unitNetPrice === 'number' && inc.unitNetPrice > 0
-          ? Math.min(alloc, Math.round(inc.unitNetPrice * Math.max(1, Number(inc.qty || 1))))
-          : Math.round(alloc * (1 - pct / 100));
-      return s + unitNet;
-    }, 0);
-
-    setProdPublishedPrice(String(nextPubSum));
-    setProdNetPrice(String(nextNetSum));
-    if (nextPubSum > 0) {
-      const nextPct = Math.max(0, Math.round(((nextPubSum - nextNetSum) / nextPubSum) * 1000) / 10);
-      setProdCommissionPct(String(nextPct));
-    }
-    setProdPointPrice(String(Math.round(nextPubSum / NFC_COIN_VALUE_IDR)));
-  };
-
   const openEditModal = (p: CategoryProductDoc) => {
     const fallbackIcon = getDefaultSvgForCategory(categoryKey);
-    const hydratedInclusions =
-      Array.isArray(p.includedItems) && p.includedItems.length > 0
-        ? hydratePackageInclusionsWithCatalogPrices(p.includedItems, allCatalogProducts)
-        : [];
     setEditingProduct(p);
     setProdSku(p.sku || '');
     setProdIconKey(resolveItemIconKey(p.iconKey, p.name, categoryKey));
@@ -407,7 +358,7 @@ export default function CategoryModuleHub({
     setProdSchedule(p.scheduleSlot || '');
     setProdCapacity(String(p.capacity ?? 0));
     setProdBandLabel(p.redeemLabel || '');
-    setProdInclusions(hydratedInclusions);
+    setProdInclusions(Array.isArray(p.includedItems) ? p.includedItems : []);
     setPickerCategoryFilter('all');
     setActiveInclusionIconIdx(null);
     setShowProductModal(true);
@@ -420,66 +371,19 @@ export default function CategoryModuleHub({
       sourceProd.categoryKey === 'fnb'
         ? sourceProd.categoryKey
         : 'tour';
-    const itemPubPrice = Math.max(0, Math.round(Number(sourceProd.publishedPrice || 0)));
-    const itemNetPrice = Math.max(
-      0,
-      Math.round(Number(sourceProd.netAgentPrice || itemPubPrice))
-    );
     const newInc: CategoryPackageInclusion = {
       label: sourceProd.redeemLabel || sourceProd.name,
       categoryKey: targetCat,
-      divisionCode: normalizeRevenueDivision(
-        sourceProd.divisionCode,
-        targetCat,
-        sourceProd.name
-      ),
-      allocatedRevenue: itemPubPrice,
-      unitPublishedPrice: itemPubPrice,
-      unitNetPrice: itemNetPrice,
-      qty: 1,
+      divisionCode: sourceProd.divisionCode || CATEGORY_MODULE_BY_KEY[targetCat].divisionCode,
+      allocatedRevenue: 0,
       iconKey: resolveItemIconKey(sourceProd.iconKey, sourceProd.name, targetCat),
       reiconName: sourceProd.reiconName,
       iconWeight: sourceProd.iconWeight,
       customIconSvg: sourceProd.customIconSvg,
       sourceProductId: sourceProd.id,
     };
-    const nextList = [...prodInclusions, newInc];
-    setProdInclusions(nextList);
-    syncPackageTotalsFromInclusions(nextList, false, prodInclusions);
+    setProdInclusions((prev) => [...prev, newInc]);
   };
-
-  const handleDistributePackageRateToItems = () => {
-    const targetPub = Math.max(0, Math.round(Number(prodPublishedPrice) || 0));
-    if (prodInclusions.length === 0 || targetPub <= 0) return;
-    const weights = prodInclusions.map((inc) =>
-      Math.max(0, Number(inc.allocatedRevenue || inc.unitPublishedPrice || 0))
-    );
-    const distributed = scaleAmountsToTarget(weights, targetPub);
-    setProdInclusions((prev) =>
-      prev.map((inc, idx) => ({
-        ...inc,
-        allocatedRevenue: distributed[idx] || 0,
-      }))
-    );
-  };
-
-  const packageItemsSummary = useMemo(() => {
-    const totalItemsIDR = prodInclusions.reduce(
-      (s, inc) => s + Math.max(0, Math.round(Number(inc.allocatedRevenue || 0))),
-      0
-    );
-    const byDivision: Record<'01' | '02' | '03' | '04', number> = {
-      '01': 0,
-      '02': 0,
-      '03': 0,
-      '04': 0,
-    };
-    prodInclusions.forEach((inc) => {
-      const div = normalizeRevenueDivision(inc.divisionCode, inc.categoryKey, inc.label);
-      byDivision[div] += Math.max(0, Math.round(Number(inc.allocatedRevenue || 0)));
-    });
-    return { totalItemsIDR, byDivision };
-  }, [prodInclusions]);
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -490,47 +394,8 @@ export default function CategoryModuleHub({
       return;
     }
 
-    const cleanInclusions: CategoryPackageInclusion[] = prodInclusions
-      .filter((inc) => inc.label.trim().length > 0)
-      .map((inc) => {
-        const div = normalizeRevenueDivision(inc.divisionCode, inc.categoryKey, inc.label);
-        const alloc = Math.max(0, Math.round(Number(inc.allocatedRevenue || 0)));
-        return {
-          label: inc.label.trim(),
-          categoryKey: inc.categoryKey,
-          divisionCode: div,
-          allocatedRevenue: alloc,
-          ...(typeof inc.unitPublishedPrice === 'number' && inc.unitPublishedPrice > 0
-            ? { unitPublishedPrice: Math.round(inc.unitPublishedPrice) }
-            : alloc > 0
-            ? { unitPublishedPrice: alloc }
-            : {}),
-          ...(typeof inc.unitNetPrice === 'number' && inc.unitNetPrice > 0
-            ? { unitNetPrice: Math.round(inc.unitNetPrice) }
-            : {}),
-          qty: Math.max(1, Number(inc.qty || 1)),
-          ...(inc.iconKey ? { iconKey: inc.iconKey } : {}),
-          ...(inc.reiconName ? { reiconName: inc.reiconName } : {}),
-          ...(inc.iconWeight ? { iconWeight: inc.iconWeight } : {}),
-          ...(inc.customIconSvg ? { customIconSvg: inc.customIconSvg } : {}),
-          ...(inc.sourceProductId ? { sourceProductId: inc.sourceProductId } : {}),
-        };
-      });
-
-    if (isPackageModule && cleanInclusions.length === 0) {
-      showToast('error', 'Add at least one item to the package (pick from products or add manually).');
-      return;
-    }
-
-    const itemsSum = cleanInclusions.reduce((s, inc) => s + inc.allocatedRevenue, 0);
-    const rawPublished = Math.max(0, Math.round(Number(prodPublishedPrice) || 0));
-    const publishedNum = isPackageModule && rawPublished === 0 && itemsSum > 0 ? itemsSum : rawPublished;
-    const pctNum = Math.max(0, Math.min(100, Number(prodCommissionPct) || 0));
-    const rawNet = Math.max(0, Math.round(Number(prodNetPrice) || 0));
-    const netNum =
-      isPackageModule && rawNet === 0 && publishedNum > 0
-        ? Math.round(publishedNum * (1 - pctNum / 100))
-        : rawNet;
+    const publishedNum = Math.max(0, Number(prodPublishedPrice) || 0);
+    const netNum = Math.max(0, Number(prodNetPrice) || 0);
     const pointNum = Math.max(
       0,
       Number(prodPointPrice) || Math.round(publishedNum / NFC_COIN_VALUE_IDR)
@@ -538,6 +403,24 @@ export default function CategoryModuleHub({
     const capacityNum = Math.max(0, Number(prodCapacity) || 0);
     const cleanDesc = prodDescription.trim();
     const cleanBandLabel = prodBandLabel.trim() || cleanName;
+    const cleanInclusions = prodInclusions
+      .filter((inc) => inc.label.trim().length > 0)
+      .map((inc) => ({
+        label: inc.label.trim(),
+        categoryKey: inc.categoryKey,
+        divisionCode: inc.divisionCode,
+        allocatedRevenue: 0,
+        ...(inc.iconKey ? { iconKey: inc.iconKey } : {}),
+        ...(inc.reiconName ? { reiconName: inc.reiconName } : {}),
+        ...(inc.iconWeight ? { iconWeight: inc.iconWeight } : {}),
+        ...(inc.customIconSvg ? { customIconSvg: inc.customIconSvg } : {}),
+        ...(inc.sourceProductId ? { sourceProductId: inc.sourceProductId } : {}),
+      }));
+
+    if (isPackageModule && cleanInclusions.length === 0) {
+      showToast('error', 'Add at least one item to the package (pick from products or add manually).');
+      return;
+    }
 
     setSavingProduct(true);
     try {
@@ -545,7 +428,6 @@ export default function CategoryModuleHub({
         editingProduct?.id ||
         `catprod_${categoryKey}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
-      const isActiveFlag = editingProduct ? editingProduct.isActive !== false : true;
       const payload: Record<string, any> = {
         categoryKey,
         divisionCode: meta.divisionCode,
@@ -573,35 +455,12 @@ export default function CategoryModuleHub({
         customIconSvg: prodCustomIconSvg,
         isPackage: isPackageModule,
         includedItems: isPackageModule ? cleanInclusions : [],
-        isActive: isActiveFlag,
+        isActive: editingProduct ? editingProduct.isActive !== false : true,
         updatedAt: serverTimestamp(),
         ...(editingProduct ? {} : { createdAt: serverTimestamp() }),
       };
 
       await setDoc(doc(db, 'category_products', docId), payload, { merge: true });
-
-      // Keep Departmental Accounting's product_bundles collection synchronized with package item splits
-      if (isPackageModule && cleanInclusions.length > 0) {
-        const bundlePayload = buildProductBundleFromCategoryPackage({
-          packageDocId: docId,
-          sku: cleanSku,
-          name: cleanName,
-          publishedPrice: publishedNum,
-          netAgentPrice: netNum,
-          inclusions: cleanInclusions,
-          isActive: isActiveFlag,
-        });
-        await setDoc(
-          doc(db, 'product_bundles', `bundle_${docId}`),
-          {
-            ...bundlePayload,
-            sourcePackageId: docId,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        ).catch(() => {});
-      }
-
       setShowProductModal(false);
       showToast(
         'success',
@@ -634,9 +493,6 @@ export default function CategoryModuleHub({
     }
     try {
       await deleteDoc(doc(db, 'category_products', p.id));
-      if (p.isPackage || p.categoryKey === 'package') {
-        deleteDoc(doc(db, 'product_bundles', `bundle_${p.id}`)).catch(() => {});
-      }
       showToast('success', `Deleted "${p.name}".`);
     } catch (err: any) {
       showToast('error', err?.message || 'Unable to delete product.');
@@ -781,43 +637,31 @@ export default function CategoryModuleHub({
 
                       {Array.isArray(p.includedItems) && p.includedItems.length > 0 && (
                         <div className="mt-2 space-y-1 border-t border-slate-100 pt-1.5">
-                          {hydratePackageInclusionsWithCatalogPrices(
-                            p.includedItems,
-                            allCatalogProducts
-                          ).map((inc, idx) => {
+                          {p.includedItems.map((inc, idx) => {
                             const incMeta = CATEGORY_MODULE_BY_KEY[inc.categoryKey] || meta;
-                            const divMeta =
-                              REVENUE_ACCOUNT_BY_DIVISION[
-                                normalizeRevenueDivision(inc.divisionCode, inc.categoryKey, inc.label)
-                              ];
                             return (
                               <div
                                 key={idx}
-                                className="flex items-center justify-between gap-2 text-xs text-slate-700"
+                                className="flex items-center gap-2 text-xs text-slate-700"
                               >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span
-                                    className={cn(
-                                      'h-5 w-5 rounded-md border flex items-center justify-center shrink-0',
-                                      CATEGORY_ICON_SURFACE[inc.categoryKey]
-                                    )}
-                                  >
-                                    <ItemDomainIcon
-                                      iconKey={inc.iconKey}
-                                      reiconName={inc.reiconName}
-                                      customIconSvg={inc.customIconSvg}
-                                      label={inc.label}
-                                      categoryKey={inc.categoryKey}
-                                      className="h-3 w-3"
-                                    />
-                                  </span>
-                                  <span className="truncate font-medium">{inc.label}</span>
-                                  <span className="text-[11px] text-slate-400 shrink-0">
-                                    ({incMeta.label} · {divMeta.accountCode})
-                                  </span>
-                                </div>
-                                <span className="text-[11px] font-semibold text-slate-900 tabular-nums shrink-0">
-                                  {formatIdr(inc.allocatedRevenue)}
+                                <span
+                                  className={cn(
+                                    'h-5 w-5 rounded-md border flex items-center justify-center shrink-0',
+                                    CATEGORY_ICON_SURFACE[inc.categoryKey]
+                                  )}
+                                >
+                                  <ItemDomainIcon
+                                    iconKey={inc.iconKey}
+                                    reiconName={inc.reiconName}
+                                    customIconSvg={inc.customIconSvg}
+                                    label={inc.label}
+                                    categoryKey={inc.categoryKey}
+                                    className="h-3 w-3"
+                                  />
+                                </span>
+                                <span className="truncate font-medium">{inc.label}</span>
+                                <span className="text-[11px] text-slate-400 shrink-0">
+                                  ({incMeta.label})
                                 </span>
                               </div>
                             );
@@ -1146,7 +990,7 @@ export default function CategoryModuleHub({
                       No products in this category yet. Use Add Manual below.
                     </p>
                   ) : (
-                    <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+                    <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
                       {pickableCatalogProducts.map((cp) => {
                         const cpMeta = CATEGORY_MODULE_BY_KEY[cp.categoryKey];
                         return (
@@ -1182,19 +1026,7 @@ export default function CategoryModuleHub({
                                 </p>
                               </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <div className="text-right tabular-nums">
-                                <p className="text-xs font-semibold text-slate-900">
-                                  {formatIdr(cp.publishedPrice)}
-                                </p>
-                                {cp.netAgentPrice > 0 && cp.netAgentPrice !== cp.publishedPrice && (
-                                  <p className="text-[10px] text-slate-400">
-                                    Agent {formatIdr(cp.netAgentPrice)}
-                                  </p>
-                                )}
-                              </div>
-                              <Plus className="h-3.5 w-3.5 text-[#0F766E] shrink-0" />
-                            </div>
+                            <Plus className="h-3.5 w-3.5 text-[#0F766E] shrink-0" />
                           </button>
                         );
                       })}
@@ -1204,7 +1036,7 @@ export default function CategoryModuleHub({
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-medium text-slate-700">
-                        Included ({prodInclusions.length}) · Itemized Revenue Split
+                        Included ({prodInclusions.length}) · Bundled in Package Price
                       </span>
                       <button
                         type="button"
@@ -1216,7 +1048,6 @@ export default function CategoryModuleHub({
                               categoryKey: 'tour',
                               divisionCode: '04',
                               allocatedRevenue: 0,
-                              qty: 1,
                               iconKey: 'tour',
                               reiconName: 'Compass',
                               customIconSvg: getDefaultSvgForCategory('tour').svg,
@@ -1232,236 +1063,122 @@ export default function CategoryModuleHub({
 
                     {prodInclusions.length === 0 ? (
                       <p className="text-xs text-slate-400 py-3 text-center border border-dashed border-slate-200 rounded-lg">
-                        Pick items above or click Add Manual. Item prices automatically populate &amp; feed Accounting revenue split.
+                        Pick items above or click Add Manual. All items are bundled under the single Package Rate.
                       </p>
                     ) : (
                       <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
-                        {prodInclusions.map((inc, idx) => {
-                          const divMeta =
-                            REVENUE_ACCOUNT_BY_DIVISION[
-                              normalizeRevenueDivision(inc.divisionCode, inc.categoryKey, inc.label)
-                            ];
-                          return (
-                            <div key={idx} className="p-2.5 space-y-2 bg-white">
-                              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  title="Change or upload icon"
-                                  onClick={() =>
-                                    setActiveInclusionIconIdx((cur) => (cur === idx ? null : idx))
-                                  }
-                                  className={cn(
-                                    'h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer transition-colors hover:border-[#0F766E]',
-                                    CATEGORY_ICON_SURFACE[inc.categoryKey]
-                                  )}
-                                >
-                                  <ItemDomainIcon
-                                    iconKey={inc.iconKey}
-                                    reiconName={inc.reiconName}
-                                    customIconSvg={inc.customIconSvg}
-                                    label={inc.label}
-                                    categoryKey={inc.categoryKey}
-                                    className="h-4 w-4"
-                                  />
-                                </button>
-
-                                <input
-                                  type="text"
-                                  value={inc.label}
-                                  onChange={(e) =>
-                                    setProdInclusions((prev) =>
-                                      prev.map((row, i) =>
-                                        i === idx ? { ...row, label: e.target.value } : row
-                                      )
-                                    )
-                                  }
-                                  placeholder="Item name (e.g. Return Boat)"
-                                  className="flex-1 min-w-[120px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
+                        {prodInclusions.map((inc, idx) => (
+                          <div key={idx} className="p-2.5 space-y-2 bg-white">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                title="Change or upload icon"
+                                onClick={() =>
+                                  setActiveInclusionIconIdx((cur) => (cur === idx ? null : idx))
+                                }
+                                className={cn(
+                                  'h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer transition-colors hover:border-[#0F766E]',
+                                  CATEGORY_ICON_SURFACE[inc.categoryKey]
+                                )}
+                              >
+                                <ItemDomainIcon
+                                  iconKey={inc.iconKey}
+                                  reiconName={inc.reiconName}
+                                  customIconSvg={inc.customIconSvg}
+                                  label={inc.label}
+                                  categoryKey={inc.categoryKey}
+                                  className="h-4 w-4"
                                 />
+                              </button>
 
-                                <select
-                                  value={inc.categoryKey}
-                                  onChange={(e) => {
-                                    const nextKey = e.target.value as CounterCategoryKey;
-                                    const nextMeta = CATEGORY_MODULE_BY_KEY[nextKey];
+                              <input
+                                type="text"
+                                value={inc.label}
+                                onChange={(e) =>
+                                  setProdInclusions((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, label: e.target.value } : row
+                                    )
+                                  )
+                                }
+                                placeholder="Item name (e.g. Return Boat)"
+                                className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
+                              />
+
+                              <select
+                                value={inc.categoryKey}
+                                onChange={(e) => {
+                                  const nextKey = e.target.value as CounterCategoryKey;
+                                  const nextMeta = CATEGORY_MODULE_BY_KEY[nextKey];
+                                  setProdInclusions((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx
+                                        ? {
+                                            ...row,
+                                            categoryKey: nextKey,
+                                            divisionCode: nextMeta.divisionCode,
+                                            iconKey: nextMeta.defaultIconKey,
+                                            reiconName: nextMeta.defaultReiconName,
+                                          }
+                                        : row
+                                    )
+                                  );
+                                }}
+                                className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-[#0F766E] cursor-pointer shrink-0"
+                              >
+                                {COUNTER_CATEGORY_MODULES.map((m) => (
+                                  <option key={m.key} value={m.key}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <button
+                                type="button"
+                                title="Remove item"
+                                onClick={() => {
+                                  setProdInclusions((prev) => prev.filter((_, i) => i !== idx));
+                                  setActiveInclusionIconIdx(null);
+                                }}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+
+                            {activeInclusionIconIdx === idx && (
+                              <div className="pt-1">
+                                <ReiconPicker
+                                  compact
+                                  categoryKey={inc.categoryKey}
+                                  iconKey={
+                                    inc.iconKey ||
+                                    CATEGORY_MODULE_BY_KEY[inc.categoryKey]?.defaultIconKey ||
+                                    'tour'
+                                  }
+                                  reiconName={inc.reiconName}
+                                  iconWeight={inc.iconWeight}
+                                  customIconSvg={inc.customIconSvg}
+                                  onChange={(next) => {
                                     setProdInclusions((prev) =>
                                       prev.map((row, i) =>
                                         i === idx
                                           ? {
                                               ...row,
-                                              categoryKey: nextKey,
-                                              divisionCode: nextMeta.divisionCode,
-                                              iconKey: nextMeta.defaultIconKey,
-                                              reiconName: nextMeta.defaultReiconName,
+                                              iconKey: next.iconKey,
+                                              reiconName: next.reiconName,
+                                              iconWeight: next.iconWeight,
+                                              customIconSvg: next.customIconSvg,
                                             }
                                           : row
                                       )
                                     );
                                   }}
-                                  className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 outline-none focus:border-[#0F766E] cursor-pointer shrink-0"
-                                >
-                                  {COUNTER_CATEGORY_MODULES.map((m) => (
-                                    <option key={m.key} value={m.key}>
-                                      {m.label}
-                                    </option>
-                                  ))}
-                                </select>
-
-                                <div className="relative w-32 shrink-0">
-                                  <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
-                                    Rp
-                                  </span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    value={inc.allocatedRevenue}
-                                    onChange={(e) => {
-                                      const nextVal = Math.max(0, Math.round(Number(e.target.value) || 0));
-                                      const nextList = prodInclusions.map((row, i) =>
-                                        i === idx ? { ...row, allocatedRevenue: nextVal } : row
-                                      );
-                                      setProdInclusions(nextList);
-                                      syncPackageTotalsFromInclusions(nextList, false, prodInclusions);
-                                    }}
-                                    title={`Allocated item price for ${divMeta.accountCode} (${divMeta.shortLabel})`}
-                                    placeholder="Item Price"
-                                    className="w-full rounded-lg border border-slate-200 bg-white pl-7 pr-2 py-1.5 text-xs font-semibold text-slate-900 text-right tabular-nums outline-none focus:border-[#0F766E]"
-                                  />
-                                </div>
-
-                                <button
-                                  type="button"
-                                  title="Remove item"
-                                  onClick={() => {
-                                    const nextList = prodInclusions.filter((_, i) => i !== idx);
-                                    setProdInclusions(nextList);
-                                    syncPackageTotalsFromInclusions(nextList, false, prodInclusions);
-                                    setActiveInclusionIconIdx(null);
-                                  }}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                />
                               </div>
-
-                              <div className="flex items-center justify-between text-[10px] text-slate-400 pl-10 tabular-nums">
-                                <span>
-                                  Accounting COA: <strong className="text-slate-600 font-mono">{divMeta.accountCode}</strong> · {divMeta.accountName}
-                                </span>
-                                {typeof inc.unitPublishedPrice === 'number' &&
-                                  inc.unitPublishedPrice > 0 &&
-                                  inc.unitPublishedPrice !== inc.allocatedRevenue && (
-                                    <span>Catalog: {formatIdr(inc.unitPublishedPrice)}</span>
-                                  )}
-                              </div>
-
-                              {activeInclusionIconIdx === idx && (
-                                <div className="pt-1">
-                                  <ReiconPicker
-                                    compact
-                                    categoryKey={inc.categoryKey}
-                                    iconKey={
-                                      inc.iconKey ||
-                                      CATEGORY_MODULE_BY_KEY[inc.categoryKey]?.defaultIconKey ||
-                                      'tour'
-                                    }
-                                    reiconName={inc.reiconName}
-                                    iconWeight={inc.iconWeight}
-                                    customIconSvg={inc.customIconSvg}
-                                    onChange={(next) => {
-                                      setProdInclusions((prev) =>
-                                        prev.map((row, i) =>
-                                          i === idx
-                                            ? {
-                                                ...row,
-                                                iconKey: next.iconKey,
-                                                reiconName: next.reiconName,
-                                                iconWeight: next.iconWeight,
-                                                customIconSvg: next.customIconSvg,
-                                              }
-                                            : row
-                                        )
-                                      );
-                                    }}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Live Item Pricing vs Package Rate Reconciliation Bar */}
-                    {prodInclusions.length > 0 && (
-                      <div className="rounded-xl border border-slate-200 bg-[#FAF9F6] p-3 space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div className="tabular-nums">
-                            <span className="text-slate-500">Items Sum: </span>
-                            <span
-                              className={cn(
-                                'font-bold',
-                                Math.abs(
-                                  packageItemsSummary.totalItemsIDR -
-                                    Math.max(0, Math.round(Number(prodPublishedPrice) || 0))
-                                ) <= 1
-                                  ? 'text-emerald-700'
-                                  : 'text-amber-700'
-                              )}
-                            >
-                              {formatIdr(packageItemsSummary.totalItemsIDR)}
-                            </span>
-                            <span className="text-slate-400 mx-1.5">vs</span>
-                            <span className="text-slate-500">Package Rate: </span>
-                            <span className="font-bold text-slate-900">
-                              {formatIdr(Math.max(0, Math.round(Number(prodPublishedPrice) || 0)))}
-                            </span>
+                            )}
                           </div>
-                          {Math.abs(
-                            packageItemsSummary.totalItemsIDR -
-                              Math.max(0, Math.round(Number(prodPublishedPrice) || 0))
-                          ) > 1 && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => syncPackageTotalsFromInclusions(prodInclusions, true)}
-                                className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
-                              >
-                                Set Package = Items Sum
-                              </button>
-                              {Math.max(0, Math.round(Number(prodPublishedPrice) || 0)) > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={handleDistributePackageRateToItems}
-                                  className="px-2 py-1 rounded-md border border-[#0F766E]/30 bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[11px] font-semibold text-[#0F766E] cursor-pointer"
-                                >
-                                  Split Package Rate to Items
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1.5 border-t border-slate-200/70">
-                          {(['01', '02', '03', '04'] as const).map((div) => {
-                            const revMeta = REVENUE_ACCOUNT_BY_DIVISION[div];
-                            const amt = packageItemsSummary.byDivision[div] || 0;
-                            return (
-                              <div key={div} className="text-[11px] tabular-nums">
-                                <p className="text-slate-400 truncate">
-                                  {revMeta.accountCode} · {revMeta.shortLabel}
-                                </p>
-                                <p
-                                  className={cn(
-                                    'font-semibold',
-                                    amt > 0 ? 'text-slate-900' : 'text-slate-300'
-                                  )}
-                                >
-                                  {formatIdr(amt)}
-                                </p>
-                              </div>
-                            );
-                          })}
-                        </div>
+                        ))}
                       </div>
                     )}
                   </div>

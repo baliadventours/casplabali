@@ -1006,9 +1006,10 @@ export default function RedeemTopUpStation({
         1,
         resolvedPackageData.bundledItems.filter((i) => i.source !== 'pos_addon').length
       );
+      // Bundled package items carry 0 independent item price (full package price is recorded once on the booking)
       const allocatedRevenue = isPosAddon
         ? Math.round(Number(item.allocatedRevenue || item.pointsPaid || 0))
-        : Math.round(Number(item.allocatedRevenue || perBandValue / pkgCount || 0));
+        : 0;
 
       await addDoc(collection(db, 'rfid_logs'), {
         uid: attachedBand.uid,

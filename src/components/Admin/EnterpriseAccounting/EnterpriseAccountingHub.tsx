@@ -33,24 +33,7 @@ import {
 import AccountingSectionCore from './AccountingSectionCore';
 import AccountingSectionTrade from './AccountingSectionTrade';
 import AccountingSectionOpsTax from './AccountingSectionOpsTax';
-import { CategoryProductDoc } from '../../../lib/categoryModules';
-import { ProductBundleDoc } from '../../../lib/erpBlueprintEngine';
-import {
-  resolveBookingRevenueSplit,
-  RevenueDivisionCode,
-} from '../../../lib/packageAccounting';
-
-export interface ItemizedRevenueBreakdownRow {
-  key: string;
-  label: string;
-  divisionCode: RevenueDivisionCode;
-  accountCode: string;
-  accountName: string;
-  totalAllocatedIDR: number;
-  bookingCount: number;
-  totalQty: number;
-  packages: string[];
-}
+import { resolveBookingDivisionCode } from '../../../lib/bookingPayment';
 
 interface EnterpriseAccountingHubProps {
   activeSection: AccountingSectionId;
@@ -84,8 +67,6 @@ export default function EnterpriseAccountingHub({
   const [inventoryItems, setInventoryItems] = useState<InventoryItemDoc[]>([]);
   const [inventoryMoves, setInventoryMoves] = useState<InventoryMoveDoc[]>([]);
   const [taxRecords, setTaxRecords] = useState<TaxRecordDoc[]>([]);
-  const [categoryProducts, setCategoryProducts] = useState<CategoryProductDoc[]>([]);
-  const [productBundles, setProductBundles] = useState<ProductBundleDoc[]>([]);
   const [settings, setSettings] = useState<AccountingSettingsDoc>(DEFAULT_ACCOUNTING_SETTINGS);
   const [showResetModal, setShowResetModal] = useState(false);
   const [resettingToZero, setResettingToZero] = useState(false);
@@ -240,20 +221,6 @@ export default function EnterpriseAccountingHub({
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'category_products'), limit(300)),
-        (snap) => setCategoryProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as CategoryProductDoc))),
-        () => {}
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'product_bundles'), limit(150)),
-        (snap) => setProductBundles(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as ProductBundleDoc))),
-        () => {}
-      )
-    );
-    unsubs.push(
-      onSnapshot(
         doc(db, 'accounting_settings', 'primary'),
         (snap) => {
           if (snap.exists()) {
@@ -290,59 +257,8 @@ export default function EnterpriseAccountingHub({
     return Array.from(byCode.values());
   }, [customCurrencies]);
 
-  // Index active post-reset bookings by ID for fast lookup & itemized revenue split
-  const activeBookings = useMemo(
-    () =>
-      bookings.filter(
-        (b) =>
-          b.status !== 'cancelled' && !isBookingBeforeLedgerReset(b, settings.ledgerResetAt)
-      ),
-    [bookings, settings.ledgerResetAt]
-  );
-
-  const activeBookingsById = useMemo(() => {
-    const map = new Map<string, Booking>();
-    activeBookings.forEach((b) => map.set(b.id, b));
-    return map;
-  }, [activeBookings]);
-
-  // Itemized per-product / per-package-item revenue breakdown across all active bookings
-  const itemizedRevenueRows = useMemo<ItemizedRevenueBreakdownRow[]>(() => {
-    const map = new Map<string, ItemizedRevenueBreakdownRow>();
-    activeBookings.forEach((b) => {
-      const amt = Number(b.totalAmount || (b as any).totalPrice || 0);
-      if (amt <= 0) return;
-      const split = resolveBookingRevenueSplit(b, amt, categoryProducts, productBundles);
-      split.items.forEach((it) => {
-        if (it.allocatedIDR <= 0) return;
-        const key = `${it.divisionCode}::${it.label.trim().toLowerCase()}`;
-        const existing = map.get(key);
-        if (existing) {
-          existing.totalAllocatedIDR += it.allocatedIDR;
-          existing.bookingCount += 1;
-          existing.totalQty += it.quantity;
-          if (it.fromPackageName && !existing.packages.includes(it.fromPackageName)) {
-            existing.packages.push(it.fromPackageName);
-          }
-        } else {
-          map.set(key, {
-            key,
-            label: it.label,
-            divisionCode: it.divisionCode,
-            accountCode: it.accountCode,
-            accountName: it.accountName,
-            totalAllocatedIDR: it.allocatedIDR,
-            bookingCount: 1,
-            totalQty: it.quantity,
-            packages: it.fromPackageName ? [it.fromPackageName] : [],
-          });
-        }
-      });
-    });
-    return Array.from(map.values()).sort((a, b) => b.totalAllocatedIDR - a.totalAllocatedIDR);
-  }, [activeBookings, categoryProducts, productBundles]);
-
-  // Compute live account balances from opening balances + posted journals + itemized booking splits
+  // Compute live account balances from opening balances + posted journals + confirmed bookings
+  // Bundled packages are recorded as one single package price (no independent per-item split).
   const accountBalances = useMemo(() => {
     const bal: Record<string, number> = {};
     coaAccounts.forEach((a) => {
@@ -358,17 +274,27 @@ export default function EnterpriseAccountingHub({
       }
     });
 
-    // Fold active bookings (post-reset and without posted journals) split across individual item COA accounts
-    activeBookings
-      .filter((b) => !journalBookingIds.has(b.id))
+    // Fold active bookings (post-reset and without posted journals) as one single package/service price
+    bookings
+      .filter(
+        (b) =>
+          b.status !== 'cancelled' &&
+          !journalBookingIds.has(b.id) &&
+          !isBookingBeforeLedgerReset(b, settings.ledgerResetAt)
+      )
       .forEach((b) => {
         const amt = Number(b.totalAmount || (b as any).totalPrice || 0);
         if (amt <= 0) return;
-
-        const split = resolveBookingRevenueSplit(b, amt, categoryProducts, productBundles);
-        split.byDivision.forEach((divLine) => {
-          bal[divLine.accountCode] = (bal[divLine.accountCode] || 0) + divLine.amountIDR;
-        });
+        const divCode = resolveBookingDivisionCode(b);
+        const revCode =
+          divCode === '01'
+            ? '4-01-01'
+            : divCode === '02'
+            ? '4-02-01'
+            : divCode === '03'
+            ? '4-03-01'
+            : '4-04-01';
+        bal[revCode] = (bal[revCode] || 0) + amt;
 
         const paidAmt = Math.min(amt, Math.max(0, Number(b.paidAmount || 0)));
         if (b.paymentStatus === 'paid') {
@@ -389,44 +315,12 @@ export default function EnterpriseAccountingHub({
         }
       });
 
-    // Fold posted double-entry journals (auto-reallocate legacy single-line package invoice journals across item divisions)
+    // Fold posted double-entry journals (skip legacy per-item PACKAGE_REDEEM_FINAL journals to avoid double counting bundled items)
     journals.forEach((j: any) => {
-      const lines = Array.isArray(j.lines) ? j.lines : [];
-      const linkedBookingId =
-        j.bookingId ||
-        (typeof j.id === 'string' && j.id.startsWith('je_inv_')
-          ? j.id.slice('je_inv_'.length)
-          : '');
-      const linkedBooking = linkedBookingId ? activeBookingsById.get(String(linkedBookingId)) : undefined;
-      const revCreditLines = lines.filter(
-        (ln: any) => String(ln.accountCode || '').startsWith('4-') && Number(ln.credit || 0) > 0
-      );
-
-      let legacySplitOverride: ReturnType<typeof resolveBookingRevenueSplit> | null = null;
-      if (linkedBooking && revCreditLines.length === 1) {
-        const singleCredit = Math.round(Number(revCreditLines[0].credit || 0));
-        const candidate = resolveBookingRevenueSplit(
-          linkedBooking,
-          singleCredit,
-          categoryProducts,
-          productBundles
-        );
-        if (candidate.byDivision.length > 1) {
-          legacySplitOverride = candidate;
-        }
+      if (j.source === 'PACKAGE_REDEEM_FINAL' || j.sourceModule === 'PACKAGE_REDEEM_FINAL') {
+        return;
       }
-
-      lines.forEach((ln: any) => {
-        if (
-          legacySplitOverride &&
-          String(ln.accountCode || '').startsWith('4-') &&
-          Number(ln.credit || 0) > 0
-        ) {
-          legacySplitOverride.byDivision.forEach((divLine) => {
-            bal[divLine.accountCode] = (bal[divLine.accountCode] || 0) + divLine.amountIDR;
-          });
-          return;
-        }
+      (j.lines || []).forEach((ln: any) => {
         const acc = coaAccounts.find((a) => a.code === ln.accountCode);
         const isDebitNormal =
           !acc || acc.category === 'ASSET' || acc.category === 'COGS' || acc.category === 'EXPENSE';
@@ -438,7 +332,7 @@ export default function EnterpriseAccountingHub({
     });
 
     return bal;
-  }, [coaAccounts, activeBookings, activeBookingsById, journals, categoryProducts, productBundles]);
+  }, [coaAccounts, bookings, journals, settings.ledgerResetAt]);
 
   const financialTotals = useMemo(() => {
     const cashAndBankIDR =
@@ -564,7 +458,6 @@ export default function EnterpriseAccountingHub({
           taxRecords={taxRecords}
           settings={settings}
           financialTotals={financialTotals}
-          itemizedRevenueRows={itemizedRevenueRows}
           canDirectDelete={allowDirectDelete}
           onDeleteRecord={handleDeleteRecord}
           onNotify={handleNotify}
@@ -600,7 +493,6 @@ export default function EnterpriseAccountingHub({
           taxRecords={taxRecords}
           settings={settings}
           financialTotals={financialTotals}
-          itemizedRevenueRows={itemizedRevenueRows}
           canDirectDelete={allowDirectDelete}
           isSuperAdmin={isSuperAdmin}
           onDeleteRecord={handleDeleteRecord}

@@ -45,8 +45,6 @@ import {
   TradeDocumentDoc,
 } from './accountingSchema';
 
-import type { ItemizedRevenueBreakdownRow } from './EnterpriseAccountingHub';
-
 export interface OpsTaxSectionProps {
   section: 'acc-inventory' | 'acc-fixed-assets' | 'acc-tax' | 'acc-reports' | 'acc-settings';
   coaAccounts: CoaAccountDoc[];
@@ -73,7 +71,6 @@ export interface OpsTaxSectionProps {
     netProfitIDR: number;
     nfcLiabilityIDR: number;
   };
-  itemizedRevenueRows?: ItemizedRevenueBreakdownRow[];
   canDirectDelete: boolean;
   isSuperAdmin?: boolean;
   onDeleteRecord?: (targetCollection: string, targetId: string, targetLabel: string) => void;
@@ -94,7 +91,6 @@ export default function AccountingSectionOpsTax({
   taxRecords,
   settings,
   financialTotals,
-  itemizedRevenueRows = [],
   canDirectDelete,
   isSuperAdmin = false,
   onDeleteRecord,
@@ -1194,27 +1190,26 @@ export default function AccountingSectionOpsTax({
         )}
 
         {repTab === 'operational' && (
-          <div className="space-y-5">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 space-y-3">
-                <h3 className="text-sm font-bold text-slate-950">Profitability by Business Division</h3>
-                <div className="divide-y divide-[#F0EFE9] text-sm">
-                  {divisionStats.map((d) => (
-                    <div key={d.div} className="py-2.5 flex items-center justify-between gap-2">
-                      <div>
-                        <p className="font-semibold text-slate-950">{d.label}</p>
-                        <p className="text-xs text-slate-500 tabular-nums">
-                          Rev {formatIdr(d.rev)} · COGS {formatIdr(d.cogs)}
-                        </p>
-                      </div>
-                      <span className="font-bold text-[#0F766E] tabular-nums">{formatIdr(d.profit)}</span>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-950">Profitability by Business Division</h3>
+              <div className="divide-y divide-[#F0EFE9] text-sm">
+                {divisionStats.map((d) => (
+                  <div key={d.div} className="py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-slate-950">{d.label}</p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        Rev {formatIdr(d.rev)} · COGS {formatIdr(d.cogs)}
+                      </p>
                     </div>
-                  ))}
-                </div>
+                    <span className="font-bold text-[#0F766E] tabular-nums">{formatIdr(d.profit)}</span>
+                  </div>
+                ))}
               </div>
+            </div>
 
-              <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 space-y-3">
-                <h3 className="text-sm font-bold text-slate-950">AR / AP Aging Summary</h3>
+            <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-950">AR / AP Aging Summary</h3>
               <div className="divide-y divide-[#F0EFE9] text-sm tabular-nums">
                 <div className="py-2.5 flex justify-between">
                   <span className="text-slate-600">Open Sales Invoices (AR)</span>
@@ -1235,61 +1230,6 @@ export default function AccountingSectionOpsTax({
                   <span className="font-bold text-[#0F766E]">{formatIdr(financialTotals.nfcLiabilityIDR)}</span>
                 </div>
               </div>
-            </div>
-            </div>
-
-            <div className="bg-white border border-[#EBE9E2] rounded-2xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-[#EBE9E2] bg-[#FAF9F6] flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-950">
-                    Itemized Revenue Allocation (By Individual Package Item &amp; Service)
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Breaks down every package booking into individual Boat, F&amp;B, Watersport, and Tour revenue lines.
-                  </p>
-                </div>
-                <span className="text-xs font-bold text-[#0F766E] tabular-nums">
-                  {formatIdr(itemizedRevenueRows.reduce((s, r) => s + r.totalAllocatedIDR, 0))}
-                </span>
-              </div>
-              {itemizedRevenueRows.length === 0 ? (
-                <p className="p-6 text-center text-xs text-slate-500">
-                  No itemized booking revenue recorded yet.
-                </p>
-              ) : (
-                <div className="divide-y divide-[#F0EFE9]">
-                  <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-5 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-slate-50">
-                    <div className="col-span-5">Item / Service</div>
-                    <div className="col-span-2">COA Account</div>
-                    <div className="col-span-2 text-right">Qty / Bookings</div>
-                    <div className="col-span-3 text-right">Allocated Revenue</div>
-                  </div>
-                  {itemizedRevenueRows.map((row) => (
-                    <div
-                      key={row.key}
-                      className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 sm:gap-2 px-5 py-3 text-xs items-center"
-                    >
-                      <div className="sm:col-span-5 min-w-0">
-                        <p className="font-semibold text-slate-950 truncate">{row.label}</p>
-                        {row.packages.length > 0 && (
-                          <p className="text-[11px] text-slate-500 truncate">
-                            Package: {row.packages.join(', ')}
-                          </p>
-                        )}
-                      </div>
-                      <div className="sm:col-span-2 font-mono text-slate-700">
-                        {row.accountCode} · Div {row.divisionCode}
-                      </div>
-                      <div className="sm:col-span-2 sm:text-right text-slate-600 tabular-nums">
-                        {row.totalQty}x ({row.bookingCount} bkg)
-                      </div>
-                      <div className="sm:col-span-3 sm:text-right font-bold text-slate-950 tabular-nums">
-                        {formatIdr(row.totalAllocatedIDR)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
         )}

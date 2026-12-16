@@ -44,8 +44,6 @@ import {
   TradeDocumentDoc,
 } from './accountingSchema';
 
-import type { ItemizedRevenueBreakdownRow } from './EnterpriseAccountingHub';
-
 export interface CoreSectionProps {
   section: 'acc-dashboard' | 'acc-gl' | 'acc-cashbank';
   coaAccounts: CoaAccountDoc[];
@@ -73,7 +71,6 @@ export interface CoreSectionProps {
     netProfitIDR: number;
     nfcLiabilityIDR: number;
   };
-  itemizedRevenueRows?: ItemizedRevenueBreakdownRow[];
   canDirectDelete?: boolean;
   onDeleteRecord?: (targetCollection: string, targetId: string, targetLabel: string) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
@@ -92,7 +89,6 @@ export default function AccountingSectionCore({
   taxRecords,
   settings,
   financialTotals,
-  itemizedRevenueRows = [],
   canDirectDelete = false,
   onDeleteRecord,
   onNotify,
@@ -748,68 +744,6 @@ export default function AccountingSectionCore({
                   </div>
                 )}
               </div>
-            </div>
-
-            {/* Itemized Revenue by Division & Package Components */}
-            <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-950">
-                    Itemized Revenue Allocation (Packages &amp; Single Services)
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Every multi-item package splits automatically into Boat, F&amp;B, Watersport, and Tour COA accounts by each item&apos;s price.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigateSection('acc-reports')}
-                  className="text-xs font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Division Reports</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                {[
-                  { code: '4-01-01', label: 'Div 01 · Boat' },
-                  { code: '4-02-01', label: 'Div 02 · F&B / Restaurant' },
-                  { code: '4-03-01', label: 'Div 03 · Watersport' },
-                  { code: '4-04-01', label: 'Div 04 · Tour' },
-                ].map((d) => (
-                  <div key={d.code} className="rounded-xl border border-[#EBE9E2] bg-[#FAF9F6] px-3.5 py-2.5">
-                    <p className="text-[11px] font-medium text-slate-500 truncate">{d.label}</p>
-                    <p className="text-sm font-bold text-slate-950 tabular-nums mt-0.5">
-                      {formatIdr(Math.max(0, accountBalances[d.code] || 0))}
-                    </p>
-                    <p className="text-[10px] font-mono text-slate-400">{d.code}</p>
-                  </div>
-                ))}
-              </div>
-
-              {itemizedRevenueRows.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">
-                  No itemized booking revenue recorded yet.
-                </p>
-              ) : (
-                <div className="divide-y divide-[#F0EFE9]">
-                  {itemizedRevenueRows.slice(0, 10).map((row) => (
-                    <div key={row.key} className="py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-950 truncate">{row.label}</p>
-                        <p className="text-[11px] text-slate-500 truncate tabular-nums">
-                          <span className="font-mono text-[#0F766E]">{row.accountCode}</span> · Div {row.divisionCode} · {row.totalQty}x across {row.bookingCount} booking{row.bookingCount > 1 ? 's' : ''}
-                          {row.packages.length > 0 ? ` · From: ${row.packages.join(', ')}` : ''}
-                        </p>
-                      </div>
-                      <span className="text-xs font-bold text-slate-950 tabular-nums shrink-0">
-                        {formatIdr(row.totalAllocatedIDR)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
         )}
