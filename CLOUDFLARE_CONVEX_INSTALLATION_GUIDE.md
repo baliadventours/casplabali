@@ -189,7 +189,7 @@ When setting up **Workers & Pages -> Create -> Connect to Git (`baliadventours/c
    - **Meta WABA / OpenWA Webhook**: Point to `https://<your-domain>/api/whatsapp/webhook`.
 4. **Verify Connection Endpoints**:
    - Visit `https://<your-worker-url>/api/health` -> should show `"database": "convex"` and `"convexStatus": "connected"`.
-   - Visit `https://<your-worker-url>/api/runtime-config` -> verify `"convexUrl"` is populated (if blank, add `CONVEX_URL` or `VITE_CONVEX_URL` in Cloudflare Worker **Settings -> Variables and Secrets**).
+   - Visit `https://<your-worker-url>/api/runtime-config` -> verify `"convexUrl"` is populated (if blank or `"convexStatus": "missing"`, add `CONVEX_URL` and `CONVEX_SITE_URL` in Cloudflare Worker **Settings -> Variables and Secrets** — `wrangler.toml` has `keep_vars = true` so dashboard variables persist across Git deploys).
 5. **Verify Boss Backup Endpoint**:
    Log in as Boss (`baliadventours@gmail.com`) and test `/api/admin/backup` or the Admin Settings backup console.
 
