@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Play,
   Plus,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -31,12 +30,14 @@ import {
   getDivisionAssetAccounts,
   roundMoney,
   runMonthlyDepreciationBatch,
-  seedStarterFixedAssets,
   todayLocalYmd,
 } from '../../lib/erpBlueprintEngine';
 
+import type { DeleteRequestTarget } from './DeleteRequestModal';
+
 export interface FixedAssetsDepreciationProps {
   canDirectDelete?: boolean;
+  onRequestDelete?: (target: DeleteRequestTarget) => void;
 }
 
 function formatIdr(amount: number): string {
@@ -45,6 +46,7 @@ function formatIdr(amount: number): string {
 
 export const FixedAssetsDepreciation: React.FC<FixedAssetsDepreciationProps> = ({
   canDirectDelete = false,
+  onRequestDelete,
 }) => {
   const [assets, setAssets] = useState<FixedAssetDoc[]>([]);
   const [divisionFilter, setDivisionFilter] = useState<'ALL' | DivisionCode>('ALL');
@@ -133,22 +135,6 @@ export const FixedAssetsDepreciation: React.FC<FixedAssetsDepreciationProps> = (
     };
   }, [assets, periodMonth]);
 
-  const handleSeedAssets = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const count = await seedStarterFixedAssets();
-      setNotice({
-        type: 'success',
-        text: `Loaded ${count} starter fixed assets across Boat, Restoran, Watersport, and Tour divisions.`,
-      });
-    } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || 'Failed to load starter fixed assets.' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleCreateAsset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
@@ -226,17 +212,6 @@ export const FixedAssetsDepreciation: React.FC<FixedAssetsDepreciationProps> = (
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {assets.length === 0 && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleSeedAssets}
-              className="px-3.5 py-2 rounded-xl bg-white border border-[#E2E0D8] hover:border-slate-300 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[#0F766E]" />
-              <span>Load Starter Assets</span>
-            </button>
-          )}
           <input
             type="month"
             value={periodMonth}
@@ -546,19 +521,35 @@ export const FixedAssetsDepreciation: React.FC<FixedAssetsDepreciationProps> = (
                           ? `Posted ${periodMonth}`
                           : 'Pending'}
                     </span>
-                    {canDirectDelete && (
+                    {(canDirectDelete || onRequestDelete) && (
                       <button
                         type="button"
-                        onClick={() =>
-                          a.status === 'ACTIVE'
-                            ? updateDoc(doc(db, 'fixed_assets', a.id), {
-                                status: 'DISPOSED',
-                                updatedAt: serverTimestamp(),
-                              })
-                            : deleteDoc(doc(db, 'fixed_assets', a.id))
-                        }
+                        onClick={() => {
+                          if (!canDirectDelete) {
+                            onRequestDelete?.({
+                              targetCollection: 'fixed_assets',
+                              targetId: a.id,
+                              targetLabel: `Fixed Asset ${a.assetCode} — ${a.name}`,
+                            });
+                            return;
+                          }
+                          if (a.status === 'ACTIVE') {
+                            updateDoc(doc(db, 'fixed_assets', a.id), {
+                              status: 'DISPOSED',
+                              updatedAt: serverTimestamp(),
+                            });
+                          } else {
+                            deleteDoc(doc(db, 'fixed_assets', a.id));
+                          }
+                        }}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 cursor-pointer"
-                        title={a.status === 'ACTIVE' ? 'Mark Disposed' : 'Delete Record'}
+                        title={
+                          !canDirectDelete
+                            ? 'Request Manager Approval to Delete Asset'
+                            : a.status === 'ACTIVE'
+                              ? 'Mark Disposed'
+                              : 'Delete Record'
+                        }
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>

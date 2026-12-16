@@ -1,207 +1,224 @@
-# Graph Report - Bali Adventours Codebase (2026-11-18)
+# Graph Report - Bali Adventours Codebase (2026-12-14)
 
 ## Corpus Check
-- **Total Source Files Indexed**: 124
-- **Total Lines of Code**: 70,853
-- **Total Graph Nodes**: 900 (122 components, 423 functions, 153 interfaces, 53 Firestore collections)
-- **Total Graph Edges**: 1449 (100% AST-extracted with exact `L<start>-L<end>` line spans)
+- **Total Source Files Indexed**: 181
+- **Total Lines of Code**: 135,138
+- **Total Graph Nodes**: 1669 (165 components, 870 functions, 355 interfaces, 70 Firestore collections)
+- **Total Graph Edges**: 2751 (100% AST-extracted with exact `L<start>-L<end>` line spans)
 
 ## Summary
 - **Token Reduction Strategy**: Instead of scanning multi-thousand-line files like `src/pages/Admin.tsx` or `src/pages/Checkout.tsx`, read this report or `graphify-out/wiki/index.md` to jump directly to exact `L<start>-L<end>` line ranges.
 - **Product Verticals**: Supports 5 full-stack sellable product categories: **Tours** (`tours`), **Activities** (`activities`), **Meals** (`meals`), **Rentals** (`rentals`), and **Merchandise** (`merchandise`), all synced to `Checkout.tsx`, `InventoryManager.tsx`, and the double-entry accounting ledger (`PluginContext.tsx`).
 
 ## God Nodes (Most Connected Abstractions)
-1. `src/types.ts` (file) — **100 connections** | `src/types.ts` `L1-L754`
-2. `src/lib/firebase.ts` (file) — **69 connections** | `src/lib/firebase.ts` `L1-L73`
-3. `src/lib/utils.ts` (file) — **64 connections** | `src/lib/utils.ts` `L1-L269`
-4. `Admin` (component) — **54 connections** | `src/pages/Admin.tsx` `L5200-L12307`
-5. `src/pages/Admin.tsx` (file) — **52 connections** | `src/pages/Admin.tsx` `L1-L12308`
-6. `firestore:bookings` (collection) — **50 connections** | `firestore.rules` 
-7. `src/plugins/PluginContext.tsx` (file) — **32 connections** | `src/plugins/PluginContext.tsx` `L1-L1106`
-8. `src/lib/SettingsContext.tsx` (file) — **31 connections** | `src/lib/SettingsContext.tsx` `L1-L119`
-9. `server.ts` (file) — **30 connections** | `server.ts` `L1-L3598`
-10. `firestore:tours` (collection) — **27 connections** | `firestore.rules` 
-11. `firestore:users` (collection) — **25 connections** | `firestore.rules` 
-12. `src/components/Admin/Accounting/accountingTypes.ts` (file) — **22 connections** | `src/components/Admin/Accounting/accountingTypes.ts` `L1-L208`
-13. `InventoryManager` (component) — **22 connections** | `src/components/Admin/InventoryManager.tsx` `L205-L2628`
-14. `AccountingPlugin` (component) — **21 connections** | `src/plugins/AccountingPlugin.tsx` `L186-L957`
-15. `firestore:rfid_wristbands` (collection) — **20 connections** | `firestore.rules` 
+1. `src/types.ts` (file) — **139 connections** | `src/types.ts` `L1-L979`
+2. `src/lib/firebase.ts` (file) — **109 connections** | `src/lib/firebase.ts` `L1-L142`
+3. `src/lib/utils.ts` (file) — **91 connections** | `src/lib/utils.ts` `L1-L269`
+4. `src/pages/Admin.tsx` (file) — **80 connections** | `src/pages/Admin.tsx` `L1-L11966`
+5. `src/components/Admin/nfcHubHelpers.ts` (file) — **74 connections** | `src/components/Admin/nfcHubHelpers.ts` `L1-L1176`
+6. `firestore:bookings` (collection) — **71 connections** | `firestore.rules` 
+7. `src/plugins/PluginContext.tsx` (file) — **62 connections** | `src/plugins/PluginContext.tsx` `L1-L2732`
+8. `src/lib/rbac.ts` (file) — **57 connections** | `src/lib/rbac.ts` `L1-L1115`
+9. `Admin` (component) — **57 connections** | `src/pages/Admin.tsx` `L5446-L11965`
+10. `firestore:rfid_wristbands` (collection) — **54 connections** | `firestore.rules` 
+11. `src/lib/nfcEngine.ts` (file) — **43 connections** | `src/lib/nfcEngine.ts` `L1-L770`
+12. `src/lib/erpBlueprintEngine.ts` (file) — **39 connections** | `src/lib/erpBlueprintEngine.ts` `L1-L1037`
+13. `src/lib/commissionEngine.ts` (file) — **38 connections** | `src/lib/commissionEngine.ts` `L1-L745`
+14. `src/plugins/AccountingPlugin.tsx` (file) — **36 connections** | `src/plugins/AccountingPlugin.tsx` `L1-L1662`
+15. `server.ts` (file) — **35 connections** | `server.ts` `L1-L3741`
 
 ## Community Hubs
-### Community 0: Core & Entry Points (86 nodes, 4 files)
-- `server.ts` (L1-L3598, 30 edges)
-- `src/App.tsx` (L1-L227, 16 edges)
-- `src/main.tsx` (L1-L27, 0 edges)
-- `src/types.ts` (L1-L754, 100 edges)
-### Community 1: Public Storefront & Catalog (Tours, Activities, Meals, Rentals, Merch) (101 nodes, 25 files)
+### Community 0: Core & Entry Points (101 nodes, 4 files)
+- `server.ts` (L1-L3741, 35 edges)
+- `src/App.tsx` (L1-L241, 17 edges)
+- `src/main.tsx` (L1-L31, 0 edges)
+- `src/types.ts` (L1-L979, 139 edges)
+### Community 1: Public Storefront & Catalog (Tours, Activities, Meals, Rentals, Merch) (131 nodes, 28 files)
 - `src/pages/AIHub.tsx` (L1-L587, 7 edges)
 - `src/pages/AIPlanner.tsx` (L1-L1198, 5 edges)
-- `src/pages/About.tsx` (L1-L372, 4 edges)
+- `src/pages/About.tsx` (L1-L371, 4 edges)
 - `src/pages/Activities.tsx` (L1-L19, 2 edges)
-- `src/pages/Auth.tsx` (L1-L446, 5 edges)
-- `src/pages/BlogArchive.tsx` (L1-L315, 6 edges)
+- `src/pages/Auth.tsx` (L1-L480, 8 edges)
+- `src/pages/BlogArchive.tsx` (L1-L314, 6 edges)
 - `src/pages/BlogPostDetail.tsx` (L1-L524, 9 edges)
-- `src/pages/Contact.tsx` (L1-L365, 4 edges)
-- `src/pages/Dashboard/DashboardLayout.tsx` (L1-L188, 7 edges)
-- `src/pages/Dashboard/GoogleAnalytics.tsx` (L1-L699, 4 edges)
-- `src/pages/Dashboard/MyPlans.tsx` (L1-L154, 3 edges)
-- `src/pages/Dashboard/Overview.tsx` (L1-L258, 4 edges)
-### Community 2: Checkout, Bookings & Accounting Sync (98 nodes, 11 files)
-- `src/components/Admin/BookingDetailModal.tsx` (L1-L712, 9 edges)
-- `src/components/Admin/BookingManager.tsx` (L1-L1720, 13 edges)
-- `src/components/Admin/BookingReports.tsx` (L1-L363, 7 edges)
-- `src/components/Admin/ImportBooking.tsx` (L1-L457, 8 edges)
-- `src/components/Admin/ManualBookingModal.tsx` (L1-L1387, 10 edges)
-- `src/components/Admin/RfidBookingDetailModal.tsx` (L1-L872, 9 edges)
+- `src/pages/Contact.tsx` (L1-L353, 4 edges)
+- `src/pages/Dashboard/DashboardLayout.tsx` (L1-L191, 7 edges)
+- `src/pages/Dashboard/GoogleAnalytics.tsx` (L1-L558, 6 edges)
+- `src/pages/Dashboard/MyPlans.tsx` (L1-L153, 3 edges)
+- `src/pages/Dashboard/Overview.tsx` (L1-L264, 4 edges)
+### Community 2: Checkout, Bookings & Accounting Sync (117 nodes, 11 files)
+- `src/components/Admin/BookingDetailModal.tsx` (L1-L2068, 14 edges)
+- `src/components/Admin/BookingManager.tsx` (L1-L3274, 24 edges)
+- `src/components/Admin/BookingReports.tsx` (L1-L633, 15 edges)
+- `src/components/Admin/ImportBooking.tsx` (L1-L487, 10 edges)
+- `src/components/Admin/ManualBookingModal.tsx` (L1-L3108, 21 edges)
+- `src/components/Admin/RfidBookingDetailModal.tsx` (L1-L959, 10 edges)
 - `src/components/TourDetails/BookingForm.tsx` (L1-L337, 8 edges)
-- `src/pages/BookingSuccess.tsx` (L1-L427, 7 edges)
+- `src/pages/BookingSuccess.tsx` (L1-L424, 7 edges)
 - `src/pages/BookingTracker.tsx` (L1-L262, 5 edges)
-- `src/pages/Checkout.tsx` (L1-L3234, 14 edges)
-- `src/pages/Dashboard/Bookings.tsx` (L1-L1020, 8 edges)
-### Community 3: Admin Dashboard & Inventory Management (238 nodes, 24 files)
+- `src/pages/Checkout.tsx` (L1-L3252, 14 edges)
+- `src/pages/Dashboard/Bookings.tsx` (L1-L1025, 8 edges)
+### Community 3: Admin Dashboard & Inventory Management (636 nodes, 58 files)
 - `src/components/Admin/AIHubManager.tsx` (L1-L848, 5 edges)
-- `src/components/Admin/Accounting/AccountingBanking.tsx` (L1-L508, 4 edges)
-- `src/components/Admin/Accounting/AccountingDashboard.tsx` (L1-L425, 5 edges)
-- `src/components/Admin/Accounting/AccountingItems.tsx` (L1-L302, 4 edges)
-- `src/components/Admin/Accounting/AccountingPurchases.tsx` (L1-L470, 5 edges)
-- `src/components/Admin/Accounting/AccountingReports.tsx` (L1-L370, 4 edges)
-- `src/components/Admin/Accounting/AccountingSales.tsx` (L1-L521, 4 edges)
-- `src/components/Admin/Accounting/accountingTypes.ts` (L1-L208, 22 edges)
-- `src/components/Admin/BulkAvailabilityModal.tsx` (L1-L250, 6 edges)
-- `src/components/Admin/CasplaActivityScanner.tsx` (L1-L421, 6 edges)
-- `src/components/Admin/CasplaFastboatGate.tsx` (L1-L383, 5 edges)
-- `src/components/Admin/CasplaReportingSuite.tsx` (L1-L317, 4 edges)
-### Community 4: Enterprise Plugins (Accounting, POS, RFID, CRM, OTA) (88 nodes, 8 files)
-- `src/plugins/AccountingPlugin.tsx` (L1-L958, 19 edges)
-- `src/plugins/CRMPlugin.tsx` (L1-L1420, 11 edges)
-- `src/plugins/KioskPlugin.tsx` (L1-L940, 7 edges)
+- `src/components/Admin/Accounting/AccountingBanking.tsx` (L1-L626, 6 edges)
+- `src/components/Admin/Accounting/AccountingDashboard.tsx` (L1-L527, 5 edges)
+- `src/components/Admin/Accounting/AccountingItems.tsx` (L1-L397, 4 edges)
+- `src/components/Admin/Accounting/AccountingPurchases.tsx` (L1-L546, 7 edges)
+- `src/components/Admin/Accounting/AccountingReports.tsx` (L1-L438, 4 edges)
+- `src/components/Admin/Accounting/AccountingSales.tsx` (L1-L771, 4 edges)
+- `src/components/Admin/Accounting/accountingTypes.ts` (L1-L237, 35 edges)
+- `src/components/Admin/AdminSidebar.tsx` (L1-L744, 10 edges)
+- `src/components/Admin/AgentDetailDrawer.tsx` (L1-L1537, 18 edges)
+- `src/components/Admin/AgentManagementHub.tsx` (L1-L1061, 12 edges)
+- `src/components/Admin/BandRefillModal.tsx` (L1-L714, 11 edges)
+### Community 4: Enterprise Plugins (Accounting, POS, RFID, CRM, OTA) (114 nodes, 8 files)
+- `src/plugins/AccountingPlugin.tsx` (L1-L1662, 36 edges)
+- `src/plugins/CRMPlugin.tsx` (L1-L2228, 15 edges)
+- `src/plugins/KioskPlugin.tsx` (L1-L978, 8 edges)
 - `src/plugins/OTAPlugin.tsx` (L1-L435, 7 edges)
-- `src/plugins/POSPlugin.tsx` (L1-L784, 10 edges)
-- `src/plugins/PluginContext.tsx` (L1-L1106, 32 edges)
+- `src/plugins/POSPlugin.tsx` (L1-L2574, 18 edges)
+- `src/plugins/PluginContext.tsx` (L1-L2732, 62 edges)
 - `src/plugins/PluginMarketplace.tsx` (L1-L689, 5 edges)
-- `src/plugins/RFIDPlugin.tsx` (L1-L1288, 14 edges)
-### Community 5: Firebase, Auth & Context Providers (149 nodes, 28 files)
-- `src/lib/AuthContext.tsx` (L1-L67, 6 edges)
+- `src/plugins/RFIDPlugin.tsx` (L1-L1427, 17 edges)
+### Community 5: Firebase, Auth & Context Providers (386 nodes, 42 files)
+- `src/lib/AuthContext.tsx` (L1-L67, 10 edges)
 - `src/lib/CurrencyContext.tsx` (L1-L122, 7 edges)
-- `src/lib/SettingsContext.tsx` (L1-L119, 31 edges)
-- `src/lib/casplaConfig.ts` (L1-L133, 9 edges)
+- `src/lib/SettingsContext.tsx` (L1-L125, 32 edges)
+- `src/lib/authRedirect.ts` (L1-L274, 8 edges)
+- `src/lib/bookingPayment.ts` (L1-L566, 28 edges)
+- `src/lib/casplaConfig.ts` (L1-L24, 5 edges)
+- `src/lib/casplaPdfCatalogData.ts` (L1-L1830, 13 edges)
+- `src/lib/catalogJsonSync.ts` (L1-L392, 16 edges)
+- `src/lib/categoryModules.ts` (L1-L412, 26 edges)
 - `src/lib/cloudflare-images.ts` (L1-L72, 3 edges)
+- `src/lib/commissionEngine.ts` (L1-L745, 38 edges)
 - `src/lib/emailService.ts` (L1-L46, 7 edges)
-- `src/lib/firebase.ts` (L1-L73, 69 edges)
-- `src/lib/firestore-utils.ts` (L1-L51, 3 edges)
-- `src/lib/googleAnalytics.ts` (L1-L222, 12 edges)
-- `src/lib/imgbb.ts` (L1-L188, 8 edges)
-- `src/lib/pdfGenerator.ts` (L1-L247, 3 edges)
-- `src/lib/seoUtils.ts` (L1-L103, 16 edges)
-### Community 6: Shared UI Components & Modals (87 nodes, 24 files)
+### Community 6: Shared UI Components & Modals (114 nodes, 30 files)
 - `src/components/CatalogProductView.tsx` (L1-L592, 9 edges)
-- `src/components/Chatbot.tsx` (L1-L226, 5 edges)
+- `src/components/Chatbot.tsx` (L1-L234, 5 edges)
 - `src/components/CurrencySwitcher.tsx` (L1-L122, 4 edges)
 - `src/components/Footer.tsx` (L1-L91, 4 edges)
 - `src/components/FormattedPrice.tsx` (L1-L20, 11 edges)
-- `src/components/GlobalPopup.tsx` (L1-L130, 5 edges)
-- `src/components/Header.tsx` (L1-L737, 7 edges)
+- `src/components/GlobalPopup.tsx` (L1-L147, 5 edges)
+- `src/components/Header.tsx` (L1-L794, 8 edges)
 - `src/components/Home/BlogSection.tsx` (L1-L227, 5 edges)
 - `src/components/Home/MobileHomeHeader.tsx` (L1-L149, 6 edges)
 - `src/components/Home/ReviewSlider.tsx` (L1-L231, 4 edges)
 - `src/components/Home/SearchForm.tsx` (L1-L54, 3 edges)
-- `src/components/Home/TopRatedTours.tsx` (L1-L175, 5 edges)
-### Community 7: Firestore Collections & Security Schema (53 nodes, 0 files)
+- `src/components/Home/TopRatedTours.tsx` (L1-L174, 5 edges)
+### Community 7: Firestore Collections & Security Schema (70 nodes, 0 files)
 
 
 ## Firestore Collections & Data Flow
-- **`bookings`** (50 refs) — Writes: [src/components/Admin/BookingManager.tsx:L386, src/components/Admin/BookingManager.tsx:L410, src/components/Admin/BookingManager.tsx:L497, src/components/Admin/BookingManager.tsx:L546] | Reads: [src/components/Admin/BookingReports.tsx:L47, src/components/Admin/ImportBooking.tsx:L92, src/components/Admin/PayoutManager.tsx:L39, src/components/Admin/PayoutManager.tsx:L181]
-- **`tours`** (27 refs) — Writes: [src/pages/Admin.tsx:L998, src/pages/Admin.tsx:L1041, src/pages/Admin.tsx:L1069, src/pages/Admin.tsx:L7142] | Reads: [src/components/Admin/GeneralSettings.tsx:L146, src/components/Admin/ImportBooking.tsx:L44, src/components/Home/TopRatedTours.tsx:L21, src/components/TourDetails/ReviewSection.tsx:L159]
-- **`users`** (25 refs) — Writes: [src/components/Admin/PayoutManager.tsx:L137, src/pages/Admin.tsx:L1513, src/pages/Admin.tsx:L1543, src/pages/Admin.tsx:L5261] | Reads: [src/components/Admin/BookingReports.tsx:L72, src/components/Admin/ManualBookingModal.tsx:L129, src/components/Admin/OtaImportModal.tsx:L101, src/components/Admin/PayoutManager.tsx:L90]
-- **`rfid_wristbands`** (20 refs) — Writes: [src/components/Admin/CasplaActivityScanner.tsx:L83, src/components/Admin/CasplaTopupTerminal.tsx:L115, src/components/Admin/RfidBookingDetailModal.tsx:L154, src/components/Admin/RfidBookingDetailModal.tsx:L208] | Reads: [src/components/Admin/RfidBookingDetailModal.tsx:L70, src/plugins/POSPlugin.tsx:L209, src/plugins/RFIDPlugin.tsx:L142]
-- **`settings`** (18 refs) — Writes: [src/components/Admin/GeneralSettings.tsx:L128, src/pages/Admin.tsx:L770, src/pages/Admin.tsx:L822, src/pages/Admin.tsx:L2174] | Reads: [src/components/Admin/GeneralSettings.tsx:L103, src/lib/SettingsContext.tsx:L45, src/lib/googleAnalytics.ts:L159, src/pages/AIPlanner.tsx:L122]
-- **`reviews`** (10 refs) — Writes: [src/components/TourDetails/ReviewSection.tsx:L162, src/pages/Admin.tsx:L988, src/pages/Dashboard/Bookings.tsx:L204] | Reads: [src/components/Home/ReviewSlider.tsx:L19, src/components/TourDetails/ReviewSection.tsx:L65, src/pages/Admin.tsx:L950, src/pages/Admin.tsx:L991]
-- **`posts`** (9 refs) — Writes: [src/pages/Admin.tsx:L7617, src/pages/Admin.tsx:L7630] | Reads: [src/components/Home/BlogSection.tsx:L20, src/pages/Admin.tsx:L5330, src/pages/Admin.tsx:L7590, src/pages/BlogArchive.tsx:L43]
+- **`bookings`** (71 refs) — Writes: [src/components/Admin/BandReturnCleanModal.tsx:L533, src/components/Admin/BookingManager.tsx:L846, src/components/Admin/BookingManager.tsx:L874, src/components/Admin/BookingManager.tsx:L961] | Reads: [src/components/Admin/BookingReports.tsx:L101, src/components/Admin/DatabaseBackupResetManager.tsx:L801, src/components/Admin/ImportBooking.tsx:L95, src/components/Admin/ManualBookingModal.tsx:L520]
+- **`rfid_wristbands`** (54 refs) — Writes: [src/components/Admin/BandRefillModal.tsx:L222, src/components/Admin/CasplaActivityScanner.tsx:L107, src/components/Admin/CasplaTopupTerminal.tsx:L122, src/components/Admin/CasplaTopupTerminal.tsx:L178] | Reads: [src/components/Admin/BandReturnCleanModal.tsx:L343, src/components/Admin/BookingReports.tsx:L112, src/components/Admin/ManualBookingModal.tsx:L521, src/components/Admin/PayoutManager.tsx:L199]
+- **`tours`** (31 refs) — Writes: [src/lib/authRedirect.ts:L141, src/pages/Admin.tsx:L1174, src/pages/Admin.tsx:L1234, src/pages/Admin.tsx:L1262] | Reads: [src/components/Admin/AgentDetailDrawer.tsx:L222, src/components/Admin/ImportBooking.tsx:L47, src/components/Admin/InventoryManager.tsx:L329, src/components/Admin/ManualBookingModal.tsx:L394]
+- **`users`** (31 refs) — Writes: [src/components/Admin/PayoutManager.tsx:L559, src/components/Admin/RbacRoleManager.tsx:L140, src/components/Admin/RbacRoleManager.tsx:L253, src/components/Admin/RbacRoleManager.tsx:L387] | Reads: [src/components/Admin/ManualBookingModal.tsx:L518, src/components/Admin/OtaImportModal.tsx:L130, src/components/Admin/PayoutManager.tsx:L219, src/components/Admin/RbacRoleManager.tsx:L192]
+- **`nfc_transactions`** (27 refs) — Writes: [src/components/Admin/BandRefillModal.tsx:L250, src/components/Admin/BandReturnCleanModal.tsx:L435, src/components/Admin/CasplaActivityScanner.tsx:L125, src/components/Admin/CasplaFastboatGate.tsx:L94] | Reads: [src/components/Admin/CasplaReportingSuite.tsx:L21, src/components/Admin/CasplaTopupTerminal.tsx:L67, src/components/Admin/RoleHomeWorkspaces.tsx:L626, src/components/Admin/SuperadminBusinessDashboard.tsx:L259]
+- **`settings`** (26 refs) — Writes: [src/components/Admin/GeneralSettings.tsx:L130, src/components/Admin/RbacRoleManager.tsx:L316, src/lib/casplaPdfCatalogData.ts:L1793, src/lib/otaChannels.ts:L114] | Reads: [src/components/Admin/GeneralSettings.tsx:L105, src/components/Admin/nfcHubHelpers.ts:L827, src/components/Admin/nfcHubHelpers.ts:L904, src/lib/SettingsContext.tsx:L47]
+- **`rfid_logs`** (25 refs) — Writes: [src/components/Admin/BandRefillModal.tsx:L280, src/components/Admin/BandReturnCleanModal.tsx:L465, src/components/Admin/BookingManager.tsx:L731, src/components/Admin/NfcWriteView.tsx:L707] | Reads: [src/components/Admin/nfcHubHelpers.ts:L675, src/pages/Dashboard/GoogleAnalytics.tsx:L90, src/pages/MobileBandReader.tsx:L421, src/plugins/RFIDPlugin.tsx:L174]
+- **`agents`** (17 refs) — Writes: [src/components/Admin/AgentDetailDrawer.tsx:L576, src/components/Admin/AgentDetailDrawer.tsx:L628, src/components/Admin/AgentManagementHub.tsx:L438, src/components/Admin/AgentManagementHub.tsx:L481] | Reads: [src/components/Admin/AgentManagementHub.tsx:L101, src/components/Admin/ManualBookingModal.tsx:L517, src/components/Admin/OtaImportModal.tsx:L129, src/components/Admin/PayoutManager.tsx:L209]
+- **`accounting_transactions`** (13 refs) — Writes: [src/components/Admin/PayoutManager.tsx:L665, src/lib/offlineOpsQueue.ts:L599, src/lib/systemLogger.ts:L160, src/pages/Admin.tsx:L6567] | Reads: [src/plugins/AccountingPlugin.tsx:L300]
+- **`category_products`** (10 refs) — Writes: [src/components/Admin/CategoryModuleHub.tsx:L463, src/components/Admin/CategoryModuleHub.tsx:L480, src/components/Admin/CategoryModuleHub.tsx:L495] | Reads: [src/components/Admin/AgentDetailDrawer.tsx:L211, src/components/Admin/CategoryModuleHub.tsx:L204, src/components/Admin/ManualBookingModal.tsx:L360, src/components/Admin/RedeemTopUpStation.tsx:L175]
+- **`accounting_journals`** (10 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx:L363, src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx:L554, src/components/Admin/EnterpriseAccounting/AccountingSectionOpsTax.tsx:L250, src/components/Admin/EnterpriseAccounting/AccountingSectionTrade.tsx:L290] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L120]
+- **`accounting_bills`** (10 refs) — Writes: [src/components/Admin/PayoutManager.tsx:L640, src/lib/systemLogger.ts:L162, src/pages/Admin.tsx:L6569, src/plugins/AccountingPlugin.tsx:L260] | Reads: [src/components/Admin/PayoutManager.tsx:L232, src/lib/useEntityDirectory.ts:L103]
+- **`reviews`** (10 refs) — Writes: [src/components/TourDetails/ReviewSection.tsx:L162, src/pages/Admin.tsx:L1164, src/pages/Dashboard/Bookings.tsx:L204] | Reads: [src/components/Home/ReviewSlider.tsx:L19, src/components/TourDetails/ReviewSection.tsx:L65, src/pages/Admin.tsx:L1126, src/pages/Admin.tsx:L1167]
+- **`inventory`** (9 refs) — Writes: [src/pages/Admin.tsx:L9249] | Reads: [src/components/Admin/BulkAvailabilityModal.tsx:L64, src/components/TourDetails/BookingForm.tsx:L37, src/pages/Admin.tsx:L9018, src/pages/Admin.tsx:L9075]
+- **`accounting_entries`** (9 refs) — Writes: [src/components/Admin/RedeemTopUpStation.tsx:L1331, src/lib/systemLogger.ts:L159, src/pages/Admin.tsx:L6566, src/plugins/AccountingPlugin.tsx:L257] | Reads: [none]
+- **`posts`** (9 refs) — Writes: [src/pages/Admin.tsx:L8392, src/pages/Admin.tsx:L8414] | Reads: [src/components/Home/BlogSection.tsx:L20, src/pages/Admin.tsx:L5595, src/pages/Admin.tsx:L8365, src/pages/BlogArchive.tsx:L43]
 - **`aiFaqs`** (8 refs) — Writes: [src/components/Admin/AIHubManager.tsx:L131, src/components/Admin/AIHubManager.tsx:L154, src/components/Admin/AIHubManager.tsx:L250] | Reads: [src/components/Admin/AIHubManager.tsx:L85, src/components/Admin/AIHubManager.tsx:L122, src/pages/AIHub.tsx:L89, src/pages/AIHub.tsx:L134]
-- **`inventory`** (8 refs) — Writes: [src/components/Admin/GeneralSettings.tsx:L189, src/pages/Admin.tsx:L8400] | Reads: [src/components/Admin/BulkAvailabilityModal.tsx:L63, src/components/TourDetails/BookingForm.tsx:L37, src/pages/Admin.tsx:L8176, src/pages/Admin.tsx:L8233]
-- **`nfc_transactions`** (8 refs) — Writes: [src/components/Admin/CasplaActivityScanner.tsx:L103, src/components/Admin/CasplaFastboatGate.tsx:L83, src/components/Admin/CasplaTopupTerminal.tsx:L139, src/components/Admin/CasplaTopupTerminal.tsx:L188] | Reads: [src/components/Admin/CasplaReportingSuite.tsx:L21, src/components/Admin/CasplaTopupTerminal.tsx:L68]
-- **`agents`** (7 refs) — Writes: [src/components/Admin/ManualBookingModal.tsx:L496, src/components/Admin/OtaImportModal.tsx:L484, src/plugins/CRMPlugin.tsx:L481] | Reads: [src/components/Admin/ManualBookingModal.tsx:L128, src/components/Admin/OtaImportModal.tsx:L100, src/plugins/AccountingPlugin.tsx:L295, src/plugins/CRMPlugin.tsx:L268]
-- **`rfid_logs`** (7 refs) — Writes: [src/components/Admin/RfidBookingDetailModal.tsx:L161, src/components/Admin/RfidHardwareWriterModal.tsx:L116, src/plugins/KioskPlugin.tsx:L330, src/plugins/POSPlugin.tsx:L319] | Reads: [src/plugins/RFIDPlugin.tsx:L156]
-- **`accounting_transactions`** (7 refs) — Writes: [src/pages/Admin.tsx:L5996, src/plugins/AccountingPlugin.tsx:L221, src/plugins/AccountingPlugin.tsx:L770, src/plugins/AccountingPlugin.tsx:L797] | Reads: [src/plugins/AccountingPlugin.tsx:L263]
+- **`crm_contacts`** (8 refs) — Writes: [src/plugins/CRMPlugin.tsx:L681] | Reads: [src/components/Admin/CustomerDatabaseView.tsx:L191, src/components/Admin/ManualBookingModal.tsx:L519, src/components/Admin/OtaImportModal.tsx:L131, src/lib/useEntityDirectory.ts:L66]
+- **`pos_orders`** (8 refs) — Writes: [src/components/RedeemPwa/RedeemPosCatalogView.tsx:L405, src/lib/offlineOpsQueue.ts:L618, src/plugins/POSPlugin.tsx:L1085, src/plugins/POSPlugin.tsx:L1733] | Reads: [src/components/Admin/RoleHomeWorkspaces.tsx:L627, src/components/Admin/SuperadminBusinessDashboard.tsx:L260, src/pages/MobileBandReader.tsx:L401, src/plugins/POSPlugin.tsx:L315]
+- **`accounting_docs`** (7 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionTrade.tsx:L325, src/components/Admin/EnterpriseAccounting/AccountingSectionTrade.tsx:L380, src/components/Admin/EnterpriseAccounting/AccountingSectionTrade.tsx:L428, src/lib/bookingPayment.ts:L244] | Reads: [src/components/Admin/AgentDetailDrawer.tsx:L230, src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L158]
+- **`meals`** (7 refs) — Writes: [none] | Reads: [src/components/Admin/InventoryManager.tsx:L346, src/components/Admin/ManualBookingModal.tsx:L514, src/components/Admin/OtaImportModal.tsx:L126, src/components/Admin/RoleHomeWorkspaces.tsx:L597]
+- **`rentals`** (7 refs) — Writes: [none] | Reads: [src/components/Admin/InventoryManager.tsx:L351, src/components/Admin/ManualBookingModal.tsx:L515, src/components/Admin/OtaImportModal.tsx:L127, src/components/Admin/RoleHomeWorkspaces.tsx:L598]
 - **`aiTips`** (6 refs) — Writes: [src/components/Admin/AIHubManager.tsx:L178, src/components/Admin/AIHubManager.tsx:L199, src/components/Admin/AIHubManager.tsx:L271] | Reads: [src/components/Admin/AIHubManager.tsx:L92, src/components/Admin/AIHubManager.tsx:L170, src/pages/AIHub.tsx:L96]
-- **`communicationSettings`** (6 refs) — Writes: [src/pages/Admin.tsx:L3998] | Reads: [src/components/Admin/BookingManager.tsx:L467, src/pages/Admin.tsx:L3925, src/pages/Admin.tsx:L6126, src/pages/Admin.tsx:L6424]
-- **`activities`** (6 refs) — Writes: [none] | Reads: [src/components/Admin/InventoryManager.tsx:L252, src/components/Admin/ManualBookingModal.tsx:L124, src/components/Admin/OtaImportModal.tsx:L96, src/plugins/AccountingPlugin.tsx:L300]
-- **`meals`** (6 refs) — Writes: [none] | Reads: [src/components/Admin/InventoryManager.tsx:L257, src/components/Admin/ManualBookingModal.tsx:L125, src/components/Admin/OtaImportModal.tsx:L97, src/plugins/AccountingPlugin.tsx:L305]
-- **`rentals`** (6 refs) — Writes: [none] | Reads: [src/components/Admin/InventoryManager.tsx:L262, src/components/Admin/ManualBookingModal.tsx:L126, src/components/Admin/OtaImportModal.tsx:L98, src/plugins/AccountingPlugin.tsx:L310]
+- **`communicationSettings`** (6 refs) — Writes: [src/pages/Admin.tsx:L4245] | Reads: [src/components/Admin/BookingManager.tsx:L931, src/pages/Admin.tsx:L4172, src/pages/Admin.tsx:L6708, src/pages/Admin.tsx:L7071]
+- **`activities`** (6 refs) — Writes: [none] | Reads: [src/components/Admin/InventoryManager.tsx:L341, src/components/Admin/ManualBookingModal.tsx:L513, src/components/Admin/OtaImportModal.tsx:L125, src/plugins/AccountingPlugin.tsx:L363]
+- **`merchandise`** (6 refs) — Writes: [none] | Reads: [src/components/Admin/InventoryManager.tsx:L356, src/components/Admin/ManualBookingModal.tsx:L516, src/components/Admin/OtaImportModal.tsx:L128, src/components/Admin/RoleHomeWorkspaces.tsx:L599]
 - **`supportTickets`** (6 refs) — Writes: [src/components/Admin/TicketManager.tsx:L683, src/components/Admin/TicketManager.tsx:L701, src/pages/Dashboard/Tickets.tsx:L103, src/pages/Dashboard/Tickets.tsx:L132] | Reads: [src/components/Admin/TicketManager.tsx:L108, src/pages/Dashboard/Tickets.tsx:L33]
-- **`inquiries`** (6 refs) — Writes: [src/pages/AIPlanner.tsx:L140, src/pages/Admin.tsx:L8477, src/pages/Admin.tsx:L8490, src/plugins/CRMPlugin.tsx:L1092] | Reads: [src/pages/Admin.tsx:L6043, src/plugins/CRMPlugin.tsx:L287]
-- **`globalAddOns`** (6 refs) — Writes: [src/pages/Admin.tsx:L2622, src/pages/Admin.tsx:L2634] | Reads: [src/pages/Admin.tsx:L6080, src/pages/Dashboard/Bookings.tsx:L231, src/plugins/AccountingPlugin.tsx:L320, src/plugins/KioskPlugin.tsx:L117]
-- **`accounting_bills`** (6 refs) — Writes: [src/pages/Admin.tsx:L5998, src/plugins/AccountingPlugin.tsx:L223, src/plugins/AccountingPlugin.tsx:L747, src/plugins/AccountingPlugin.tsx:L759] | Reads: [none]
+- **`guides`** (6 refs) — Writes: [src/pages/Admin.tsx:L8811, src/pages/Admin.tsx:L8833, src/pages/Admin.tsx:L8848] | Reads: [src/lib/useEntityDirectory.ts:L113, src/pages/Admin.tsx:L6681, src/pages/Admin.tsx:L8781]
+- **`inquiries`** (6 refs) — Writes: [src/pages/AIPlanner.tsx:L140, src/pages/Admin.tsx:L9336, src/pages/Admin.tsx:L9358, src/plugins/CRMPlugin.tsx:L1668] | Reads: [src/pages/Admin.tsx:L6616, src/plugins/CRMPlugin.tsx:L336]
+- **`globalAddOns`** (6 refs) — Writes: [src/pages/Admin.tsx:L3443, src/pages/Admin.tsx:L3472] | Reads: [src/pages/Admin.tsx:L6662, src/pages/Dashboard/Bookings.tsx:L231, src/plugins/AccountingPlugin.tsx:L383, src/plugins/KioskPlugin.tsx:L124]
 - **`ota_channels`** (6 refs) — Writes: [src/plugins/OTAPlugin.tsx:L135, src/plugins/OTAPlugin.tsx:L144, src/plugins/OTAPlugin.tsx:L151, src/plugins/OTAPlugin.tsx:L162] | Reads: [src/plugins/OTAPlugin.tsx:L44, src/plugins/OTAPlugin.tsx:L85]
-- **`merchandise`** (5 refs) — Writes: [none] | Reads: [src/components/Admin/InventoryManager.tsx:L267, src/components/Admin/ManualBookingModal.tsx:L127, src/components/Admin/OtaImportModal.tsx:L99, src/plugins/AccountingPlugin.tsx:L315]
-- **`crm_contacts`** (5 refs) — Writes: [src/plugins/CRMPlugin.tsx:L210, src/plugins/CRMPlugin.tsx:L455, src/plugins/PluginContext.tsx:L750] | Reads: [src/components/Admin/ManualBookingModal.tsx:L130, src/components/Admin/OtaImportModal.tsx:L102]
-- **`categories`** (5 refs) — Writes: [none] | Reads: [src/components/Home/MobileHomeHeader.tsx:L31, src/pages/Admin.tsx:L6039, src/pages/Home.tsx:L532, src/pages/PriceList.tsx:L28]
-- **`accounting_entries`** (5 refs) — Writes: [src/pages/Admin.tsx:L5995, src/plugins/AccountingPlugin.tsx:L220, src/plugins/CRMPlugin.tsx:L200, src/plugins/PluginContext.tsx:L454] | Reads: [none]
-- **`guides`** (5 refs) — Writes: [src/pages/Admin.tsx:L8017, src/pages/Admin.tsx:L8039, src/pages/Admin.tsx:L8045] | Reads: [src/pages/Admin.tsx:L6099, src/pages/Admin.tsx:L7987]
-- **`popups`** (4 refs) — Writes: [src/components/Admin/PopupManager.tsx:L74, src/components/Admin/PopupManager.tsx:L90] | Reads: [src/components/Admin/PopupManager.tsx:L45, src/components/GlobalPopup.tsx:L29]
-- **`coupons`** (4 refs) — Writes: [src/pages/Admin.tsx:L421, src/pages/Admin.tsx:L444] | Reads: [src/pages/Admin.tsx:L6088, src/pages/Checkout.tsx:L800]
-- **`urgencyPoints`** (4 refs) — Writes: [src/pages/Admin.tsx:L2508, src/pages/Admin.tsx:L2519] | Reads: [src/pages/Admin.tsx:L6092, src/pages/TourDetail.tsx:L133]
-- **`globalTransports`** (4 refs) — Writes: [src/pages/Admin.tsx:L2753, src/pages/Admin.tsx:L2778] | Reads: [src/pages/Admin.tsx:L6084, src/pages/Checkout.tsx:L672]
-- **`payouts`** (3 refs) — Writes: [src/components/Admin/GeneralSettings.tsx:L216] | Reads: [src/components/Admin/PayoutManager.tsx:L77, src/components/Admin/PayoutManager.tsx:L164]
+- **`erp_journals`** (5 refs) — Writes: [src/lib/erpBlueprintEngine.ts:L498] | Reads: [src/components/Admin/DepartmentalAccountingSuite.tsx:L109, src/lib/erpBlueprintEngine.ts:L532, src/lib/erpBlueprintEngine.ts:L818, src/lib/erpBlueprintEngine.ts:L970]
+- **`fixed_assets`** (5 refs) — Writes: [src/components/Admin/FixedAssetsDepreciation.tsx:L146, src/components/Admin/FixedAssetsDepreciation.tsx:L537] | Reads: [src/components/Admin/DepartmentalAccountingSuite.tsx:L133, src/components/Admin/FixedAssetsDepreciation.tsx:L70, src/lib/erpBlueprintEngine.ts:L969]
+- **`ingredients`** (5 refs) — Writes: [src/components/Admin/RestaurantFnbHub.tsx:L259, src/components/Admin/RestaurantFnbHub.tsx:L291] | Reads: [src/components/Admin/DepartmentalAccountingSuite.tsx:L141, src/components/Admin/RestaurantFnbHub.tsx:L108, src/lib/erpBlueprintEngine.ts:L665]
+- **`delete_requests`** (5 refs) — Writes: [src/lib/systemLogger.ts:L123, src/lib/systemLogger.ts:L166, src/lib/systemLogger.ts:L201] | Reads: [src/components/Admin/SystemLogsView.tsx:L90, src/lib/systemLogger.ts:L232]
+- **`categories`** (5 refs) — Writes: [none] | Reads: [src/components/Home/MobileHomeHeader.tsx:L31, src/pages/Admin.tsx:L6612, src/pages/Home.tsx:L351, src/pages/PriceList.tsx:L28]
+- **`payouts`** (4 refs) — Writes: [src/components/Admin/PayoutManager.tsx:L587, src/plugins/AccountingPlugin.tsx:L1380] | Reads: [src/components/Admin/AgentManagementHub.tsx:L113, src/components/Admin/PayoutManager.tsx:L253]
+- **`popups`** (4 refs) — Writes: [src/components/Admin/PopupManager.tsx:L74, src/components/Admin/PopupManager.tsx:L90] | Reads: [src/components/Admin/PopupManager.tsx:L45, src/components/GlobalPopup.tsx:L46]
+- **`coupons`** (4 refs) — Writes: [src/pages/Admin.tsx:L530, src/pages/Admin.tsx:L578] | Reads: [src/pages/Admin.tsx:L6670, src/pages/Checkout.tsx:L805]
+- **`urgencyPoints`** (4 refs) — Writes: [src/pages/Admin.tsx:L3295, src/pages/Admin.tsx:L3323] | Reads: [src/pages/Admin.tsx:L6674, src/pages/TourDetail.tsx:L133]
+- **`globalTransports`** (4 refs) — Writes: [src/pages/Admin.tsx:L3608, src/pages/Admin.tsx:L3650] | Reads: [src/pages/Admin.tsx:L6666, src/pages/Checkout.tsx:L677]
+- **`crm_deals`** (4 refs) — Writes: [src/plugins/CRMPlugin.tsx:L799, src/plugins/CRMPlugin.tsx:L821, src/plugins/CRMPlugin.tsx:L838] | Reads: [src/plugins/CRMPlugin.tsx:L261]
+- **`product_bundles`** (3 refs) — Writes: [src/components/Admin/DepartmentalAccountingSuite.tsx:L356, src/components/Admin/DepartmentalAccountingSuite.tsx:L1128] | Reads: [src/components/Admin/DepartmentalAccountingSuite.tsx:L149]
+- **`accounting_settings`** (3 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx:L466, src/components/Admin/EnterpriseAccounting/AccountingSectionOpsTax.tsx:L317] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L196]
+- **`accounting_vouchers`** (3 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx:L519, src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx:L582] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L146]
+- **`accounting_inventory_items`** (3 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionOpsTax.tsx:L155, src/components/Admin/EnterpriseAccounting/AccountingSectionOpsTax.tsx:L212] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L170]
+- **`restaurant_menus`** (3 refs) — Writes: [src/components/Admin/RestaurantFnbHub.tsx:L228, src/components/Admin/RestaurantFnbHub.tsx:L810] | Reads: [src/components/Admin/RestaurantFnbHub.tsx:L96]
 - **`saved_itineraries`** (3 refs) — Writes: [src/pages/AIPlanner.tsx:L171, src/pages/Dashboard/MyPlans.tsx:L56] | Reads: [src/pages/Dashboard/MyPlans.tsx:L19]
-- **`pages`** (3 refs) — Writes: [src/pages/Admin.tsx:L599, src/pages/Admin.tsx:L730] | Reads: [src/pages/Admin.tsx:L578]
-- **`locationMeta`** (3 refs) — Writes: [none] | Reads: [src/pages/Admin.tsx:L6076, src/pages/Destinations.tsx:L17, src/pages/Tours.tsx:L209]
-- **`crm_deals`** (3 refs) — Writes: [src/plugins/CRMPlugin.tsx:L231, src/plugins/CRMPlugin.tsx:L497, src/plugins/CRMPlugin.tsx:L519] | Reads: [none]
-- **`pos_orders`** (3 refs) — Writes: [src/plugins/POSPlugin.tsx:L301, src/plugins/POSPlugin.tsx:L387] | Reads: [src/plugins/POSPlugin.tsx:L195]
-- **`caspla_nfc_transactions`** (2 refs) — Writes: [src/components/Admin/RfidBookingDetailModal.tsx:L309, src/components/Admin/RfidBookingDetailModal.tsx:L362] | Reads: [none]
-- **`analytics_pageviews`** (2 refs) — Writes: [none] | Reads: [src/components/Admin/SimpleAnalyticsDashboard.tsx:L32, src/lib/simpleAnalytics.ts:L60]
-- **`tourLabels`** (2 refs) — Writes: [none] | Reads: [src/lib/SettingsContext.tsx:L64, src/pages/Admin.tsx:L6122]
-- **`accounting_items`** (2 refs) — Writes: [src/plugins/AccountingPlugin.tsx:L231, src/plugins/AccountingPlugin.tsx:L737] | Reads: [none]
-- **`waivers`** (2 refs) — Writes: [src/plugins/KioskPlugin.tsx:L268] | Reads: [src/plugins/KioskPlugin.tsx:L144]
-- **`accounting_accounts`** (2 refs) — Writes: [src/plugins/PluginContext.tsx:L1059] | Reads: [src/plugins/PluginContext.tsx:L1044]
+- **`pages`** (3 refs) — Writes: [src/pages/Admin.tsx:L748, src/pages/Admin.tsx:L888] | Reads: [src/pages/Admin.tsx:L727]
+- **`locationMeta`** (3 refs) — Writes: [none] | Reads: [src/pages/Admin.tsx:L6658, src/pages/Destinations.tsx:L17, src/pages/Tours.tsx:L93]
+- **`erp_accounts`** (2 refs) — Writes: [none] | Reads: [src/components/Admin/DepartmentalAccountingSuite.tsx:L95, src/lib/erpBlueprintEngine.ts:L1022]
+- **`nfc_tap_logs`** (2 refs) — Writes: [none] | Reads: [src/components/Admin/DepartmentalAccountingSuite.tsx:L123, src/lib/erpBlueprintEngine.ts:L606]
+- **`accounting_coa`** (2 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx:L316] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L113]
+- **`accounting_currencies`** (2 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx:L410] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L132]
+- **`accounting_budgets`** (2 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx:L441] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L139]
+- **`accounting_inventory_moves`** (2 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionOpsTax.tsx:L195] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L177]
+- **`accounting_tax_records`** (2 refs) — Writes: [src/components/Admin/EnterpriseAccounting/AccountingSectionOpsTax.tsx:L285] | Reads: [src/components/Admin/EnterpriseAccounting/EnterpriseAccountingHub.tsx:L189]
+- **`analytics_pageviews`** (2 refs) — Writes: [none] | Reads: [src/components/Admin/SimpleAnalyticsDashboard.tsx:L29, src/lib/simpleAnalytics.ts:L60]
+- **`system_logs`** (2 refs) — Writes: [src/lib/systemLogger.ts:L78] | Reads: [src/components/Admin/SystemLogsView.tsx:L63]
+- **`tourLabels`** (2 refs) — Writes: [none] | Reads: [src/lib/SettingsContext.tsx:L66, src/pages/Admin.tsx:L6704]
+- **`accounting_items`** (2 refs) — Writes: [src/plugins/AccountingPlugin.tsx:L268, src/plugins/AccountingPlugin.tsx:L1257] | Reads: [none]
+- **`waivers`** (2 refs) — Writes: [src/plugins/KioskPlugin.tsx:L326] | Reads: [src/plugins/KioskPlugin.tsx:L151]
+- **`accounting_accounts`** (2 refs) — Writes: [src/plugins/PluginContext.tsx:L2685] | Reads: [src/plugins/PluginContext.tsx:L2670]
 - **`whatsapp_chats`** (1 refs) — Writes: [none] | Reads: [src/components/Admin/TicketManager.tsx:L524]
 - **`whatsapp_messages`** (1 refs) — Writes: [none] | Reads: [src/components/Admin/TicketManager.tsx:L595]
-- **`_connection_test`** (1 refs) — Writes: [none] | Reads: [src/lib/firebase.ts:L63]
+- **`_connection_test`** (1 refs) — Writes: [none] | Reads: [src/lib/firebase.ts:L132]
 - **`uploads`** (1 refs) — Writes: [src/lib/imgbb.ts:L165] | Reads: [none]
-- **`email_logs`** (1 refs) — Writes: [none] | Reads: [src/pages/Admin.tsx:L3621]
-- **`tourTypes`** (1 refs) — Writes: [none] | Reads: [src/pages/Admin.tsx:L6065]
-- **`crm_automations`** (1 refs) — Writes: [src/plugins/CRMPlugin.tsx:L252] | Reads: [none]
+- **`email_logs`** (1 refs) — Writes: [none] | Reads: [src/pages/Admin.tsx:L3868]
+- **`tourTypes`** (1 refs) — Writes: [none] | Reads: [src/pages/Admin.tsx:L6638]
 - **`ota_sync_logs`** (1 refs) — Writes: [src/plugins/OTAPlugin.tsx:L57] | Reads: [none]
-- **`pos_items`** (1 refs) — Writes: [none] | Reads: [src/plugins/POSPlugin.tsx:L112]
 
 ## Fast Line-Range Index for Large Files
-- `Admin` (component, 7108 lines) -> `src/pages/Admin.tsx` **`L5200-L12307`**
-- `InventoryManager` (component, 2424 lines) -> `src/components/Admin/InventoryManager.tsx` **`L205-L2628`**
-- `BookingManager` (component, 1673 lines) -> `src/components/Admin/BookingManager.tsx` **`L47-L1719`**
-- `CommunicationManager` (component, 1465 lines) -> `src/pages/Admin.tsx` **`L3590-L5054`**
-- `ManualBookingModal` (component, 1354 lines) -> `src/components/Admin/ManualBookingModal.tsx` **`L33-L1386`**
-- `CRMPlugin` (component, 1290 lines) -> `src/plugins/CRMPlugin.tsx` **`L130-L1419`**
-- `RFIDPlugin` (component, 1188 lines) -> `src/plugins/RFIDPlugin.tsx` **`L100-L1287`**
-- `OtaImportModal` (component, 1139 lines) -> `src/components/Admin/OtaImportModal.tsx` **`L32-L1170`**
-- `GeneralSettings` (component, 1032 lines) -> `src/components/Admin/GeneralSettings.tsx` **`L68-L1099`**
-- `KioskPlugin` (component, 888 lines) -> `src/plugins/KioskPlugin.tsx` **`L52-L939`**
+- `Admin` (component, 6520 lines) -> `src/pages/Admin.tsx` **`L5446-L11965`**
+- `RoleHomeWorkspaces` (component, 3659 lines) -> `src/components/Admin/RoleHomeWorkspaces.tsx` **`L513-L4171`**
+- `BookingManager` (component, 3194 lines) -> `src/components/Admin/BookingManager.tsx` **`L80-L3273`**
+- `ManualBookingModal` (component, 2858 lines) -> `src/components/Admin/ManualBookingModal.tsx` **`L250-L3107`**
+- `InventoryManager` (component, 2826 lines) -> `src/components/Admin/InventoryManager.tsx` **`L260-L3085`**
+- `POSPlugin` (component, 2441 lines) -> `src/plugins/POSPlugin.tsx` **`L133-L2573`**
+- `DatabaseBackupResetManager` (component, 2293 lines) -> `src/components/Admin/DatabaseBackupResetManager.tsx` **`L505-L2797`**
+- `RedeemTopUpStation` (component, 2222 lines) -> `src/components/Admin/RedeemTopUpStation.tsx` **`L158-L2379`**
+- `CRMPlugin` (component, 2069 lines) -> `src/plugins/CRMPlugin.tsx` **`L159-L2227`**
+- `NfcWriteView` (component, 2022 lines) -> `src/components/Admin/NfcWriteView.tsx` **`L107-L2128`**
+- `BookingDetailModal` (component, 2013 lines) -> `src/components/Admin/BookingDetailModal.tsx` **`L53-L2065`**
+- `SuperadminBusinessDashboard` (component, 1709 lines) -> `src/components/Admin/SuperadminBusinessDashboard.tsx` **`L198-L1906`**
+- `AccountingSectionCore` (component, 1659 lines) -> `src/components/Admin/EnterpriseAccounting/AccountingSectionCore.tsx` **`L80-L1738`**
+- `OtaImportModal` (component, 1600 lines) -> `src/components/Admin/OtaImportModal.tsx` **`L52-L1651`**
+- `CommunicationManager` (component, 1464 lines) -> `src/pages/Admin.tsx` **`L3837-L5300`**
+- `AccountingPlugin` (component, 1448 lines) -> `src/plugins/AccountingPlugin.tsx` **`L214-L1661`**
+- `AgentDetailDrawer` (component, 1385 lines) -> `src/components/Admin/AgentDetailDrawer.tsx` **`L152-L1536`**
+- `OperationalDashboard` (component, 1334 lines) -> `src/components/Admin/OperationalDashboard.tsx` **`L140-L1473`**
+- `RFIDPlugin` (component, 1314 lines) -> `src/plugins/RFIDPlugin.tsx` **`L113-L1426`**
+- `AccountingSectionOpsTax` (component, 1312 lines) -> `src/components/Admin/EnterpriseAccounting/AccountingSectionOpsTax.tsx` **`L80-L1391`**
+- `PayoutManager` (component, 1296 lines) -> `src/components/Admin/PayoutManager.tsx` **`L128-L1423`**
+- `UserManager` (component, 1281 lines) -> `src/pages/Admin.tsx` **`L1634-L2914`**
+- `NfcBandInventoryView` (component, 1196 lines) -> `src/components/Admin/NfcBandInventoryView.tsx` **`L59-L1254`**
+- `RestaurantFnbHub` (component, 1143 lines) -> `src/components/Admin/RestaurantFnbHub.tsx` **`L53-L1195`**
+- `DepartmentalAccountingSuite` (component, 1099 lines) -> `src/components/Admin/DepartmentalAccountingSuite.tsx` **`L58-L1156`**
+- `RbacRoleManager` (component, 1093 lines) -> `src/components/Admin/RbacRoleManager.tsx` **`L52-L1144`**
+- `CategoryModuleHub` (component, 1067 lines) -> `src/components/Admin/CategoryModuleHub.tsx` **`L151-L1217`**
+- `AgentManagementHub` (component, 1008 lines) -> `src/components/Admin/AgentManagementHub.tsx` **`L53-L1060`**
+- `RfidBookingDetailModal` (component, 919 lines) -> `src/components/Admin/RfidBookingDetailModal.tsx` **`L40-L958`**
+- `KioskPlugin` (component, 919 lines) -> `src/plugins/KioskPlugin.tsx` **`L59-L977`**
+- `GeneralSettings` (component, 917 lines) -> `src/components/Admin/GeneralSettings.tsx` **`L69-L985`**
+- `BandReturnCleanModal` (component, 908 lines) -> `src/components/Admin/BandReturnCleanModal.tsx` **`L93-L1000`**
+- `CustomerDatabaseView` (component, 882 lines) -> `src/components/Admin/CustomerDatabaseView.tsx` **`L171-L1052`**
 - `TicketManager` (component, 861 lines) -> `src/components/Admin/TicketManager.tsx` **`L42-L902`**
-- `RfidBookingDetailModal` (component, 842 lines) -> `src/components/Admin/RfidBookingDetailModal.tsx` **`L30-L871`**
+- `RoleScopedPOS` (component, 828 lines) -> `src/components/Admin/RoleScopedPOS.tsx` **`L85-L912`**
+- `CasplaTopupTerminal` (component, 816 lines) -> `src/components/Admin/CasplaTopupTerminal.tsx` **`L31-L846`**
 - `AIHubManager` (component, 791 lines) -> `src/components/Admin/AIHubManager.tsx` **`L57-L847`**
-- `CasplaTopupTerminal` (component, 777 lines) -> `src/components/Admin/CasplaTopupTerminal.tsx` **`L31-L807`**
-- `AccountingPlugin` (component, 772 lines) -> `src/plugins/AccountingPlugin.tsx` **`L186-L957`**
-- `POSPlugin` (component, 715 lines) -> `src/plugins/POSPlugin.tsx` **`L69-L783`**
-- `UserManager` (component, 694 lines) -> `src/pages/Admin.tsx` **`L1441-L2134`**
-- `BookingDetailModal` (component, 677 lines) -> `src/components/Admin/BookingDetailModal.tsx` **`L33-L709`**
-- `PluginMarketplace` (component, 655 lines) -> `src/plugins/PluginMarketplace.tsx` **`L34-L688`**
-- `BackupManager` (component, 610 lines) -> `src/pages/Admin.tsx` **`L2979-L3588`**
-- `PayoutManager` (component, 588 lines) -> `src/components/Admin/PayoutManager.tsx` **`L16-L603`**
-- `SimpleAnalyticsDashboard` (component, 541 lines) -> `src/components/Admin/SimpleAnalyticsDashboard.tsx` **`L24-L564`**
-- `RfidHardwareWriterModal` (component, 519 lines) -> `src/components/Admin/RfidHardwareWriterModal.tsx` **`L25-L543`**
-- `ReviewManager` (component, 513 lines) -> `src/pages/Admin.tsx` **`L929-L1441`**
-- `AccountingSales` (component, 507 lines) -> `src/components/Admin/Accounting/AccountingSales.tsx` **`L14-L520`**
-- `AccountingBanking` (component, 488 lines) -> `src/components/Admin/Accounting/AccountingBanking.tsx` **`L20-L507`**
-- `AccountingPurchases` (component, 452 lines) -> `src/components/Admin/Accounting/AccountingPurchases.tsx` **`L18-L469`**
-- `StatsDashboard` (component, 449 lines) -> `src/components/Admin/StatsDashboard.tsx` **`L21-L469`**
-- `ImportBooking` (component, 440 lines) -> `src/components/Admin/ImportBooking.tsx` **`L17-L456`**
-- `BlogManager` (component, 421 lines) -> `src/pages/Admin.tsx` **`L7552-L7972`**
-- `CasplaActivityScanner` (component, 402 lines) -> `src/components/Admin/CasplaActivityScanner.tsx` **`L19-L420`**
-- `AccountingDashboard` (component, 400 lines) -> `src/components/Admin/Accounting/AccountingDashboard.tsx` **`L25-L424`**
-- `OTAPlugin` (component, 396 lines) -> `src/plugins/OTAPlugin.tsx` **`L39-L434`**
-- `handlePrintManifest` (function, 370 lines) -> `src/pages/Admin.tsx` **`L6484-L6853`**
-- `CasplaFastboatGate` (component, 364 lines) -> `src/components/Admin/CasplaFastboatGate.tsx` **`L19-L382`**
-- `InquiryManager` (component, 358 lines) -> `src/pages/Admin.tsx` **`L8456-L8813`**
-- `AccountingReports` (component, 350 lines) -> `src/components/Admin/Accounting/AccountingReports.tsx` **`L20-L369`**
-- `PaymentManager` (component, 348 lines) -> `src/pages/Admin.tsx` **`L2136-L2483`**
-- `issueRfidAndSyncBookingToLedger` (function, 344 lines) -> `src/plugins/PluginContext.tsx` **`L440-L783`**
-- `BookingReports` (component, 328 lines) -> `src/components/Admin/BookingReports.tsx` **`L35-L362`**
+- `AccountingSales` (component, 754 lines) -> `src/components/Admin/Accounting/AccountingSales.tsx` **`L17-L770`**
+- `AccountingSectionTrade` (component, 669 lines) -> `src/components/Admin/EnterpriseAccounting/AccountingSectionTrade.tsx` **`L103-L771`**
+- `NfcScanActivityView` (component, 667 lines) -> `src/components/Admin/NfcScanActivityView.tsx` **`L91-L757`**

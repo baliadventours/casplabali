@@ -119,6 +119,7 @@ export const DEFAULT_ERP_ACCOUNTS: ErpAccount[] = [
   { id: '2-00-01', code: '2-00-01', name: 'Pendapatan Diterima di Muka (Unearned)', category: 'LIABILITY', normalBalance: 'CREDIT', defaultDivision: '00', isActive: true },
   { id: '2-00-02', code: '2-00-02', name: 'Liabilitas Point Gelang NFC', category: 'LIABILITY', normalBalance: 'CREDIT', defaultDivision: '00', isActive: true },
   { id: '2-00-03', code: '2-00-03', name: 'Deposit Mitra Agent', category: 'LIABILITY', normalBalance: 'CREDIT', defaultDivision: '00', isActive: true },
+  { id: '2-00-06', code: '2-00-06', name: 'Utang Komisi Agent (Commission Payable)', category: 'LIABILITY', normalBalance: 'CREDIT', defaultDivision: '00', isActive: true },
   { id: '2-02-01', code: '2-02-01', name: 'Utang Pajak Restoran (PB1 10%)', category: 'LIABILITY', normalBalance: 'CREDIT', defaultDivision: '02', isActive: true },
   { id: '2-02-02', code: '2-02-02', name: 'Utang Service Charge Restoran', category: 'LIABILITY', normalBalance: 'CREDIT', defaultDivision: '02', isActive: true },
 
@@ -191,7 +192,8 @@ export type ErpJournalSourceType =
   | 'DEPRECIATION'
   | 'EXPENSE'
   | 'MANUAL'
-  | 'REVERSAL';
+  | 'REVERSAL'
+  | 'POS_SALE';
 
 export interface ErpJournalLine {
   accountId: string;
@@ -735,7 +737,8 @@ export async function executeAtomicNfcTap(
           memo: `Pengakuan pendapatan Divisi ${req.divisionCode}: ${req.itemName}`,
         });
       } else if (req.tapMode === 'DEDUCT_POINT') {
-        // Debit NFC Point Liability -> Credit Departmental Revenue (+ PB1 + Service Charge)
+        // Closed-loop deferred revenue: Debit NFC Point Liability -> Credit Unearned Revenue (2-00-01)
+        // Final division revenue (4-0X-01) is booked ONLY when field staff execute REDEEM_ITEM!
         lines.push({
           accountId: '2-00-02',
           accountName: ACCOUNT_NAME_MAP['2-00-02'],
@@ -745,34 +748,13 @@ export async function executeAtomicNfcTap(
           memo: `Potong point gelang ${req.nfcUid}: ${req.itemName}`,
         });
         lines.push({
-          accountId: revAcc,
-          accountName: ACCOUNT_NAME_MAP[revAcc] || revAcc,
-          divisionCode: req.divisionCode,
+          accountId: '2-00-01',
+          accountName: ACCOUNT_NAME_MAP['2-00-01'],
+          divisionCode: '00',
           debit: 0,
-          credit: baseSubtotal,
-          memo: `Penjualan Divisi ${req.divisionCode}: ${req.itemName} x${qty}`,
+          credit: totalChargedIDR,
+          memo: `Unearned POS Add-On (Menunggu Redeem Divisi ${req.divisionCode}): ${req.itemName} x${qty}`,
         });
-        if (serviceChargeIDR > 0) {
-          lines.push({
-            accountId: '2-02-02',
-            accountName: ACCOUNT_NAME_MAP['2-02-02'],
-            divisionCode: '02',
-            debit: 0,
-            credit: serviceChargeIDR,
-            memo: `Service charge Restoran: ${req.itemName}`,
-          });
-        }
-        if (taxIDR > 0) {
-          const taxAcc = req.restaurantMenu?.taxAccountId || '2-02-01';
-          lines.push({
-            accountId: taxAcc,
-            accountName: ACCOUNT_NAME_MAP[taxAcc] || 'Utang Pajak PB1',
-            divisionCode: '02',
-            debit: 0,
-            credit: taxIDR,
-            memo: `PB1 ${req.restaurantMenu?.taxRatePct || 10}%: ${req.itemName}`,
-          });
-        }
       } else if (req.tapMode === 'TOPUP_POINT') {
         lines.push({
           accountId: '1-00-01',
@@ -1015,7 +997,7 @@ export async function runMonthlyDepreciationBatch(
 }
 
 // ============================================================================
-// 8. GUARDED STARTER DATA SEEDERS (EXPLICIT USER ACTION ONLY, <= 10 DOCS EACH)
+// 8. CHART OF ACCOUNTS INITIALIZER
 // ============================================================================
 
 export async function seedDefaultErpChartOfAccounts(): Promise<number> {
@@ -1030,225 +1012,6 @@ export async function seedDefaultErpChartOfAccounts(): Promise<number> {
   }
   await batch.commit();
   return DEFAULT_ERP_ACCOUNTS.length;
-}
-
-export async function seedStarterRestaurantCatalog(): Promise<{ ingredients: number; menus: number }> {
-  const [ingSnap, menuSnap] = await Promise.all([
-    getDocs(query(collection(db, 'ingredients'), limit(3))),
-    getDocs(query(collection(db, 'restaurant_menus'), limit(3))),
-  ]);
-
-  let ingAdded = 0;
-  let menuAdded = 0;
-  const batch = writeBatch(db);
-
-  if (ingSnap.empty) {
-    const starterIngredients: Omit<IngredientDoc, 'updatedAt'>[] = [
-      { id: 'ing_rice', sku: 'ING-001', name: 'Beras Putih Premium', unit: 'gram', stockQty: 25000, minStockQty: 5000, avgUnitCost: 16, inventoryAccountId: '1-02-01' },
-      { id: 'ing_chicken', sku: 'ING-002', name: 'Ayam Fillet Dada', unit: 'gram', stockQty: 15000, minStockQty: 3000, avgUnitCost: 65, inventoryAccountId: '1-02-01' },
-      { id: 'ing_tuna', sku: 'ING-003', name: 'Ikan Tuna Segar Penida', unit: 'gram', stockQty: 12000, minStockQty: 2500, avgUnitCost: 95, inventoryAccountId: '1-02-01' },
-      { id: 'ing_veggie', sku: 'ING-004', name: 'Sayuran Segar & Lalapan', unit: 'gram', stockQty: 10000, minStockQty: 2000, avgUnitCost: 22, inventoryAccountId: '1-02-01' },
-      { id: 'ing_spice', sku: 'ING-005', name: 'Bumbu Bali & Minyak Goreng', unit: 'ml', stockQty: 8000, minStockQty: 1500, avgUnitCost: 35, inventoryAccountId: '1-02-01' },
-      { id: 'ing_coconut', sku: 'ING-006', name: 'Kelapa Muda Utuh', unit: 'pcs', stockQty: 120, minStockQty: 25, avgUnitCost: 12000, inventoryAccountId: '1-02-01' },
-    ];
-    for (const ing of starterIngredients) {
-      batch.set(doc(db, 'ingredients', ing.id), { ...ing, updatedAt: serverTimestamp() });
-      ingAdded += 1;
-    }
-  }
-
-  if (menuSnap.empty) {
-    const starterMenus: Omit<RestaurantMenuDoc, 'updatedAt'>[] = [
-      {
-        id: 'menu_buffet_lunch',
-        code: 'RES-BUF-01',
-        name: 'Caspla Beach Club Buffet Lunch',
-        menuType: 'BUFFET',
-        price: 125000,
-        taxRatePct: 0,
-        serviceChargePct: 0,
-        revenueAccountId: '4-02-01',
-        taxAccountId: '2-02-01',
-        cogsAccountId: '5-02-01',
-        isActive: true,
-        recipes: [
-          { ingredientId: 'ing_rice', ingredientName: 'Beras Putih Premium', unit: 'gram', qtyPerServing: 200 },
-          { ingredientId: 'ing_chicken', ingredientName: 'Ayam Fillet Dada', unit: 'gram', qtyPerServing: 180 },
-          { ingredientId: 'ing_veggie', ingredientName: 'Sayuran Segar & Lalapan', unit: 'gram', qtyPerServing: 120 },
-          { ingredientId: 'ing_spice', ingredientName: 'Bumbu Bali & Minyak Goreng', unit: 'ml', qtyPerServing: 60 },
-        ],
-      },
-      {
-        id: 'menu_grilled_tuna',
-        code: 'RES-ALC-01',
-        name: 'Grilled Penida Tuna Steak (A la Carte)',
-        menuType: 'ALA_CARTE',
-        price: 145000,
-        taxRatePct: 10,
-        serviceChargePct: 5,
-        revenueAccountId: '4-02-01',
-        taxAccountId: '2-02-01',
-        cogsAccountId: '5-02-01',
-        isActive: true,
-        recipes: [
-          { ingredientId: 'ing_tuna', ingredientName: 'Ikan Tuna Segar Penida', unit: 'gram', qtyPerServing: 250 },
-          { ingredientId: 'ing_rice', ingredientName: 'Beras Putih Premium', unit: 'gram', qtyPerServing: 180 },
-          { ingredientId: 'ing_veggie', ingredientName: 'Sayuran Segar & Lalapan', unit: 'gram', qtyPerServing: 100 },
-          { ingredientId: 'ing_spice', ingredientName: 'Bumbu Bali & Minyak Goreng', unit: 'ml', qtyPerServing: 50 },
-        ],
-      },
-      {
-        id: 'menu_fresh_coconut',
-        code: 'RES-ALC-02',
-        name: 'Fresh Young Coconut (A la Carte)',
-        menuType: 'ALA_CARTE',
-        price: 45000,
-        taxRatePct: 10,
-        serviceChargePct: 5,
-        revenueAccountId: '4-02-01',
-        taxAccountId: '2-02-01',
-        cogsAccountId: '5-02-01',
-        isActive: true,
-        recipes: [
-          { ingredientId: 'ing_coconut', ingredientName: 'Kelapa Muda Utuh', unit: 'pcs', qtyPerServing: 1 },
-        ],
-      },
-    ];
-    for (const m of starterMenus) {
-      batch.set(doc(db, 'restaurant_menus', m.id), { ...m, updatedAt: serverTimestamp() });
-      menuAdded += 1;
-    }
-  }
-
-  if (ingAdded > 0 || menuAdded > 0) {
-    await batch.commit();
-  }
-  return { ingredients: ingAdded, menus: menuAdded };
-}
-
-export async function seedStarterFixedAssets(): Promise<number> {
-  const snap = await getDocs(query(collection(db, 'fixed_assets'), limit(3)));
-  if (!snap.empty) return 0;
-
-  const starter: Omit<FixedAssetDoc, 'createdAt' | 'updatedAt'>[] = [
-    {
-      id: 'ast_boat_01',
-      assetCode: 'AST-01-001',
-      name: 'Fastboat Caspla 01 (Engine & Hull)',
-      divisionCode: '01',
-      acquisitionDate: '2025-01-15',
-      acquisitionCost: 1800000000,
-      salvageValue: 300000000,
-      usefulLifeMonths: 120,
-      accumulatedDepreciation: 0,
-      assetAccountId: '1-01-10',
-      accumDepAccountId: '1-01-19',
-      depExpenseAccountId: '6-01-01',
-      status: 'ACTIVE',
-      notes: 'Armada utama rute Sanur – Nusa Penida',
-    },
-    {
-      id: 'ast_resto_01',
-      assetCode: 'AST-02-001',
-      name: 'Kitchen Combi Oven & Chiller Set',
-      divisionCode: '02',
-      acquisitionDate: '2025-03-01',
-      acquisitionCost: 180000000,
-      salvageValue: 18000000,
-      usefulLifeMonths: 60,
-      accumulatedDepreciation: 0,
-      assetAccountId: '1-02-10',
-      accumDepAccountId: '1-02-19',
-      depExpenseAccountId: '6-02-01',
-      status: 'ACTIVE',
-      notes: 'Peralatan dapur utama Beach Club Restoran',
-    },
-    {
-      id: 'ast_ws_01',
-      assetCode: 'AST-03-001',
-      name: 'Jet Ski Yamaha VX & Snorkel Fleet (30 Set)',
-      divisionCode: '03',
-      acquisitionDate: '2025-04-10',
-      acquisitionCost: 320000000,
-      salvageValue: 40000000,
-      usefulLifeMonths: 48,
-      accumulatedDepreciation: 0,
-      assetAccountId: '1-03-10',
-      accumDepAccountId: '1-03-19',
-      depExpenseAccountId: '6-03-01',
-      status: 'ACTIVE',
-      notes: 'Unit watersport & perlengkapan snorkeling',
-    },
-    {
-      id: 'ast_tour_01',
-      assetCode: 'AST-04-001',
-      name: 'Toyota HiAce Commuter Nusa Penida',
-      divisionCode: '04',
-      acquisitionDate: '2025-02-01',
-      acquisitionCost: 560000000,
-      salvageValue: 120000000,
-      usefulLifeMonths: 72,
-      accumulatedDepreciation: 0,
-      assetAccountId: '1-04-10',
-      accumDepAccountId: '1-04-19',
-      depExpenseAccountId: '6-04-01',
-      status: 'ACTIVE',
-      notes: 'Armada darat paket tour Nusa Penida',
-    },
-  ];
-
-  const batch = writeBatch(db);
-  for (const a of starter) {
-    batch.set(doc(db, 'fixed_assets', a.id), {
-      ...a,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
-  await batch.commit();
-  return starter.length;
-}
-
-export async function seedStarterProductBundles(): Promise<number> {
-  const snap = await getDocs(query(collection(db, 'product_bundles'), limit(3)));
-  if (!snap.empty) return 0;
-
-  const starter: Omit<ProductBundleDoc, 'updatedAt'>[] = [
-    {
-      id: 'bnd_penida_d1',
-      sku: 'PKG-D1',
-      name: 'Package D1: Nusa Penida Snorkeling + Buffet Lunch',
-      publishedPrice: 950000,
-      netAgentPrice: 760000,
-      isActive: true,
-      allocations: [
-        { id: 'alloc_boat_go', label: 'Boarding Pass Bali – Nusa Penida', divisionCode: '01', entitlementType: 'BOAT', entitlementQty: 1, allocatedRevenue: 200000 },
-        { id: 'alloc_boat_ret', label: 'Boarding Pass Nusa Penida – Bali', divisionCode: '01', entitlementType: 'BOAT', entitlementQty: 1, allocatedRevenue: 200000 },
-        { id: 'alloc_buffet', label: 'Buffet Lunch Beach Club', divisionCode: '02', entitlementType: 'BUFFET', entitlementQty: 1, allocatedRevenue: 150000, restaurantMenuId: 'menu_buffet_lunch' },
-        { id: 'alloc_snorkel', label: 'Snorkeling with Equipment', divisionCode: '03', entitlementType: 'WATERSPORT', entitlementQty: 1, allocatedRevenue: 250000 },
-        { id: 'alloc_tour', label: 'West Penida Land Tour Transfer', divisionCode: '04', entitlementType: 'TOUR', entitlementQty: 1, allocatedRevenue: 150000 },
-      ],
-    },
-    {
-      id: 'bnd_ws_combo',
-      sku: 'PKG-WS2',
-      name: 'Watersport Explorer + Beach Club Lunch',
-      publishedPrice: 680000,
-      netAgentPrice: 540000,
-      isActive: true,
-      allocations: [
-        { id: 'alloc_ws_1', label: 'Banana Boat + Snorkeling Session', divisionCode: '03', entitlementType: 'WATERSPORT', entitlementQty: 1, allocatedRevenue: 530000 },
-        { id: 'alloc_ws_buffet', label: 'Buffet Lunch Beach Club', divisionCode: '02', entitlementType: 'BUFFET', entitlementQty: 1, allocatedRevenue: 150000, restaurantMenuId: 'menu_buffet_lunch' },
-      ],
-    },
-  ];
-
-  const batch = writeBatch(db);
-  for (const b of starter) {
-    batch.set(doc(db, 'product_bundles', b.id), { ...b, updatedAt: serverTimestamp() });
-  }
-  await batch.commit();
-  return starter.length;
 }
 
 // Re-export query helper for external modules

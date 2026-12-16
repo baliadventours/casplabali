@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   ListChecks,
   Plus,
-  Sparkles,
   Tag,
   Trash2,
 } from 'lucide-react';
@@ -28,33 +27,6 @@ const CHECKPOINT_CATEGORIES: RedeemCheckpointCategory[] = [
   'Meal',
   'Transport',
   'Add-On',
-];
-
-const SNORKELING_EXAMPLE_ITEMS: Omit<ProductInclusionItem, 'id'>[] = [
-  {
-    label: 'Gate check in Sanur',
-    redeemable: true,
-    category: 'Gate',
-    order: 1,
-  },
-  {
-    label: 'Snorkeling',
-    redeemable: true,
-    category: 'Activity',
-    order: 2,
-  },
-  {
-    label: 'Snorkeling Equipment',
-    redeemable: true,
-    category: 'Equipment',
-    order: 3,
-  },
-  {
-    label: 'Gate Check Out in Nusa Penida',
-    redeemable: true,
-    category: 'Gate',
-    order: 4,
-  },
 ];
 
 export function buildDefaultRedeemableFromPlain(
@@ -148,14 +120,6 @@ export default function RedeemableInclusionsEditor({
     setNewLabel('');
   };
 
-  const handleLoadExample = () => {
-    const seeded: ProductInclusionItem[] = SNORKELING_EXAMPLE_ITEMS.map((ex, idx) => ({
-      id: `inc_ex_${idx + 1}_${Date.now().toString(36)}`,
-      ...ex,
-    }));
-    commit(seeded);
-  };
-
   const handleUpdate = (idx: number, patch: Partial<ProductInclusionItem>) => {
     const copy = [...normalizedItems];
     copy[idx] = { ...copy[idx], ...patch };
@@ -198,16 +162,6 @@ export default function RedeemableInclusionsEditor({
             <p className="text-xs text-slate-500 leading-relaxed">{subtitle}</p>
           )}
         </div>
-
-        <button
-          type="button"
-          onClick={handleLoadExample}
-          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-brand-soft hover:border-brand-border text-xs font-semibold text-slate-700 hover:text-primary-hover inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-          title="Load 4-step Snorkeling Tour checkpoint preset"
-        >
-          <Sparkles className="h-3.5 w-3.5 text-primary" />
-          <span>Load Snorkeling Example</span>
-        </button>
       </div>
 
       {/* Quick Add Input Row */}
@@ -272,15 +226,7 @@ export default function RedeemableInclusionsEditor({
       {/* Items List */}
       {normalizedItems.length === 0 ? (
         <div className="py-5 px-4 text-center rounded-lg border border-dashed border-slate-200 text-xs text-slate-500">
-          No inclusions added yet. Add checkpoints above or click{' '}
-          <button
-            type="button"
-            onClick={handleLoadExample}
-            className="font-bold text-primary hover:underline cursor-pointer"
-          >
-            Load Snorkeling Example
-          </button>
-          .
+          No inclusions added yet. Add checkpoints above.
         </div>
       ) : (
         <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white">

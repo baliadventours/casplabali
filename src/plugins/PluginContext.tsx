@@ -35,6 +35,9 @@ export type BookingSourceChannel =
   | 'OTA - GetYourGuide'
   | 'OTA - Klook'
   | 'OTA - Airbnb'
+  | 'OTA - Trip.com'
+  | 'OTA - Traveloka'
+  | `OTA - ${string}`
   | 'Agent - Phone'
   | 'Agent - Email'
   | 'Agent - Walk-In'
@@ -56,6 +59,27 @@ export interface RfidEntitlementItem {
   sourceBookingId?: string;
   sourceBandBookingId?: string;
   sourceBandCode?: string;
+  /** Category-counter scoping & icon metadata for multi-category packages */
+  categoryKey?: 'package' | 'tour' | 'watersport' | 'boat' | 'fnb';
+  divisionCode?: string;
+  iconKey?: string;
+  reiconName?: string;
+  customIconSvg?: string;
+  sourcePackageName?: string;
+  allocatedRevenue?: number;
+  /** Distinguishes pre-booked package inclusions from Counter/POS point add-ons */
+  source?: 'package' | 'pos_addon';
+  posOrderId?: string;
+  posOrderRef?: string;
+  productId?: string;
+  productDocId?: string;
+  unitLabel?: string;
+  pointsPaid?: number;
+  /** Travel Agent attribution & commission (on-site POS add-ons are commission-only, matured on redeem) */
+  agentId?: string;
+  agentName?: string;
+  commissionPct?: number;
+  allocatedCommissionIDR?: number;
 }
 
 export interface PluginDefinition {
@@ -218,7 +242,7 @@ export const ENTERPRISE_PLUGINS: PluginDefinition[] = [
       'Viator, GetYourGuide, Klook & Airbnb',
       'Rate Parity & Commission Calculator',
       'OTA Booking → Auto RFID & Ledger Sync',
-      'Live Webhook Reservation Simulator',
+      'Live Webhook Reservation Sync',
     ],
   },
 ];
@@ -281,7 +305,13 @@ export function normalizeBookingSourceLabel(rawSource?: string, paymentMethod?: 
   if (s.includes('viator')) return 'OTA - Viator';
   if (s.includes('getyourguide') || s.includes('gyg')) return 'OTA - GetYourGuide';
   if (s.includes('klook')) return 'OTA - Klook';
+  if (s.includes('trip.com') || s.includes('tripcom')) return 'OTA - Trip.com';
   if (s.includes('airbnb')) return 'OTA - Airbnb';
+  if (s.includes('traveloka')) return 'OTA - Traveloka';
+  if (s.startsWith('ota - ') || s.startsWith('ota:')) {
+    const customName = (rawSource || '').replace(/^ota\s*[-:]\s*/i, '').trim();
+    return customName ? `OTA - ${customName}` : 'OTA - Custom';
+  }
   if (s.includes('agent') && s.includes('phone')) return 'Agent - Phone';
   if (s.includes('agent') && s.includes('email')) return 'Agent - Email';
   if (s.includes('agent') && s.includes('walk')) return 'Agent - Walk-In';
@@ -353,7 +383,8 @@ function resolveCheckpointsForBookedItem(
     if (
       validDirect.length > 1 ||
       (validDirect.length === 1 &&
-        String(validDirect[0].label || '').trim().toLowerCase() !== String(title || '').trim().toLowerCase())
+        (String(validDirect[0].label || '').trim().toLowerCase() !== String(title || '').trim().toLowerCase() ||
+          Boolean(validDirect[0].customIconSvg || validDirect[0].reiconName)))
     ) {
       return validDirect;
     }
@@ -452,7 +483,7 @@ export function buildEntitlementsFromBooking(
       );
 
       if (checkpoints.length > 0) {
-        checkpoints.forEach((cp, cpIdx) => {
+        checkpoints.forEach((cp: any, cpIdx) => {
           items.push({
             id: `cp-${bi.category}-${bi.itemId || idx}-${cp.id || cpIdx + 1}`,
             name: String(cp.label).trim(),
@@ -462,6 +493,14 @@ export function buildEntitlementsFromBooking(
             quantity: perBand && bi.category === 'tour' ? 1 : Number(bi.quantity || 1),
             active: true,
             status: 'active',
+            ...(cp.categoryKey ? { categoryKey: cp.categoryKey } : {}),
+            ...(cp.divisionCode ? { divisionCode: cp.divisionCode } : {}),
+            ...(cp.iconKey ? { iconKey: cp.iconKey } : {}),
+            ...(cp.reiconName ? { reiconName: cp.reiconName } : {}),
+            ...(cp.customIconSvg ? { customIconSvg: cp.customIconSvg } : {}),
+            ...(typeof cp.allocatedRevenue === 'number'
+              ? { allocatedRevenue: cp.allocatedRevenue }
+              : {}),
           });
         });
       } else {
@@ -493,7 +532,7 @@ export function buildEntitlementsFromBooking(
     );
 
     if (checkpoints.length > 0) {
-      checkpoints.forEach((cp, cpIdx) => {
+      checkpoints.forEach((cp: any, cpIdx) => {
         items.push({
           id: `cp-tour-${booking.tourId || 'main'}-${cp.id || cpIdx + 1}`,
           name: String(cp.label).trim(),
@@ -503,6 +542,14 @@ export function buildEntitlementsFromBooking(
           quantity: pax,
           active: true,
           status: 'active',
+          ...(cp.categoryKey ? { categoryKey: cp.categoryKey } : {}),
+          ...(cp.divisionCode ? { divisionCode: cp.divisionCode } : {}),
+          ...(cp.iconKey ? { iconKey: cp.iconKey } : {}),
+          ...(cp.reiconName ? { reiconName: cp.reiconName } : {}),
+          ...(cp.customIconSvg ? { customIconSvg: cp.customIconSvg } : {}),
+          ...(typeof cp.allocatedRevenue === 'number'
+            ? { allocatedRevenue: cp.allocatedRevenue }
+            : {}),
         });
       });
     } else {
@@ -851,11 +898,15 @@ export async function issueRfidAndSyncBookingToLedger(
   const isWalkIn = Boolean(booking.isWalkIn);
   const hasAgent = !isWalkIn && Boolean(booking.agentName || booking.agentId || bookingSource.startsWith('Agent'));
   const isOta = !isWalkIn && !hasAgent && bookingSource.startsWith('OTA');
+  const isNetRateContract = booking.agentContractMode === 'net_rate';
 
-  let commissionPercent = Number(booking.agentCommissionPercent ?? 0);
-  let commissionAmount = Number(booking.agentCommissionAmount ?? 0);
+  let commissionPercent = isNetRateContract ? 0 : Number(booking.agentCommissionPercent ?? 0);
+  let commissionAmount = isNetRateContract ? 0 : Number(booking.agentCommissionAmount ?? 0);
 
-  if (hasAgent) {
+  if (isNetRateContract) {
+    commissionPercent = 0;
+    commissionAmount = 0;
+  } else if (hasAgent) {
     if (commissionAmount > 0 && commissionPercent <= 0 && gross > 0) {
       commissionPercent = Number(((commissionAmount / gross) * 100).toFixed(2));
     } else if (commissionPercent > 0 && commissionAmount <= 0 && gross > 0) {
@@ -1345,10 +1396,14 @@ export function calculateBandRevenueShare(
   const hasAgent = !isWalkIn && hasExplicitAgent;
   const isOta = !isWalkIn && !hasAgent && bookingSource.startsWith('OTA');
 
-  let commissionPercent = Number(bookingData.agentCommissionPercent ?? 0);
-  let bookingCommissionAmount = Number(bookingData.agentCommissionAmount ?? 0);
+  const isNetRateContract = bookingData.agentContractMode === 'net_rate';
+  let commissionPercent = isNetRateContract ? 0 : Number(bookingData.agentCommissionPercent ?? 0);
+  let bookingCommissionAmount = isNetRateContract ? 0 : Number(bookingData.agentCommissionAmount ?? 0);
 
-  if (hasAgent) {
+  if (isNetRateContract) {
+    commissionPercent = 0;
+    bookingCommissionAmount = 0;
+  } else if (hasAgent) {
     // Honor explicit fixed_per_product, custom, manual, or stored agentCommissionAmount first
     if (bookingCommissionAmount > 0 && bookingGross > 0) {
       if (

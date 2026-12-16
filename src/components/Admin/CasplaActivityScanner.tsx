@@ -343,7 +343,7 @@ export default function CasplaActivityScanner({
         </div>
       </div>
 
-      {/* RIGHT: Station Selector & Passenger Tap Simulator */}
+      {/* RIGHT: Station Selector & Live NFC Terminal */}
       <div className="flex-1 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
         <div>
           <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -351,7 +351,7 @@ export default function CasplaActivityScanner({
             Nusa Penida Beach Club Activity Checkpoints
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Switch the scanner terminal to any station or tap on any arriving guest to test live deduction.
+            Switch the scanner terminal to any station and tap an arriving guest wristband to process redemption.
           </p>
         </div>
 
@@ -404,7 +404,7 @@ export default function CasplaActivityScanner({
         {/* Arrived Travelers at Beach Club Table */}
         <div className="space-y-2 pt-2 border-t border-slate-100">
           <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
-            Active Wristbands on Site (Tap to test deduction)
+            Active Wristbands on Site
           </label>
 
           <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[360px]">

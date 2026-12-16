@@ -1,0 +1,74 @@
+{
+  "id": "/redeem",
+  "name": "Caspla Redeem & POS",
+  "short_name": "Caspla POS",
+  "description": "Mobile-first NFC Wristband Redeem Station & Cashier POS PWA for Caspla Bali Group staff.",
+  "start_url": "/redeem",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0F766E",
+  "background_color": "#F8FAFC",
+  "categories": ["business", "productivity", "finance"],
+  "shortcuts": [
+    {
+      "name": "POS Cashier",
+      "short_name": "POS",
+      "description": "Open onsite Cashier POS register",
+      "url": "/redeem?tab=pos",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Redeem Station",
+      "short_name": "Redeem",
+      "description": "Scan guest NFC wristband to redeem inclusions",
+      "url": "/redeem?tab=redeem",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Band Top-Up",
+      "short_name": "Top-Up",
+      "description": "Add wristband points at counter",
+      "url": "/redeem?tab=topup",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

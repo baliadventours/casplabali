@@ -482,7 +482,7 @@ export const CustomerDatabaseView: React.FC<CustomerDatabaseViewProps> = ({
       if (sortBy === 'spend_desc') return b.grossSpendIDR - a.grossSpendIDR;
       if (sortBy === 'bookings_desc') return b.bookingsCount - a.bookingsCount;
       if (sortBy === 'recent') return (b.lastPurchaseDate || '').localeCompare(a.lastPurchaseDate || '');
-      return a.name.localeCompare(b.name);
+      return String(a.name || '').localeCompare(String(b.name || ''));
     });
   }, [customers, searchQuery, channelFilter, repeatFilter, sortBy]);
 

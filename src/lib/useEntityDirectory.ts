@@ -180,7 +180,7 @@ export function useEntityDirectory(opts: UseEntityDirectoryOptions) {
       }
     });
 
-    return Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName));
+    return Array.from(map.values()).sort((a, b) => String(a.fullName || '').localeCompare(String(b.fullName || '')));
   }, [crmContacts, bookings]);
 
   const agents = useMemo<AgentProfile[]>(() => {
@@ -255,7 +255,7 @@ export function useEntityDirectory(opts: UseEntityDirectoryOptions) {
       }
     });
 
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(map.values()).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   }, [users, tours, bills]);
 
   const customerOptions = useMemo<EntitySearchOption[]>(

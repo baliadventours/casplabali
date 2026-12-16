@@ -4,8 +4,14 @@ export type NormalizedRole =
   | 'boss'
   | 'manager'
   | 'reservation'
+  | 'boat_staff'
+  | 'tour_staff'
+  | 'watersport_staff'
+  | 'fnb_staff'
+  | 'package_staff'
   | 'field'
   | 'operator'
+  | 'counter'
   | 'band_admin'
   | 'accounting'
   | 'tour_operation'
@@ -30,8 +36,14 @@ const VALID_ROLES = new Set<NormalizedRole>([
   'boss',
   'manager',
   'reservation',
+  'boat_staff',
+  'tour_staff',
+  'watersport_staff',
+  'fnb_staff',
+  'package_staff',
   'field',
   'operator',
+  'counter',
   'band_admin',
   'accounting',
   'tour_operation',
@@ -54,11 +66,11 @@ export function normalizeRole(
   const rawRole = (role || '').trim().toLowerCase();
 
   // Primary owner failsafe so the owner can never lock themselves out
-  if (cleanEmail && cleanEmail === PRIMARY_OWNER_EMAIL && (!rawRole || rawRole === 'boss' || rawRole === 'admin' || rawRole === 'customer')) {
+  if (cleanEmail && cleanEmail === PRIMARY_OWNER_EMAIL && (!rawRole || rawRole === 'boss' || rawRole === 'admin' || rawRole === 'superadmin' || rawRole === 'customer')) {
     return 'boss';
   }
 
-  if (rawRole === 'admin' || rawRole === 'boss') {
+  if (rawRole === 'admin' || rawRole === 'boss' || rawRole === 'superadmin') {
     return 'boss';
   }
 
@@ -93,18 +105,18 @@ export interface RoleDefinitionMeta {
 export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
   {
     value: 'boss',
-    label: 'Boss (Superadmin)',
-    shortLabel: 'Boss',
+    label: 'Superadmin',
+    shortLabel: 'Superadmin',
     category: 'staff',
-    description: 'Executive business summary, revenue intelligence & full governance',
+    description: 'Full access across all roles, modules, user creation, backup & governance',
     badgeClass: 'bg-[#F0FDFA] text-[#115E59] border border-[#99F6E4]',
     landingMenu: 'dashboard',
     permissions: [
-      'Executive business operation & financial summary',
-      'Full access to all modules, settings & backup',
+      'Unrestricted access to every operational, accounting, and POS role',
+      'Full access to all modules, settings, backup & reset',
       'Direct delete & Manager Delete Approval authority',
       'Full access to User & System Audit Logs',
-      'Manage staff accounts & access roles',
+      'Create & manage all staff accounts including Superadmin',
     ],
   },
   {
@@ -112,15 +124,15 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
     label: 'Manager',
     shortLabel: 'Manager',
     category: 'staff',
-    description: 'Operational supervision, guest check-in, NFC oversight & manager delete approvals',
+    description: 'Administrative role: operational oversight, team & settings administration, and delete approvals',
     badgeClass: 'bg-slate-900 text-white',
     landingMenu: 'dashboard',
     permissions: [
-      'Supervise physical guest check-in & wristband lifecycle',
+      'Administrative oversight of Bookings, Products, Accounting, Agents & Settings',
       'Direct delete & Manager Delete Approval authority',
       'Read & audit User and System Activity Logs',
-      'Full operational control of Bookings, NFC, Tours & CRM',
-      'Assign roles to staff and manage daily queues',
+      'Supervise guest check-in, wristband lifecycle & daily queues',
+      'Assign staff roles and customize operational permissions',
     ],
   },
   {
@@ -128,14 +140,74 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
     label: 'Reservation',
     shortLabel: 'Reservation',
     category: 'staff',
-    description: 'Unified Booking & Pair desk, active guest list & top-up/add-on support (no redeem)',
+    description: 'Booking CRUD, guest check-in & NFC band pairing (delete requires Manager approval)',
     badgeClass: 'bg-sky-50 text-sky-700 border border-sky-200',
     landingMenu: 'dashboard',
     permissions: [
-      'Create bookings and pair NFC wristbands in Booking & Pair',
-      'Add extra points & add-ons to active bands (no rewrite before return)',
-      'View Active Guest List and Departure Schedule',
-      'Cannot redeem bands (restricted to Field Staff or higher)',
+      'Create, read, update & reschedule bookings and assign guides',
+      'Pair & write NFC wristbands and manage Active Guest List / Calendar',
+      'Delete requests submit automatically for Manager authorization',
+      'Cannot redeem bands or access Accounting / Settings',
+    ],
+  },
+  {
+    value: 'tour_staff',
+    label: 'Tour Staff (Redeem)',
+    shortLabel: 'Tour',
+    category: 'staff',
+    description: 'Redeem-only station staff for Tour items (Div 04). Automatically locked to /redeem.',
+    badgeClass: 'bg-violet-50 text-violet-800 border border-violet-200',
+    landingMenu: 'nfc-station',
+    permissions: [
+      'Auto-redirects to /redeem immediately on sign-in',
+      'Displays ONLY the Redeem screen — no POS, Top-Up, or Admin modules',
+      'Scans guest wristbands to redeem Tour package & Counter add-on items only',
+      'Triggers Final Tour Revenue recognition upon redemption',
+    ],
+  },
+  {
+    value: 'watersport_staff',
+    label: 'Water Sport Staff (Redeem)',
+    shortLabel: 'Water Sport',
+    category: 'staff',
+    description: 'Redeem-only station staff for Water Sport items (Div 03). Automatically locked to /redeem.',
+    badgeClass: 'bg-teal-50 text-teal-800 border border-teal-200',
+    landingMenu: 'nfc-station',
+    permissions: [
+      'Auto-redirects to /redeem immediately on sign-in',
+      'Displays ONLY the Redeem screen — no POS, Top-Up, or Admin modules',
+      'Scans guest wristbands to redeem Water Sport package & Counter add-on items only',
+      'Triggers Final Water Sport Revenue recognition upon redemption',
+    ],
+  },
+  {
+    value: 'boat_staff',
+    label: 'Boat / Gate / Boarding Staff (Redeem)',
+    shortLabel: 'Boat / Gate',
+    category: 'staff',
+    description: 'Redeem-only station staff for Boat & Gate Boarding (Div 01). Automatically locked to /redeem.',
+    badgeClass: 'bg-sky-50 text-sky-800 border border-sky-200',
+    landingMenu: 'nfc-station',
+    permissions: [
+      'Auto-redirects to /redeem immediately on sign-in',
+      'Displays ONLY the Redeem screen — no POS, Top-Up, or Admin modules',
+      'Scans guest wristbands to redeem Boat & Boarding package & Counter add-on items only',
+      'Triggers Final Boat Revenue recognition upon redemption',
+    ],
+  },
+  {
+    value: 'fnb_staff',
+    label: 'F&B Staff (Redeem)',
+    shortLabel: 'F&B',
+    category: 'staff',
+    description: 'Redeem-only station staff for Restaurant & F&B items (Div 02). Automatically locked to /redeem.',
+    badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200',
+    landingMenu: 'nfc-station',
+    permissions: [
+      'Auto-redirects to /redeem immediately on sign-in',
+      'Displays ONLY the Redeem screen — no POS, Top-Up, or Admin modules',
+      'Scans guest wristbands to redeem F&B package & Counter add-on items only',
+      'Triggers Final F&B Revenue recognition upon redemption',
     ],
   },
   {
@@ -167,6 +239,21 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
     ],
   },
   {
+    value: 'counter',
+    label: 'Counter (POS)',
+    shortLabel: 'Counter',
+    category: 'staff',
+    description: 'Band Point Top-Up (Cash, QRIS, Card, Transfer) & Points-Only Add-On POS across all divisions',
+    badgeClass: 'bg-teal-50 text-teal-800 border border-teal-200',
+    landingMenu: 'plugin-pos',
+    permissions: [
+      'Top up guest wristband points via Cash, QRIS, Card & Bank Transfer (plus Walk-In Band issue)',
+      'Sell extra Tour, Boat, Watersport & F&B add-ons strictly via Wristband Points (Published Rate)',
+      'Append purchased add-ons onto guest wristbands automatically for division redemption',
+      'Cannot delete bookings or access back-office accounting / settings',
+    ],
+  },
+  {
     value: 'band_admin',
     label: 'Band Admin',
     shortLabel: 'Band Admin',
@@ -186,14 +273,14 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
     label: 'Accounting',
     shortLabel: 'Accounting',
     category: 'staff',
-    description: 'Accounting ledger, payouts, reports (Manager approval for deletes)',
+    description: 'Accounting CRUD (deletes require Manager approval) + Booking List & Invoices',
     badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200',
-    landingMenu: 'plugin-accounting',
+    landingMenu: 'acc-dashboard',
     permissions: [
-      'Access Double-Entry Accounting, Sales & Commissions',
-      'Manage Vendor Bills, Agent Payouts & Financial Reports',
-      'Inspect NFC cashless settlements & promo coupons',
-      'Delete operations automatically submit Manager approval requests',
+      'Create & update Accounting records across all 10 modules (GL, Cash & Bank, AR/AP, Inventory, Fixed Assets, Tax, Reports)',
+      'View Booking List & generate, send, or settle Booking Invoices & Agent Payouts',
+      'All delete operations automatically submit a Manager approval request',
+      'Cannot edit/delete bookings or write NFC wristbands',
     ],
   },
   {
@@ -260,10 +347,17 @@ export const ALL_ASSIGNABLE_ROLES: RoleDefinitionMeta[] = [
 ];
 
 export const ALL_ROLE_BADGE_MAP: Record<string, { label: string; badgeClass: string }> = {
-  boss: { label: 'Boss (Superadmin)', badgeClass: 'bg-[#F0FDFA] text-[#115E59] border border-[#99F6E4]' },
-  admin: { label: 'Boss (Superadmin)', badgeClass: 'bg-[#F0FDFA] text-[#115E59] border border-[#99F6E4]' },
+  boss: { label: 'Superadmin', badgeClass: 'bg-[#F0FDFA] text-[#115E59] border border-[#99F6E4]' },
+  admin: { label: 'Superadmin', badgeClass: 'bg-[#F0FDFA] text-[#115E59] border border-[#99F6E4]' },
+  superadmin: { label: 'Superadmin', badgeClass: 'bg-[#F0FDFA] text-[#115E59] border border-[#99F6E4]' },
   manager: { label: 'Manager', badgeClass: 'bg-slate-900 text-white' },
   reservation: { label: 'Reservation', badgeClass: 'bg-sky-50 text-sky-700 border border-sky-200' },
+  counter: { label: 'Counter (POS)', badgeClass: 'bg-teal-50 text-teal-800 border border-teal-200' },
+  boat_staff: { label: 'Boat / Gate Staff', badgeClass: 'bg-sky-50 text-sky-800 border border-sky-200' },
+  tour_staff: { label: 'Tour Staff', badgeClass: 'bg-violet-50 text-violet-800 border border-violet-200' },
+  watersport_staff: { label: 'Water Sport Staff', badgeClass: 'bg-teal-50 text-teal-800 border border-teal-200' },
+  fnb_staff: { label: 'F&B Staff', badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200' },
+  package_staff: { label: 'Tour Staff', badgeClass: 'bg-violet-50 text-violet-800 border border-violet-200' },
   field: { label: 'Field Role', badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200' },
   operator: { label: 'Operator', badgeClass: 'bg-indigo-50 text-indigo-700 border border-indigo-200' },
   band_admin: { label: 'Band Admin', badgeClass: 'bg-cyan-50 text-cyan-800 border border-cyan-200' },
@@ -309,9 +403,9 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
   },
   {
     id: 'nfc-station',
-    label: 'Band Reader',
+    label: 'Band Scanner & POS',
     section: 'operational',
-    description: 'Scan wristband to Redeem package items, Purchase products & Top Up points',
+    description: 'Scan wristband to Redeem package items, Purchase products, Top Up points & Point of Sales',
     includedMenuIds: ['nfc-station', 'nfc-read', 'plugin-pos', 'field-addons', 'restaurant-fnb'],
   },
   {
@@ -334,6 +428,41 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
     section: 'operational',
     description: 'Real-time boat, activity & time-slot capacity management',
     includedMenuIds: ['live-inventory'],
+  },
+  {
+    id: 'module-package',
+    label: 'Package Module',
+    section: 'operational',
+    description: 'Multi-category packages built from Tour, Boat, Watersport & F&B or manual items',
+    includedMenuIds: ['module-package'],
+  },
+  {
+    id: 'module-tour',
+    label: 'Tour Module',
+    section: 'operational',
+    description: 'Single tour & excursion products (Div 04)',
+    includedMenuIds: ['module-tour'],
+  },
+  {
+    id: 'module-boat',
+    label: 'Boat Module',
+    section: 'operational',
+    description: 'Boat tickets & charters (Div 01)',
+    includedMenuIds: ['module-boat'],
+  },
+  {
+    id: 'module-watersport',
+    label: 'Watersport Module',
+    section: 'operational',
+    description: 'Watersport activities (Jetski, Snorkeling) (Div 03)',
+    includedMenuIds: ['module-watersport'],
+  },
+  {
+    id: 'module-fnb',
+    label: 'F&B Module',
+    section: 'operational',
+    description: 'Restaurant F&B menus, buffet & beverages (Div 02)',
+    includedMenuIds: ['module-fnb', 'restaurant-fnb'],
   },
   {
     id: 'users-customers',
@@ -377,15 +506,30 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
     id: 'plugin-accounting',
     label: 'Accounting',
     section: 'system',
-    description: 'Double-entry ledger, P&L, vendor bills, revenue reports & promo coupons',
-    includedMenuIds: ['plugin-accounting', 'fixed-assets', 'reports', 'coupons'],
+    description: '10-module Indonesian Accounting Suite: Dashboard, GL, Cash & Bank, AR/AP, Inventory, Fixed Assets, Tax, Reports & Settings',
+    includedMenuIds: [
+      'plugin-accounting',
+      'acc-dashboard',
+      'acc-gl',
+      'acc-cashbank',
+      'acc-sales-ar',
+      'acc-purchases-ap',
+      'acc-inventory',
+      'acc-fixed-assets',
+      'acc-tax',
+      'acc-reports',
+      'acc-settings',
+      'fixed-assets',
+      'reports',
+      'coupons',
+    ],
   },
   {
     id: 'payouts',
-    label: 'Agent Payouts',
+    label: 'Agent & Payouts',
     section: 'system',
-    description: 'Partner & travel agent commission settlements',
-    includedMenuIds: ['payouts'],
+    description: 'Agent directory, payout bank details & commission settlements',
+    includedMenuIds: ['payouts', 'agents'],
   },
   {
     id: 'blog',
@@ -425,6 +569,7 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
     description: 'General currency, payment gateways, email/WhatsApp, modules & backup',
     includedMenuIds: [
       'general-settings',
+      'ota-settings',
       'payment-settings',
       'communication',
       'plugin-marketplace',
@@ -495,6 +640,11 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     modules: [
       'dashboard',
       'bookings',
+      'module-package',
+      'module-tour',
+      'module-boat',
+      'module-watersport',
+      'module-fnb',
       'nfc-station',
       'nfc-bands',
       'schedule',
@@ -507,6 +657,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'blog',
       'users-admins',
       'system-logs',
+      'general-settings',
     ],
     capabilities: {
       canRedeemBand: true,
@@ -534,6 +685,61 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       canViewSystemLogs: false,
     },
   },
+  boat_staff: {
+    modules: [],
+    capabilities: {
+      canRedeemBand: true,
+      requiresPhysicalScanToRedeem: true,
+      canRegisterPhysicalBand: false,
+      canManageBandLifecycle: false,
+      canDirectDelete: false,
+      canViewSystemLogs: false,
+    },
+  },
+  tour_staff: {
+    modules: [],
+    capabilities: {
+      canRedeemBand: true,
+      requiresPhysicalScanToRedeem: true,
+      canRegisterPhysicalBand: false,
+      canManageBandLifecycle: false,
+      canDirectDelete: false,
+      canViewSystemLogs: false,
+    },
+  },
+  watersport_staff: {
+    modules: [],
+    capabilities: {
+      canRedeemBand: true,
+      requiresPhysicalScanToRedeem: true,
+      canRegisterPhysicalBand: false,
+      canManageBandLifecycle: false,
+      canDirectDelete: false,
+      canViewSystemLogs: false,
+    },
+  },
+  fnb_staff: {
+    modules: [],
+    capabilities: {
+      canRedeemBand: true,
+      requiresPhysicalScanToRedeem: true,
+      canRegisterPhysicalBand: false,
+      canManageBandLifecycle: false,
+      canDirectDelete: false,
+      canViewSystemLogs: false,
+    },
+  },
+  package_staff: {
+    modules: [],
+    capabilities: {
+      canRedeemBand: true,
+      requiresPhysicalScanToRedeem: true,
+      canRegisterPhysicalBand: false,
+      canManageBandLifecycle: false,
+      canDirectDelete: false,
+      canViewSystemLogs: false,
+    },
+  },
   field: {
     modules: [
       'nfc-station',
@@ -554,6 +760,19 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'nfc-station',
       'bookings',
       'schedule',
+    ],
+    capabilities: {
+      canRedeemBand: true,
+      requiresPhysicalScanToRedeem: true,
+      canRegisterPhysicalBand: false,
+      canManageBandLifecycle: false,
+      canDirectDelete: false,
+      canViewSystemLogs: false,
+    },
+  },
+  counter: {
+    modules: [
+      'nfc-station',
     ],
     capabilities: {
       canRedeemBand: true,
@@ -599,6 +818,11 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   tour_operation: {
     modules: [
       'dashboard',
+      'module-package',
+      'module-tour',
+      'module-boat',
+      'module-watersport',
+      'module-fnb',
       'schedule',
       'live-inventory',
       'all-tours',
@@ -647,7 +871,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   },
 };
 
-const RBAC_STORAGE_KEY = 'caspla_rbac_matrix_v3';
+const RBAC_STORAGE_KEY = 'caspla_rbac_matrix_v9';
 
 let activeRbacMatrix: RbacMatrixConfig = loadCachedRbacMatrix();
 
@@ -729,11 +953,27 @@ export function isManagerOrBoss(role?: string | null, email?: string | null): bo
   return norm === 'boss' || norm === 'manager';
 }
 
+export const REDEEM_ONLY_STAFF_ROLES = new Set<NormalizedRole>([
+  'watersport_staff',
+  'boat_staff',
+  'fnb_staff',
+  'tour_staff',
+  'package_staff',
+]);
+
+export function isRedeemOnlyStaffRole(
+  role?: string | null,
+  email?: string | null
+): boolean {
+  return REDEEM_ONLY_STAFF_ROLES.has(normalizeRole(role, email));
+}
+
 export function isStaffDashboardRole(
   role?: string | null,
   email?: string | null
 ): boolean {
-  return normalizeRole(role, email) !== 'customer';
+  const norm = normalizeRole(role, email);
+  return norm !== 'customer' && !REDEEM_ONLY_STAFF_ROLES.has(norm);
 }
 
 function checkRoleCapability(
@@ -819,7 +1059,14 @@ export function getDefaultMenuForRole(
   email?: string | null
 ): string {
   const norm = normalizeRole(role, email);
+  if (norm === 'package_staff') return 'module-package';
+  if (norm === 'tour_staff') return 'module-tour';
+  if (norm === 'watersport_staff') return 'module-watersport';
+  if (norm === 'boat_staff') return 'module-boat';
+  if (norm === 'fnb_staff') return 'module-fnb';
   if (norm === 'field' || norm === 'operator') return 'nfc-station';
+  if (norm === 'counter') return 'plugin-pos';
+  if (norm === 'accounting') return 'acc-dashboard';
   if (norm === 'customer') return 'dashboard';
   return 'dashboard';
 }

@@ -284,9 +284,14 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         if (posSnap) {
           posSnap.docs.forEach((docSnap) => {
             const data = docSnap.data() as any;
-            const dateKey = String(data.timestamp || data.date || '').slice(0, 10);
+            const dateKey = String(
+              data.lastRedeemedAt || data.createdAt || data.timestamp || data.date || ''
+            ).slice(0, 10);
             if (!dateKey || dateKey.length !== 10) return;
-            const amount = Number(data.totalIDR || 0);
+            const amount = data.revenueStatus
+              ? Number(data.recognizedRevenueIDR || 0)
+              : Number(data.totalIDR ?? data.totalAmount ?? 0);
+            if (amount <= 0) return;
             if (dateKey.startsWith(thisMonthPrefix)) thisMonthPosIDR += amount;
             else if (dateKey.startsWith(lastMonthPrefix)) lastMonthPosIDR += amount;
             dailyOnSiteMap[dateKey] = (dailyOnSiteMap[dateKey] || 0) + amount;

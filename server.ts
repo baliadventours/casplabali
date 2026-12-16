@@ -288,6 +288,117 @@ export async function createServer() {
     res.status(200).json({ status: "ok", port: PORT, uptime: Math.round(process.uptime()) });
   });
 
+  // --- REICON.DEV CATALOG SEARCH & ICON SVG API (READS FROM INSTALLED reicon-react) ---
+  const reiconIconsDir = path.resolve(process.cwd(), "node_modules/reicon-react/icons");
+  let cachedReiconIndex: Array<{ name: string; slug: string; search: string }> | null = null;
+
+  const toReiconSlug = (pascalName: string): string =>
+    pascalName
+      .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+      .replace(/([A-Za-z])([0-9])/g, "$1-$2")
+      .toLowerCase();
+
+  const getReiconIndex = () => {
+    if (cachedReiconIndex) return cachedReiconIndex;
+    try {
+      if (!fs.existsSync(reiconIconsDir)) {
+        cachedReiconIndex = [];
+        return cachedReiconIndex;
+      }
+      const files = fs.readdirSync(reiconIconsDir);
+      cachedReiconIndex = files
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => {
+          const name = f.slice(0, -3);
+          const slug = toReiconSlug(name);
+          return {
+            name,
+            slug,
+            search: `${name.toLowerCase()} ${slug.replace(/-/g, " ")}`,
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      return cachedReiconIndex;
+    } catch {
+      return [];
+    }
+  };
+
+  const readReiconIconPayload = (iconName: string) => {
+    if (!/^[A-Za-z0-9]+$/.test(iconName)) return null;
+    const filePath = path.join(reiconIconsDir, `${iconName}.js`);
+    if (!fs.existsSync(filePath)) return null;
+    const content = fs.readFileSync(filePath, "utf-8");
+    const slugMatch = content.match(/https:\/\/reicon\.dev\/icons\/([a-z0-9-]+)/i);
+    const oMatch = content.match(/\bO:\s*`([\s\S]*?)`/);
+    const fMatch = content.match(/\bF:\s*`([\s\S]*?)`/);
+    const wrapSvg = (inner?: string | null) =>
+      inner
+        ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">${inner.trim()}</svg>`
+        : null;
+    return {
+      name: iconName,
+      slug: slugMatch?.[1] || toReiconSlug(iconName),
+      outlineSvg: wrapSvg(oMatch?.[1]),
+      filledSvg: wrapSvg(fMatch?.[1]),
+    };
+  };
+
+  app.get("/api/reicons", (req, res) => {
+    const q = String(req.query.q || "").trim().toLowerCase();
+    const limitNum = Math.min(60, Math.max(1, Number(req.query.limit) || 32));
+    const idx = getReiconIndex();
+
+    const defaultFeatured = [
+      "Box", "Package", "Gift", "Compass", "Map", "MapPoint", "Ship", "Anchor",
+      "Waves", "WavePulse", "Swimming", "WaterSun", "Sun", "FoodTray", "CupHot",
+      "HotDrink", "Coffee", "PizzaSlice", "Car", "Bus", "Camera", "TicketStar",
+      "Crown", "Star", "Flag", "ShoppingBag", "Sparkles", "Mountain", "Globe",
+      "BagHappy", "MaskHappy", "Calendar",
+    ];
+
+    let matches = idx;
+    if (q) {
+      const normalizedQ = q.replace(/https?:\/\/reicon\.dev\/icons\//gi, "").replace(/[^a-z0-9-\s]/gi, " ").trim();
+      const terms = normalizedQ.split(/[\s-]+/).filter(Boolean);
+      matches = idx.filter((item) => terms.every((t) => item.search.includes(t)));
+    } else {
+      const byName = new Map(idx.map((it) => [it.name.toLowerCase(), it]));
+      const picked = defaultFeatured
+        .map((n) => byName.get(n.toLowerCase()))
+        .filter((x): x is { name: string; slug: string; search: string } => Boolean(x));
+      matches = picked.length > 0 ? picked : idx.slice(0, limitNum);
+    }
+
+    const items = matches
+      .slice(0, limitNum)
+      .map((m) => readReiconIconPayload(m.name))
+      .filter(Boolean);
+
+    res.status(200).json({ total: idx.length, count: items.length, items });
+  });
+
+  app.get("/api/reicons/icon/:name", (req, res) => {
+    const raw = String(req.params.name || "")
+      .replace(/https?:\/\/reicon\.dev\/icons\//gi, "")
+      .trim();
+    const cleanedSlug = raw.toLowerCase().replace(/[^a-z0-9-]/g, "");
+    const idx = getReiconIndex();
+    const found =
+      idx.find((it) => it.name.toLowerCase() === raw.toLowerCase()) ||
+      idx.find((it) => it.slug === cleanedSlug) ||
+      idx.find((it) => it.name.toLowerCase() === cleanedSlug.replace(/-/g, ""));
+
+    if (!found) {
+      return res.status(404).json({ error: `Icon "${raw}" not found in Reicon catalog.` });
+    }
+    const payload = readReiconIconPayload(found.name);
+    if (!payload) {
+      return res.status(404).json({ error: `Unable to read icon "${found.name}".` });
+    }
+    res.status(200).json(payload);
+  });
+
   app.use(compression());
   app.use(express.json());
 
@@ -3256,9 +3367,18 @@ RULES:
     return seo;
   };
 
-  const applySEO = (html: string, seo: any) => {
-    const safeTitle = (seo.title || seo.siteName).replace(/"/g, '&quot;');
-    const safeDesc = (seo.description || '').replace(/"/g, '&quot;');
+  const applySEO = (html: string, seo: any, reqPath?: string) => {
+    const isRedeemPwaRoute = Boolean(
+      reqPath && (reqPath === '/redeem' || reqPath.startsWith('/redeem/') || reqPath === '/reader' || reqPath.startsWith('/reader/'))
+    );
+    const resolvedTitle = isRedeemPwaRoute
+      ? 'Caspla Redeem & POS — Mobile Cashier & Wristband Station'
+      : (seo.title || seo.siteName);
+    const resolvedDesc = isRedeemPwaRoute
+      ? 'Installable mobile PWA for NFC wristband redemption, top-up, and onsite Cashier POS checkout.'
+      : (seo.description || '');
+    const safeTitle = String(resolvedTitle || 'Caspla Bali Group').replace(/"/g, '&quot;');
+    const safeDesc = String(resolvedDesc).replace(/"/g, '&quot;');
     const safeKeywords = (seo.keywords || '').replace(/"/g, '&quot;');
     const debugTag = `\n    <!-- SEO INJECTED BY SERVER (${seo.status}) - ${new Date().toISOString()} -->\n    <meta name="seo-engine" content="express-ssr-v3" />\n    <meta name="seo-status" content="${seo.status}" />`;
 
@@ -3267,9 +3387,28 @@ RULES:
 
     // Preload critical assets (Removed broken direct gstatic URL to avoid 404s)
     const preloadTags = `
-    ${seo.image ? `\n    <link rel="preload" as="image" href="${seo.image}" />` : ''}`;
+    ${!isRedeemPwaRoute && seo.image ? `\n    <link rel="preload" as="image" href="${seo.image}" />` : ''}`;
 
     let modified = html;
+
+    // Swap manifest to dedicated /redeem PWA manifest so sharing /redeem installs straight to /redeem
+    if (isRedeemPwaRoute) {
+      if (/<link[^>]*rel="manifest"[^>]*>/i.test(modified)) {
+        modified = modified.replace(
+          /<link[^>]*rel="manifest"[^>]*>/i,
+          '<link rel="manifest" href="/redeem-manifest.webmanifest" />'
+        );
+      } else {
+        modified = modified.replace(
+          '</head>',
+          '    <link rel="manifest" href="/redeem-manifest.webmanifest" />\n  </head>'
+        );
+      }
+      modified = modified.replace(
+        /<meta\s+name="apple-mobile-web-app-title"\s+content="[^"]*"\s*\/?>/i,
+        '<meta name="apple-mobile-web-app-title" content="Caspla POS" />'
+      );
+    }
 
     // Remove pre-existing duplicate/fallback open graph, twitter, and keywords tags in template
     modified = modified.replace(/<meta\s+[^>]*property="og:[^"]*"[^>]*\/?>/gi, '');
@@ -3291,17 +3430,18 @@ RULES:
     }
 
     // Inject OG & Keywords Tags
+    const ogImage = isRedeemPwaRoute ? '/pwa-512x512.png' : seo.image;
     const ogTags = `
     <meta name="keywords" content="${safeKeywords}" />
     <meta property="og:title" content="${safeTitle}" />
     <meta property="og:description" content="${safeDesc}" />
-    <meta property="og:image" content="${seo.image}" />
+    <meta property="og:image" content="${ogImage}" />
     <meta property="og:type" content="${seo.isProduct ? 'product' : (seo.isArticle ? 'article' : 'website')}" />
-    <meta property="og:site_name" content="${seo.siteName}" />
+    <meta property="og:site_name" content="${isRedeemPwaRoute ? 'Caspla Redeem & POS' : seo.siteName}" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${safeTitle}" />
     <meta name="twitter:description" content="${safeDesc}" />
-    <meta name="twitter:image" content="${seo.image}" />${dataScript}${preloadTags}${debugTag}`;
+    <meta name="twitter:image" content="${ogImage}" />${dataScript}${preloadTags}${debugTag}`;
 
     return modified.replace('</head>', `${ogTags}</head>`);
   };
@@ -3407,7 +3547,7 @@ RULES:
         const seo = await getSEOContent(req.path, type);
         let template = await fs.promises.readFile(path.join(process.cwd(), 'index.html'), 'utf-8');
         template = await vite.transformIndexHtml(url, template);
-        const html = applySEO(template, seo);
+        const html = applySEO(template, seo, req.path);
         res.status(200).set({ 
           'Content-Type': 'text/html',
           'X-SEO-Engine': 'express-ssr',
@@ -3535,7 +3675,7 @@ RULES:
 
         if (fs.existsSync(htmlPath)) {
           const template = await fs.promises.readFile(htmlPath, 'utf-8');
-          const html = applySEO(template, seo);
+          const html = applySEO(template, seo, req.path);
           res.status(200).set({ 
             'Content-Type': 'text/html',
             'Cache-Control': cacheHeader,
@@ -3545,7 +3685,7 @@ RULES:
         } else {
           // If index.html is still missing in compilation bundle, send a compliant inline HTML from fallback template.
           // This keeps client-side SPA routing entirely functioning and loads correct bundle files.
-          const html = applySEO(fallbackHtmlTemplate, seo);
+          const html = applySEO(fallbackHtmlTemplate, seo, req.path);
           res.status(200).set({ 
             'Content-Type': 'text/html',
             'Cache-Control': cacheHeader,

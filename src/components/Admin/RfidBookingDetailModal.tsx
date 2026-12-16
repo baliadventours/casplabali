@@ -163,7 +163,7 @@ export default function RfidBookingDetailModal({
     setTimeout(() => setCopyFeedback(null), 2000);
   };
 
-  // 1-Click Staff Scan Simulation: Mark activity inactive
+  // 1-Click Staff Scan: Mark activity inactive
   const handleScanActivity = async (item: RfidEntitlementItem) => {
     setSavingActionId(item.id);
     setActionNotice(null);

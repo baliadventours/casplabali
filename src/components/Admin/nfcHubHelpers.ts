@@ -134,6 +134,7 @@ export interface NfcCatalogProduct {
     | 'merchandise'
     | 'tours'
     | 'addons'
+    | 'category_products'
     | 'custom_menu';
   category: 'Activity' | 'Meal' | 'Rental' | 'Merchandise' | 'Tour' | 'Add-On';
   name: string;
@@ -165,6 +166,9 @@ export interface StoredWristbandDoc {
   guestType?: 'Adult' | 'Child';
   slotLabel?: string;
   bookingSource?: string;
+  isWalkIn?: boolean;
+  agentId?: string | null;
+  agentName?: string | null;
   guestName: string;
   guestEmail?: string;
   guestPhone?: string;
@@ -192,8 +196,25 @@ export interface StoredWristbandDoc {
     name: string;
     category: 'Activity' | 'Add-On' | 'Extra' | 'Transport' | 'Meal';
     checkpointCategory?: string;
+    categoryKey?: 'package' | 'tour' | 'watersport' | 'boat' | 'fnb';
+    divisionCode?: string;
+    iconKey?: string;
+    reiconName?: string;
+    customIconSvg?: string;
     sequence?: number;
     quantity: number;
+    allocatedRevenue?: number;
+    source?: 'package' | 'pos_addon';
+    posOrderId?: string;
+    posOrderRef?: string;
+    productId?: string;
+    productDocId?: string;
+    unitLabel?: string;
+    pointsPaid?: number;
+    agentId?: string;
+    agentName?: string;
+    commissionPct?: number;
+    allocatedCommissionIDR?: number;
     active: boolean;
     status: 'active' | 'inactive';
     scannedAt?: string;
@@ -786,6 +807,42 @@ export function useLiveNfcCatalog() {
       )
     );
 
+    const unsubCatProducts = onSnapshot(
+      query(collection(db, 'category_products'), limit(160)),
+      (snap) => {
+        store.category_products = snap.docs
+          .filter((d) => (d.data() as any).isActive !== false)
+          .map((d) => {
+            const data = d.data() as any;
+            const catKey = String(data.categoryKey || 'tour');
+            const category: NfcCatalogProduct['category'] =
+              catKey === 'watersport'
+                ? 'Activity'
+                : catKey === 'fnb'
+                ? 'Meal'
+                : catKey === 'boat'
+                ? 'Tour'
+                : 'Tour';
+            const priceIdr = Number(data.publishedPrice || 0);
+            const pts = Number(
+              data.pointPrice || (priceIdr > 0 ? Math.max(1, Math.round(priceIdr / 1000)) : 0)
+            );
+            return {
+              id: `catprod-${d.id}`,
+              itemId: d.id,
+              sourceCollection: 'category_products' as const,
+              category,
+              name: String(data.name || '').trim(),
+              priceIdr,
+              pointsCost: pts,
+            } as NfcCatalogProduct;
+          })
+          .filter((p) => p.name.length > 0);
+        setCollectionProducts(Object.values(store).flat());
+      },
+      () => {}
+    );
+
     const unsubMenu = onSnapshot(
       doc(db, 'settings', 'caspla_band_menu'),
       (snap) => {
@@ -817,75 +874,20 @@ export function useLiveNfcCatalog() {
 
     return () => {
       unsubs.forEach((u) => u());
+      unsubCatProducts();
       unsubMenu();
     };
   }, []);
 
   const products = useMemo(() => {
     const map = new Map<string, NfcCatalogProduct>();
-    const seenNames = new Set<string>();
 
     for (const p of customMenuProducts) {
       map.set(p.id, p);
-      seenNames.add(`${p.category}::${p.name.toLowerCase()}`);
     }
     for (const p of collectionProducts) {
       if (!map.has(p.id)) {
         map.set(p.id, p);
-        seenNames.add(`${p.category}::${p.name.toLowerCase()}`);
-      }
-    }
-
-    // Fallback Published Rate catalog across all categories so Purchase view is always complete
-    const fallbackPublishedCatalog: Array<{
-      id: string;
-      category: NfcCatalogProduct['category'];
-      name: string;
-      priceIdr: number;
-    }> = [
-      // Tours & Packages (Published Rates)
-      { id: 'pub-tour-d1', category: 'Tour', name: 'Package D1: Nusa Penida Snorkeling with Lunch', priceIdr: 1400000 },
-      { id: 'pub-tour-west', category: 'Tour', name: '1D Explorer West Nusa Penida', priceIdr: 1200000 },
-      { id: 'pub-tour-east', category: 'Tour', name: '1D Explorer East Nusa Penida', priceIdr: 1300000 },
-      { id: 'pub-tour-combo', category: 'Tour', name: '1D West Penida + Snorkeling Safari', priceIdr: 1500000 },
-      // Watersports & Activities (Published Rates)
-      { id: 'pub-act-seawalker', category: 'Activity', name: 'Sea Walker (Submarine Helmet Walk)', priceIdr: 750000 },
-      { id: 'pub-act-jetski', category: 'Activity', name: 'Jet Ski Safari (15 Mins Guided)', priceIdr: 550000 },
-      { id: 'pub-act-banana', category: 'Activity', name: 'Banana Boat Ride (15 Mins)', priceIdr: 300000 },
-      { id: 'pub-act-donut', category: 'Activity', name: 'Donut Boat / Rolling Donut', priceIdr: 350000 },
-      { id: 'pub-act-snorkeling', category: 'Activity', name: 'Snorkeling Safari (4 Spots by Boat)', priceIdr: 450000 },
-      { id: 'pub-act-canoe', category: 'Activity', name: 'Ocean Canoe / Sea Kayak (60 Mins)', priceIdr: 200000 },
-      // Food & Beverage / Meals (Published Rates)
-      { id: 'pub-meal-buffet', category: 'Meal', name: 'Buffet Lunch at Caspla Beach Club', priceIdr: 250000 },
-      { id: 'pub-meal-seafood', category: 'Meal', name: 'Grilled Seafood Platter & Rice', priceIdr: 320000 },
-      { id: 'pub-meal-coconut', category: 'Meal', name: 'Fresh Young Coconut (Kelapa Muda)', priceIdr: 45000 },
-      { id: 'pub-meal-bintang', category: 'Meal', name: 'Ice Cold Bintang Pilsner (Small)', priceIdr: 55000 },
-      { id: 'pub-meal-juice', category: 'Meal', name: 'Tropical Fresh Fruit Juice', priceIdr: 50000 },
-      // Equipment Rentals (Published Rates)
-      { id: 'pub-rent-snorkel', category: 'Rental', name: 'Snorkeling Equipment Set (Mask, Fin, Vest)', priceIdr: 100000 },
-      { id: 'pub-rent-gopro', category: 'Rental', name: 'GoPro Underwater Action Camera Rental', priceIdr: 350000 },
-      { id: 'pub-rent-towel', category: 'Rental', name: 'Beach Club Towel & Private Locker', priceIdr: 50000 },
-      // Merchandise & Souvenirs (Published Rates)
-      { id: 'pub-merch-pouch', category: 'Merchandise', name: 'Waterproof Floating Phone Pouch', priceIdr: 120000 },
-      { id: 'pub-merch-rashguard', category: 'Merchandise', name: 'Caspla Bali UV Rash Guard Shirt', priceIdr: 350000 },
-      { id: 'pub-merch-hat', category: 'Merchandise', name: 'Nusa Penida Island Sun Hat', priceIdr: 150000 },
-      // Add-Ons & Transfers (Published Rates)
-      { id: 'pub-addon-vip-cabana', category: 'Add-On', name: 'VIP Poolside Daybed & Cabana Upgrade', priceIdr: 400000 },
-      { id: 'pub-addon-photo', category: 'Add-On', name: 'Underwater Drone & GoPro Photo Pack', priceIdr: 300000 },
-    ];
-
-    for (const fb of fallbackPublishedCatalog) {
-      const key = `${fb.category}::${fb.name.toLowerCase()}`;
-      if (!seenNames.has(key) && !map.has(fb.id)) {
-        map.set(fb.id, {
-          id: fb.id,
-          itemId: fb.id,
-          sourceCollection: 'custom_menu',
-          category: fb.category,
-          name: fb.name,
-          priceIdr: fb.priceIdr,
-          pointsCost: Math.max(10, Math.round(fb.priceIdr / 1000)),
-        });
       }
     }
 

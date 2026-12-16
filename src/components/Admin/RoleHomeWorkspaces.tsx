@@ -660,10 +660,18 @@ export default function RoleHomeWorkspaces({
           if (posSnap) {
             posSnap.docs.forEach((d) => {
               const data = d.data() as any;
-              const dt = String(data.timestamp || data.date || '').slice(0, 10);
+              const rawDt = String(
+                data.lastRedeemedAt || data.createdAt || data.timestamp || data.date || ''
+              );
+              const dt = rawDt.slice(0, 10);
               if (dt === todayYmd) {
-                posSum += Number(data.totalIDR || 0);
-                const hr = extractLocalHour(data.timestamp || data.date);
+                const recognized = data.revenueStatus
+                  ? Number(data.recognizedRevenueIDR || 0)
+                  : Number(data.totalIDR ?? data.totalAmount ?? 0);
+                if (recognized > 0) {
+                  posSum += recognized;
+                }
+                const hr = extractLocalHour(rawDt);
                 if (hr !== null) hourBuckets[hr] = (hourBuckets[hr] || 0) + 1;
               }
             });

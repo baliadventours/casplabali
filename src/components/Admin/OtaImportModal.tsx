@@ -24,6 +24,15 @@ import {
 import { COUNTRIES } from '../../constants';
 import RfidHardwareWriterModal from './RfidHardwareWriterModal';
 import EntitySearchCombobox from './EntitySearchCombobox';
+import {
+  BookingPaymentStatus,
+  ensureBookingInvoice,
+  inferPaymentTermType,
+  isInvoicePaymentMethod,
+  isOtaSettlementPaymentMethod,
+  PAYMENT_STATUS_OPTIONS,
+} from '../../lib/bookingPayment';
+import { useOtaChannels } from '../../lib/otaChannels';
 
 interface OtaImportModalProps {
   isOpen: boolean;
@@ -62,6 +71,7 @@ export default function OtaImportModal({
   const [crmContacts, setCrmContacts] = useState<any[]>([]);
   const [existingBookings, setExistingBookings] = useState<Booking[]>([]);
   const { tiers: commissionTiers } = useCommissionTiers();
+  const { activeChannels: otaChannelsList } = useOtaChannels();
 
   // Customer & Booking State
   const [customerId, setCustomerId] = useState<string>(() => `CUS-${Math.floor(100000 + Math.random() * 900000)}`);
@@ -98,8 +108,11 @@ export default function OtaImportModal({
   const [fixedPerProductAmount, setFixedPerProductAmount] = useState<number>(100000);
   const [customCommissionAmount, setCustomCommissionAmount] = useState<number | null>(null);
   const [manualCommissionAmount, setManualCommissionAmount] = useState<number>(0);
+  const [needsPickup, setNeedsPickup] = useState(false);
   const [pickupLocation, setPickupLocation] = useState('');
   const [timeSlot, setTimeSlot] = useState('09:00 AM');
+  const [paymentMethod, setPaymentMethod] = useState<string>('OTA Settlement');
+  const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus>('pending_ota_payout');
 
   // Load live catalog items, agents, and CRM contacts
   useEffect(() => {
@@ -399,7 +412,9 @@ export default function OtaImportModal({
     if (/viator/i.test(text)) res.source = 'OTA - Viator';
     else if (/getyourguide|gyg/i.test(text)) res.source = 'OTA - GetYourGuide';
     else if (/klook/i.test(text)) res.source = 'OTA - Klook';
+    else if (/trip\.com|tripcom/i.test(text)) res.source = 'OTA - Trip.com';
     else if (/airbnb/i.test(text)) res.source = 'OTA - Airbnb';
+    else if (/traveloka/i.test(text)) res.source = 'OTA - Traveloka';
     else if (/walk-in|walk in/i.test(text)) {
       res.source = 'Walk-In / Offline';
       res.isWalkIn = true;
@@ -532,13 +547,25 @@ export default function OtaImportModal({
         }
       } else {
         setSourceMode('ota');
-        if (srcLower.includes('viator')) setOtaChannel('OTA - Viator');
+        const matchedOta = otaChannelsList.find(
+          (ch) =>
+            srcLower.includes(ch.name.toLowerCase()) ||
+            srcLower.includes(ch.id.toLowerCase())
+        );
+        if (matchedOta) {
+          setOtaChannel(matchedOta.sourceLabel as BookingSourceChannel);
+        } else if (srcLower.includes('viator')) setOtaChannel('OTA - Viator');
         else if (srcLower.includes('getyourguide') || srcLower.includes('gyg'))
           setOtaChannel('OTA - GetYourGuide');
         else if (srcLower.includes('klook')) setOtaChannel('OTA - Klook');
+        else if (srcLower.includes('trip.com') || srcLower.includes('tripcom'))
+          setOtaChannel('OTA - Trip.com');
         else if (srcLower.includes('airbnb')) setOtaChannel('OTA - Airbnb');
+        else if (srcLower.includes('traveloka')) setOtaChannel('OTA - Traveloka');
         if (extracted.commissionPercent !== undefined && extracted.commissionPercent > 0) {
           setCommissionRate(extracted.commissionPercent);
+        } else if (matchedOta) {
+          setCommissionRate(matchedOta.defaultCommissionPct);
         }
       }
 
@@ -550,6 +577,7 @@ export default function OtaImportModal({
 
       if (extracted.specialRequirements) {
         setPickupLocation(extracted.specialRequirements);
+        setNeedsPickup(true);
       }
 
       setActiveTab('quick');
@@ -718,8 +746,11 @@ export default function OtaImportModal({
           phone: formData.customerPhone?.trim() || '+62812345678',
           country: formData.customerCountry || 'Australia',
           nationality: formData.customerCountry || 'Australia',
+          needsPickup: needsPickup || Boolean(pickupLocation.trim()),
           pickupAddress:
-            pickupLocation.trim() || formData.specialRequirements || 'Direct / Hotel Pickup',
+            needsPickup || pickupLocation.trim()
+              ? pickupLocation.trim() || formData.specialRequirements || 'Pickup Requested (Address TBD)'
+              : 'Meet at Pier / Beach Club',
           specialRequirements: formData.specialRequirements?.trim() || '',
         },
         date: formData.date || new Date().toISOString().split('T')[0],
@@ -782,8 +813,10 @@ export default function OtaImportModal({
         merchantFee: financials.commissionAmount,
         supplierEarnings: financials.netAmount,
         status: 'confirmed',
-        paymentMethod: effectiveSourceLabel,
-        paymentStatus: 'paid',
+        paymentMethod,
+        paymentStatus,
+        paymentTermType: inferPaymentTermType(paymentMethod, effectiveSourceLabel),
+        paidAmount: paymentStatus === 'paid' ? financials.netAmount : 0,
         paymentId: voucherRef,
         bookingSource: normalizeBookingSourceLabel(effectiveSourceLabel, effectiveSourceLabel),
         redeemed: false,
@@ -805,7 +838,7 @@ export default function OtaImportModal({
             type: 'system',
             message: `Extracted & Matched Booking (${voucherRef}) | Customer ID: ${finalCustomerId} | Net Payout: $${financials.netAmount.toFixed(
               2
-            )} (${financials.commissionPercent}% commission)`,
+            )} (${financials.commissionPercent}% commission) | Payment: ${paymentMethod}`,
             userName: auth.currentUser?.displayName || 'Multi-Source Importer',
           },
         ],
@@ -815,6 +848,14 @@ export default function OtaImportModal({
 
       const docRef = await addDoc(collection(db, 'bookings'), bookingData);
       const fullBooking: Booking = { id: docRef.id, ...bookingData };
+
+      if (isInvoicePaymentMethod(paymentMethod) || paymentStatus === 'invoiced') {
+        await ensureBookingInvoice(fullBooking, {
+          postArJournal: paymentStatus === 'invoiced',
+          markSent: paymentStatus === 'invoiced',
+          createdBy: auth.currentUser?.email || 'Multi-Source Importer',
+        }).catch(() => {});
+      }
 
       await deductInventoryForBooking(fullBooking).catch(() => {});
       const rfidResult = await issueRfidAndSyncBookingToLedger(fullBooking);
@@ -1023,9 +1064,21 @@ export default function OtaImportModal({
                             if (m.id === 'walkin') {
                               setCommissionRate(0);
                               setCustomCommissionAmount(0);
+                              setPaymentMethod('Cash');
+                              setPaymentStatus('paid');
+                            } else if (m.id === 'direct') {
+                              setCommissionRate(0);
+                              setCustomCommissionAmount(0);
+                              setPaymentMethod('Bank Transfer (BCA)');
+                              setPaymentStatus('paid');
                             } else if (m.id === 'agent') {
                               setCommissionRate(activeAgentTier?.percentageRate ?? selectedAgent?.commissionRate ?? 15);
                               setCustomCommissionAmount(null);
+                              setPaymentMethod('Invoiced (Credit)');
+                              setPaymentStatus('pending');
+                            } else if (m.id === 'ota') {
+                              setPaymentMethod('OTA Settlement');
+                              setPaymentStatus('pending_ota_payout');
                             }
                           }}
                           className={cn(
@@ -1045,32 +1098,25 @@ export default function OtaImportModal({
                 </div>
 
                 {sourceMode === 'ota' && !lockedReferral && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {(
-                      [
-                        { id: 'OTA - Viator', label: 'Viator', comm: 20 },
-                        { id: 'OTA - GetYourGuide', label: 'GetYourGuide', comm: 22 },
-                        { id: 'OTA - Klook', label: 'Klook', comm: 18 },
-                        { id: 'OTA - Airbnb', label: 'Airbnb', comm: 20 },
-                      ] as const
-                    ).map((ch) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {otaChannelsList.map((ch) => (
                       <button
                         key={ch.id}
                         type="button"
                         onClick={() => {
-                          setOtaChannel(ch.id);
-                          setCommissionRate(ch.comm);
+                          setOtaChannel(ch.sourceLabel as BookingSourceChannel);
+                          setCommissionRate(ch.defaultCommissionPct);
                           setCustomCommissionAmount(null);
                         }}
                         className={cn(
                           'p-2.5 rounded-lg border text-left font-semibold cursor-pointer transition-colors',
-                          otaChannel === ch.id
+                          otaChannel === ch.sourceLabel
                             ? 'bg-slate-900 text-white border-slate-900'
                             : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
                         )}
                       >
-                        <div>{ch.label}</div>
-                        <div className="text-[11px] opacity-85">{ch.comm}% Comm</div>
+                        <div className="truncate">{ch.name}</div>
+                        <div className="text-[11px] opacity-85">{ch.defaultCommissionPct}% Comm</div>
                       </button>
                     ))}
                   </div>
@@ -1360,6 +1406,43 @@ export default function OtaImportModal({
                   </select>
                 </div>
 
+                <div className="sm:col-span-3 flex flex-col sm:flex-row sm:items-center gap-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-bold text-slate-600">Pick up</span>
+                    <div className="inline-flex bg-white border border-slate-200 p-0.5 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setNeedsPickup(false)}
+                        className={cn(
+                          'px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors',
+                          !needsPickup ? 'bg-slate-900 text-white' : 'text-slate-600'
+                        )}
+                      >
+                        No
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNeedsPickup(true)}
+                        className={cn(
+                          'px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors',
+                          needsPickup ? 'bg-[#0F766E] text-white' : 'text-slate-600'
+                        )}
+                      >
+                        Yes
+                      </button>
+                    </div>
+                  </div>
+                  {needsPickup && (
+                    <input
+                      type="text"
+                      value={pickupLocation}
+                      onChange={(e) => setPickupLocation(e.target.value)}
+                      placeholder="Pick up address (Hotel / Villa / Area in Bali)..."
+                      className="flex-1 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-[#0F766E]"
+                    />
+                  )}
+                </div>
+
                 <div className="sm:col-span-2">
                   <span className="text-[11px] font-bold text-slate-600 block mb-1">Matched Primary Tour *</span>
                   <EntitySearchCombobox
@@ -1472,6 +1555,48 @@ export default function OtaImportModal({
                     <div className="font-mono text-lg font-bold text-emerald-800 mt-1">
                       {formatPrice(financials.netAmount)}
                     </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                    <span className="text-[11px] text-slate-500 font-semibold block mb-1">
+                      Payment Term / Method
+                    </span>
+                    <select
+                      value={paymentMethod}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPaymentMethod(val);
+                        if (isInvoicePaymentMethod(val)) setPaymentStatus('pending');
+                        else if (isOtaSettlementPaymentMethod(val)) setPaymentStatus('pending_ota_payout');
+                        else setPaymentStatus('paid');
+                      }}
+                      className="w-full bg-white text-xs font-bold text-slate-900 outline-none cursor-pointer"
+                    >
+                      <option value="OTA Settlement">OTA Settlement (Channel Collect)</option>
+                      <option value="Invoiced (Credit)">Invoiced (Credit / Agent Post-Paid)</option>
+                      <option value="Bank Transfer (BCA)">Bank Transfer</option>
+                      <option value="Cash">Cash</option>
+                      <option value="QRIS / E-Wallet">QRIS / E-Wallet</option>
+                      <option value="Credit / Debit Card">Credit / Debit Card</option>
+                    </select>
+                  </div>
+                  <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                    <span className="text-[11px] text-slate-500 font-semibold block mb-1">
+                      Initial Payment Status
+                    </span>
+                    <select
+                      value={paymentStatus}
+                      onChange={(e) => setPaymentStatus(e.target.value as BookingPaymentStatus)}
+                      className="w-full bg-white text-xs font-bold text-slate-900 outline-none cursor-pointer"
+                    >
+                      {PAYMENT_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               </div>

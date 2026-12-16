@@ -21,6 +21,12 @@ export interface ProductInclusionItem {
   order?: number;
   title?: string;
   name?: string;
+  categoryKey?: 'tour' | 'watersport' | 'boat' | 'fnb';
+  divisionCode?: string;
+  iconKey?: string;
+  reiconName?: string;
+  customIconSvg?: string;
+  allocatedRevenue?: number;
 }
 
 export interface ProductPackage {
@@ -264,22 +270,52 @@ export interface CommissionTier {
   fixedPerProductIDR: number;
 }
 
+export interface AgentProductContract {
+  productId: string;
+  productName: string;
+  sku?: string;
+  categoryKey: 'package' | 'tour' | 'boat' | 'watersport' | 'fnb';
+  publishedRate: number;
+  commissionPct: number;
+  netRate: number;
+}
+
 export interface AgentProfile {
   id: string;
+  code?: string;
   name: string;
+  companyName?: string;
   agencyName?: string;
+  contactPerson?: string;
   email?: string;
   phone?: string;
   country?: string;
+  channelType?: 'AGENT' | 'OTA' | 'CORPORATE' | 'HOTEL';
+  pricingMode?: 'PUBLISHED' | 'NET_RATE';
+  contractMode?: 'commission' | 'net_rate';
+  paymentMode?: 'PREPAID' | 'DEPOSIT' | 'CREDIT_INVOICE';
   commissionType?: CommissionType;
   commissionRate?: number;
+  commissionRatePct?: number;
   commissionRatePercent?: number;
+  onSiteCommissionRatePct?: number;
   fixedCommissionPerProductIDR?: number;
   customCommissionIDR?: number;
+  creditLimitIDR?: number;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankAccountHolder?: string;
+  payoutDetails?: {
+    bankName?: string;
+    accountNumber?: string;
+    accountHolder?: string;
+    paypalEmail?: string;
+  };
+  productContracts?: Record<string, AgentProductContract>;
   tierMode?: 'auto' | 'manual';
   tierId?: string;
   tierName?: string;
-  status: 'active' | 'inactive';
+  status: 'active' | 'inactive' | 'paused';
   notes?: string;
   createdAt?: any;
   updatedAt?: any;
@@ -299,6 +335,7 @@ export interface Booking {
     phone: string;
     country?: string; // New field
     nationality?: string;
+    needsPickup?: boolean;
     pickupAddress?: string; // New field
     specialRequirements?: string;
   };
@@ -331,6 +368,7 @@ export interface Booking {
   commissionFixedPerProductIDR?: number; // Fixed commission per product unit when commissionType === 'fixed_per_product'
   commissionProductCount?: number; // Product units counted for fixed_per_product commission
   commissionTierName?: string; // Agent performance tier applied when booking was created
+  agentContractMode?: 'commission' | 'net_rate'; // Contract pricing basis used when creating booking
   agentCommissionPercent?: number; // Commission percentage (0-100) for agent-referred booking
   agentCommissionAmount?: number; // Calculated commission amount deducted/payable to agent
   netAmount?: number; // Net booking revenue after deducting agent commission (totalAmount - agentCommissionAmount)
@@ -340,10 +378,24 @@ export interface Booking {
   totalAmount: number;
   status: 'pending' | 'confirmed' | 'cancelled' | 'review_required' | 'completed' | 'no_show';
   noShowAt?: string; // Timestamp when booking was marked No Show
-  agentCommissionStatus?: 'pending' | 'earned' | 'paid'; // Pending until band redeemed or no-show (+1 day)
+  agentCommissionStatus?: 'none' | 'pending' | 'earned' | 'paid' | 'deducted_on_invoice'; // Commission settlement lifecycle
   cancellationRequested?: boolean;
   paymentMethod: string;
-  paymentStatus: 'pending' | 'paid' | 'failed'; // New field
+  paymentStatus:
+    | 'pending'
+    | 'paid'
+    | 'invoiced'
+    | 'partially_paid'
+    | 'pending_ota_payout'
+    | 'failed';
+  paymentTermType?: 'invoiced_credit' | 'ota_settlement' | 'immediate';
+  paidAmount?: number;
+  invoiceId?: string;
+  invoiceNumber?: string;
+  invoiceStatus?: 'draft' | 'open' | 'sent' | 'partial' | 'paid' | 'cancelled';
+  invoiceDate?: string;
+  invoiceDueDate?: string;
+  invoiceSentAt?: string;
   paymentId: string | null;
   paymentToken?: string; // New field for manual tokens
   bookingSource: 'Direct' | 'Klook' | 'Viator' | 'GetYourGuide' | 'Manual' | 'Agent' | 'Walk-In' | string; // Source of the booking
@@ -431,12 +483,19 @@ export interface CasplaNfcTransaction {
 
 export type UserRole =
   | 'boss'
+  | 'superadmin'
   | 'manager'
   | 'reservation'
+  | 'accounting'
   | 'field'
   | 'operator'
+  | 'counter'
+  | 'boat_staff'
+  | 'tour_staff'
+  | 'watersport_staff'
+  | 'fnb_staff'
+  | 'package_staff'
   | 'band_admin'
-  | 'accounting'
   | 'tour_operation'
   | 'admin'
   | 'customer'
@@ -655,6 +714,13 @@ export interface SiteSettings {
   taxId?: string;
   defaultPaymentMethod?: string;
   enabledPaymentMethods?: string[];
+  otaChannels?: Array<{
+    id: string;
+    name: string;
+    sourceLabel: string;
+    defaultCommissionPct: number;
+    enabled: boolean;
+  }>;
   heroYoutubeUrl?: string;
   heroImage?: string;
   heroImages?: string[];

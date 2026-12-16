@@ -122,7 +122,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
   const handleQuickAssignRole = async (e: React.FormEvent) => {
     e.preventDefault();
     if (assignRole === 'boss' && !canEditBoss) {
-      showToast('error', 'Only a Boss account can assign the Boss role.');
+      showToast('error', 'Only a Superadmin account can assign the Superadmin role.');
       return;
     }
 
@@ -242,7 +242,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
   // Inline 1-Click Role Change from Table Row
   const handleInlineRoleChange = async (targetUser: UserProfile, nextRole: UserRole) => {
     if (nextRole === 'boss' && !canEditBoss) {
-      showToast('error', 'Only a Boss account can assign the Boss role.');
+      showToast('error', 'Only a Superadmin account can assign the Superadmin role.');
       return;
     }
     const currentRole = normalizeRole(targetUser.role, targetUser.email);
@@ -880,7 +880,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
             <div className="flex items-center gap-2">
               <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <span>
-                Editing default access for <strong>{getRoleDisplayLabel(selectedRoleTab)}</strong>. (Boss always has full access to all modules.)
+                Editing default access for <strong>{getRoleDisplayLabel(selectedRoleTab)}</strong>. (Superadmin always has full access to all modules.)
               </span>
             </div>
             <span className="text-[11px] font-bold text-teal-700 tabular-nums">

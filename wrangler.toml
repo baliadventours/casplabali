@@ -1,0 +1,40 @@
+# ==============================================================================
+# Caspla Bali Group — Cloudflare Workers + Convex Configuration
+# Deploy static frontend (./dist) + Edge API (/api/*) in a single Worker.
+# ==============================================================================
+
+name = "caspla-bali-ops"
+main = "worker/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/sitemap.xml", "/robots.txt"]
+
+[vars]
+ADMIN_EMAIL = "baliadventours@gmail.com"
+SENDER_NAME = "Caspla Bali Group"
+SENDER_EMAIL = "noreply@casplabaligroup.com"
+DEFAULT_EMAIL_PROVIDER = "resend"
+OPENWA_BASE_URL = "https://openwa-dashboard-production-b24e.up.railway.app"
+WABA_VERIFY_TOKEN = "baliadventours"
+
+# ------------------------------------------------------------------------------
+# Set the following in Cloudflare Dashboard or via CLI (`npx wrangler secret put`):
+#   npx wrangler secret put CONVEX_SITE_URL        # e.g. https://your-app.convex.site
+#   npx wrangler secret put CONVEX_URL             # e.g. https://your-app.convex.cloud
+#   npx wrangler secret put CONVEX_WORKER_SECRET   # Must match Convex env CONVEX_WORKER_SECRET
+#   npx wrangler secret put GEMINI_API_KEY
+#   npx wrangler secret put RESEND_API_KEY
+#   npx wrangler secret put SENDGRID_API_KEY
+#   npx wrangler secret put BREVO_API_KEY
+#   npx wrangler secret put MAILJET_API_KEY
+#   npx wrangler secret put MAILJET_API_SECRET
+#   npx wrangler secret put OPENWA_API_KEY
+#   npx wrangler secret put WHAPI_TOKEN
+#   npx wrangler secret put WABA_ACCESS_TOKEN
+#   npx wrangler secret put WABA_PHONE_NUMBER_ID
+# ------------------------------------------------------------------------------

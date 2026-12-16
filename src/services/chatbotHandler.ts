@@ -169,7 +169,7 @@ const getToolImplementations = () => {
         tourTitle: b.tourTitle,
         date: b.date,
         totalAmount: b.totalAmount,
-        customerName: b.customerData.fullName,
+        customerName: b.customerData?.fullName || 'Guest',
         paymentStatus: b.paymentStatus || 'pending'
       };
     }

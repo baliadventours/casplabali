@@ -143,7 +143,7 @@
         "email": { "type": "string" },
         "displayName": { "type": "string" },
         "photoURL": { "type": "string" },
-        "role": { "type": "string", "enum": ["boss", "manager", "reservation", "field", "operator", "accounting", "tour_operation", "band_admin", "admin", "customer", "supplier", "agent"] },
+        "role": { "type": "string", "enum": ["boss", "superadmin", "manager", "reservation", "counter", "boat_staff", "tour_staff", "watersport_staff", "fnb_staff", "package_staff", "field", "operator", "accounting", "tour_operation", "band_admin", "admin", "customer", "supplier", "agent"] },
         "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
         "commissionRate": { "type": "number" },
         "discountRate": { "type": "number" },
@@ -655,6 +655,50 @@
     "product_bundles": {
       "schema": { "type": "object" },
       "description": "Multi-division product bundling configurations with revenue allocation splits across 01-04"
+    },
+    "category_products": {
+      "schema": { "type": "object" },
+      "description": "Category-scoped products for Boat, Tour, Watersport, F&B, and Package modules with published/agent/commission/point pricing and band redeem labels"
+    },
+    "accounting_coa": {
+      "schema": { "type": "object" },
+      "description": "Indonesian SAK/PSAK Chart of Accounts (Assets, Liabilities, Equity, Revenue, COGS, Expense)"
+    },
+    "accounting_journals": {
+      "schema": { "type": "object" },
+      "description": "Balanced Double-Entry Journal Vouchers across Caspla Bali divisions"
+    },
+    "accounting_currencies": {
+      "schema": { "type": "object" },
+      "description": "Multi-currency exchange rates to IDR (IDR, USD, AUD, EUR, SGD)"
+    },
+    "accounting_budgets": {
+      "schema": { "type": "object" },
+      "description": "Periodic departmental budget lines vs actuals"
+    },
+    "accounting_vouchers": {
+      "schema": { "type": "object" },
+      "description": "Cash & Bank vouchers (Other Deposit, Other Payment, Cash/Bank Transfer, Bank Reconciliation)"
+    },
+    "accounting_docs": {
+      "schema": { "type": "object" },
+      "description": "Sales & AR and Purchases & AP documents (Quotations, Orders, Deliveries/Receipts, Invoices, Payments, Credit/Debit Memos)"
+    },
+    "accounting_inventory_items": {
+      "schema": { "type": "object" },
+      "description": "Accounting inventory master items with average cost, warehouse location, and stock quantity"
+    },
+    "accounting_inventory_moves": {
+      "schema": { "type": "object" },
+      "description": "Inventory adjustments, inter-warehouse item transfers, and job costing / assembly logs"
+    },
+    "accounting_tax_records": {
+      "schema": { "type": "object" },
+      "description": "Indonesian Taxation records: e-Faktur PPN 11%, PPh 21/23/4(2) withholding, and SPT Masa filings"
+    },
+    "accounting_settings": {
+      "schema": { "type": "object" },
+      "description": "Accounting company profile (NPWP, PKP, fiscal year), period-end locks, and default COA mappings"
     }
   }
 }

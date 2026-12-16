@@ -338,12 +338,12 @@ export default function BookingSuccess() {
                   <h3 className="text-[10px] font-black text-gray-300 uppercase tracking-[0.3em] mb-5">Lead Guest Details</h3>
                   <div className="flex items-center gap-4">
                     <div className="h-12 w-12 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center text-lg font-black text-gray-400">
-                      {booking.customerData.fullName.charAt(0)}
+                      {booking.customerData?.fullName?.charAt(0) || 'G'}
                     </div>
                     <div>
-                      <p className="text-lg font-black text-gray-900">{booking.customerData.fullName}</p>
+                      <p className="text-lg font-black text-gray-900">{booking.customerData?.fullName || 'Guest'}</p>
                       <div className="flex items-center gap-4 text-xs font-bold text-gray-500 mt-0.5">
-                        <span>{booking.customerData.phone}</span>
+                        <span>{booking.customerData?.phone || ''}</span>
                       </div>
                     </div>
                   </div>

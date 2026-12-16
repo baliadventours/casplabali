@@ -7,7 +7,6 @@ import {
   Layers,
   Plus,
   ScanLine,
-  Sparkles,
   Trash2,
   UtensilsCrossed,
   Warehouse,
@@ -33,7 +32,6 @@ import {
   postDoubleEntryJournal,
   RestaurantMenuDoc,
   roundMoney,
-  seedStarterRestaurantCatalog,
 } from '../../lib/erpBlueprintEngine';
 import {
   getBandCoinBalance,
@@ -183,22 +181,6 @@ export const RestaurantFnbHub: React.FC<RestaurantFnbHubProps> = ({
       avgMarginPct,
     };
   }, [ingredients, menus, ingredientsMap]);
-
-  const handleSeedStarter = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const res = await seedStarterRestaurantCatalog();
-      setNotice({
-        type: 'success',
-        text: `Loaded ${res.ingredients} starter kitchen ingredients and ${res.menus} menus with BOM recipes.`,
-      });
-    } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || 'Failed to seed starter F&B data.' });
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const openEditMenu = (m: RestaurantMenuDoc) => {
     setEditingMenuId(m.id);
@@ -434,17 +416,6 @@ export const RestaurantFnbHub: React.FC<RestaurantFnbHubProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {menus.length === 0 && ingredients.length === 0 && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleSeedStarter}
-              className="px-3.5 py-2 rounded-xl bg-white border border-[#E2E0D8] hover:border-slate-300 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[#0F766E]" />
-              <span>Load Starter F&amp;B Catalog</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => {
@@ -949,7 +920,7 @@ export const RestaurantFnbHub: React.FC<RestaurantFnbHubProps> = ({
           <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5">
             {ingredients.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-500">
-                No ingredients recorded yet. Add raw ingredients or click &ldquo;Load Starter F&amp;B Catalog&rdquo;.
+                No ingredients recorded yet. Add raw kitchen ingredients above.
               </div>
             ) : (
               <div className="divide-y divide-[#F1EFE9]">

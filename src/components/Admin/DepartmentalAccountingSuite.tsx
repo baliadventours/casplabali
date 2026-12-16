@@ -40,7 +40,6 @@ import {
   reverseJournalEntry,
   roundMoney,
   seedDefaultErpChartOfAccounts,
-  seedStarterProductBundles,
   validateDoubleEntryLines,
 } from '../../lib/erpBlueprintEngine';
 
@@ -342,24 +341,6 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
       });
     } catch (err: any) {
       setNotice({ type: 'error', text: err?.message || 'Failed to initialize CoA.' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSeedBundles = async () => {
-    setBusy(true);
-    try {
-      const n = await seedStarterProductBundles();
-      setNotice({
-        type: 'success',
-        text:
-          n > 0
-            ? `Loaded ${n} starter package bundles with multi-division revenue splits.`
-            : 'Product bundles already exist.',
-      });
-    } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || 'Failed to load starter bundles.' });
     } finally {
       setBusy(false);
     }
@@ -952,17 +933,6 @@ export const DepartmentalAccountingSuite: React.FC<DepartmentalAccountingSuitePr
               </p>
             </div>
             <div className="flex items-center gap-2">
-              {bundles.length === 0 && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleSeedBundles}
-                  className="px-3.5 py-2 rounded-xl bg-white border border-[#E2E0D8] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-[#0F766E]" />
-                  <span>Load Starter Bundles</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => setShowBundleForm((v) => !v)}

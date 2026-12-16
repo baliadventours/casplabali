@@ -29,21 +29,43 @@ service cloud.firestore {
     }
 
     function isBoss() {
-      return isAdminEmail() || userRole() in ['boss', 'admin'];
+      return isAdminEmail() || userRole() in ['boss', 'admin', 'superadmin'];
     }
 
     function isManager() {
       return userRole() == 'manager';
     }
 
-    // Manager & Boss have direct delete, approval, and System Logs read privileges
+    // Manager & Superadmin have direct delete, approval, and System Logs read privileges
     function isManagerOrBoss() {
       return isBoss() || isManager();
     }
 
-    // All 8 internal operational staff roles
+    // All internal operational, counter POS, accounting & category staff roles
     function isStaff() {
-      return isManagerOrBoss() || userRole() in ['reservation', 'field', 'operator', 'accounting', 'tour_operation', 'band_admin'];
+      return isManagerOrBoss() || userRole() in [
+        'reservation',
+        'counter',
+        'boat_staff',
+        'tour_staff',
+        'watersport_staff',
+        'fnb_staff',
+        'package_staff',
+        'field',
+        'operator',
+        'accounting',
+        'tour_operation',
+        'band_admin'
+      ];
+    }
+
+    function canManageCategoryKey(categoryKey) {
+      return isManagerOrBoss()
+        || userRole() in ['tour_operation', 'reservation']
+        || (userRole() in ['tour_staff', 'package_staff'] && categoryKey in ['tour', 'package'])
+        || (userRole() == 'watersport_staff' && categoryKey == 'watersport')
+        || (userRole() == 'boat_staff' && categoryKey == 'boat')
+        || (userRole() == 'fnb_staff' && categoryKey == 'fnb');
     }
 
     // Backward-compatible alias mapped to Manager/Boss governance level
@@ -235,24 +257,27 @@ service cloud.firestore {
     // --- Users (ONLY Boss / Superadmin can create another user account) ---
     match /users/{userId} {
       allow get: if isValidId(userId) && (isStaff() || isOwner(userId) ||
-                   (resource != null && (resource.data.role == 'supplier' || resource.data.role == 'agent')));
+                   (resource != null && ('role' in resource.data) && (resource.data.role == 'supplier' || resource.data.role == 'agent')));
 
-      allow list: if isSignedIn() && (isStaff() || (resource.data.email == request.auth.token.email));
+      allow list: if isSignedIn() && (
+                    isStaff() ||
+                    (request.auth.token.email != null && ('email' in resource.data) && resource.data.email.lower() == request.auth.token.email.lower())
+                  );
 
-      // Boss can create any user; Manager can create/pre-assign non-Boss users; owners can initialize or migrate their pre-assigned profile on login
+      // Superadmin can create any user; Manager can create/pre-assign non-Superadmin users; owners can initialize or migrate their pre-assigned profile on login
       allow create: if isBoss() ||
-                      (isManager() && !(incoming().role in ['boss', 'admin'])) ||
-                      (isOwner(userId) && !(incoming().role in ['boss', 'admin']));
+                      (isManager() && (!('role' in incoming()) || !(incoming().role in ['boss', 'admin', 'superadmin']))) ||
+                      (isOwner(userId) && (!('role' in incoming()) || !(incoming().role in ['boss', 'admin', 'superadmin'])));
 
-      // Boss can update any user; Manager can update non-Boss users without escalating to Boss; owners can update own profile or claim pre-assigned non-Boss role
+      // Superadmin can update any user; Manager can update non-Superadmin users without escalating to Superadmin; owners can update own profile or claim pre-assigned non-Superadmin role
       allow update: if isBoss() ||
-                      (isManager() && !(incoming().role in ['boss', 'admin']) && !(existing().role in ['boss', 'admin'])) ||
-                      (isOwner(userId) && !(incoming().role in ['boss', 'admin']) && !(existing().role in ['boss', 'admin']));
+                      (isManager() && (!('role' in incoming()) || !(incoming().role in ['boss', 'admin', 'superadmin'])) && (!('role' in existing()) || !(existing().role in ['boss', 'admin', 'superadmin']))) ||
+                      (isOwner(userId) && (!('role' in incoming()) || !(incoming().role in ['boss', 'admin', 'superadmin'])) && (!('role' in existing()) || !(existing().role in ['boss', 'admin', 'superadmin'])));
 
-      // Boss can delete any user; Manager can delete non-Boss users; users can clean up own merged temporary profile
+      // Superadmin can delete any user; Manager can delete non-Superadmin users; users can clean up own merged temporary profile
       allow delete: if isBoss() ||
-                      (isManager() && !(existing().role in ['boss', 'admin'])) ||
-                      (isSignedIn() && existing().email == request.auth.token.email);
+                      (isManager() && (!('role' in existing()) || !(existing().role in ['boss', 'admin', 'superadmin']))) ||
+                      (isSignedIn() && request.auth.token.email != null && ('email' in existing()) && existing().email.lower() == request.auth.token.email.lower());
     }
 
     // --- Saved Itineraries ---
@@ -647,6 +672,112 @@ service cloud.firestore {
         && incoming().sku is string && incoming().sku.size() > 0
         && incoming().name is string && incoming().name.size() > 0
         && incoming().publishedPrice is number && incoming().publishedPrice >= 0;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /category_products/{productId} {
+      allow read: if true;
+      allow create, update: if isStaff() && isValidId(productId)
+        && incoming().categoryKey in ['boat', 'tour', 'watersport', 'fnb', 'package']
+        && canManageCategoryKey(incoming().categoryKey)
+        && incoming().divisionCode in ['00', '01', '02', '03', '04']
+        && incoming().sku is string && incoming().sku.size() > 0 && incoming().sku.size() <= 64
+        && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 180
+        && incoming().publishedPrice is number && incoming().publishedPrice >= 0
+        && incoming().netAgentPrice is number && incoming().netAgentPrice >= 0
+        && incoming().pointPrice is number && incoming().pointPrice >= 0;
+      allow delete: if isManagerOrBoss();
+    }
+
+    // --- 10-MODULE INDONESIAN ENTERPRISE ACCOUNTING SUITE COLLECTIONS ---
+    match /accounting_coa/{accountId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(accountId)
+        && incoming().code is string && incoming().code.size() > 0 && incoming().code.size() <= 32
+        && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 160;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_journals/{journalId} {
+      allow read: if isStaff();
+      allow create: if isStaff() && isValidId(journalId)
+        && incoming().totalDebit is number && incoming().totalCredit is number
+        && incoming().totalDebit >= 0
+        && incoming().totalDebit == incoming().totalCredit;
+      allow update: if isStaff() && isValidId(journalId)
+        && incoming().totalDebit is number && incoming().totalCredit is number
+        && incoming().totalDebit == incoming().totalCredit;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_currencies/{currencyId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(currencyId)
+        && incoming().code is string && incoming().code.size() > 0 && incoming().code.size() <= 10
+        && (
+          (incoming().keys().hasAny(['rateToIDR']) && incoming().rateToIDR is number && incoming().rateToIDR > 0) ||
+          (incoming().keys().hasAny(['rateToIdr']) && incoming().rateToIdr is number && incoming().rateToIdr > 0)
+        );
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_budgets/{budgetId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(budgetId)
+        && (
+          (incoming().keys().hasAny(['budgetAmountIDR']) && incoming().budgetAmountIDR is number && incoming().budgetAmountIDR >= 0) ||
+          (incoming().keys().hasAny(['budgetAmount']) && incoming().budgetAmount is number && incoming().budgetAmount >= 0)
+        );
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_vouchers/{voucherId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(voucherId)
+        && (
+          (incoming().keys().hasAny(['amountIDR']) && incoming().amountIDR is number && incoming().amountIDR >= 0) ||
+          (incoming().keys().hasAny(['amount']) && incoming().amount is number && incoming().amount >= 0)
+        );
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_docs/{docId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(docId)
+        && (
+          (incoming().keys().hasAny(['totalIDR']) && incoming().totalIDR is number && incoming().totalIDR >= 0) ||
+          (incoming().keys().hasAny(['total']) && incoming().total is number && incoming().total >= 0)
+        );
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_inventory_items/{itemId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(itemId)
+        && incoming().sku is string && incoming().sku.size() > 0 && incoming().sku.size() <= 64
+        && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 200;
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_inventory_moves/{moveId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(moveId);
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_tax_records/{taxId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(taxId)
+        && (
+          (incoming().keys().hasAny(['taxBaseIDR', 'taxAmountIDR']) && incoming().taxBaseIDR is number && incoming().taxBaseIDR >= 0 && incoming().taxAmountIDR is number && incoming().taxAmountIDR >= 0) ||
+          (incoming().keys().hasAny(['dppAmount', 'taxAmount']) && incoming().dppAmount is number && incoming().dppAmount >= 0 && incoming().taxAmount is number && incoming().taxAmount >= 0)
+        );
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /accounting_settings/{settingId} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidId(settingId);
       allow delete: if isManagerOrBoss();
     }
   }

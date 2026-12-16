@@ -262,8 +262,8 @@ export default function NfcWriteView({
         if (!q) return true;
         return (
           booking.id.toLowerCase().includes(q) ||
-          booking.customerData.fullName.toLowerCase().includes(q) ||
-          (booking.customerData.phone || '').toLowerCase().includes(q) ||
+          (booking.customerData?.fullName || '').toLowerCase().includes(q) ||
+          (booking.customerData?.phone || '').toLowerCase().includes(q) ||
           (booking.tourTitle || '').toLowerCase().includes(q) ||
           (booking.gtCode || '').toLowerCase().includes(q)
         );
@@ -690,6 +690,8 @@ export default function NfcWriteView({
               : 'active',
           guestName: selectedBooking.customerData.fullName,
           guestPhone: selectedBooking.customerData.phone || '',
+          ...(selectedBooking.agentId ? { agentId: selectedBooking.agentId } : {}),
+          ...(selectedBooking.agentName ? { agentName: selectedBooking.agentName } : {}),
           tourTitle: selectedBooking.tourTitle || 'Bundled Booking',
           packageName: selectedBooking.packageName || 'Standard',
           bookingDate: selectedBooking.date || nowIso.split('T')[0],
@@ -1578,7 +1580,7 @@ export default function NfcWriteView({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-bold text-slate-950 truncate">
-                            {b.customerData.fullName}
+                            {b.customerData?.fullName || 'Guest'}
                           </span>
                           <span className="font-mono text-xs text-slate-500 shrink-0">
                             #{b.id.slice(-6).toUpperCase()}
@@ -1657,7 +1659,7 @@ export default function NfcWriteView({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h2 className="text-lg font-bold tracking-tight text-slate-950 truncate">
-                    {selectedBooking.customerData.fullName}
+                    {selectedBooking.customerData?.fullName || 'Guest'}
                   </h2>
                   <span className="font-mono text-xs font-semibold text-slate-500 shrink-0">
                     #{selectedBooking.id.slice(-6).toUpperCase()}

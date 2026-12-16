@@ -147,7 +147,7 @@ export default function SystemLogsView({ currentUserProfile }: SystemLogsViewPro
         <ShieldAlert className="h-8 w-8 text-rose-600 mx-auto" />
         <h3 className="text-base font-bold text-slate-900">Restricted Access</h3>
         <p className="text-xs text-slate-500">
-          System &amp; User Audit Logs are readable only by Manager and Boss accounts.
+          System &amp; User Audit Logs are readable only by Manager and Superadmin accounts.
         </p>
       </div>
     );
@@ -230,7 +230,7 @@ export default function SystemLogsView({ currentUserProfile }: SystemLogsViewPro
               System &amp; User Audit Logs
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Readable strictly by Manager &amp; Boss. Tracks system actions and delete approvals.
+              Readable strictly by Manager &amp; Superadmin. Tracks system actions and delete approvals.
             </p>
           </div>
         </div>

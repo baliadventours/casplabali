@@ -22,6 +22,23 @@ export default function GlobalPopup() {
       );
       if (isLighthouse) return;
 
+      // Suppress marketing popups on internal ops, auth, and /redeem POS PWA routes
+      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+      if (
+        currentPath.startsWith('/admin') ||
+        currentPath.startsWith('/supplier') ||
+        currentPath.startsWith('/agent') ||
+        currentPath.startsWith('/redeem') ||
+        currentPath.startsWith('/reader') ||
+        currentPath.startsWith('/station') ||
+        currentPath.startsWith('/pos') ||
+        currentPath.startsWith('/kiosk') ||
+        currentPath.startsWith('/nfc') ||
+        currentPath === '/login'
+      ) {
+        return;
+      }
+
       // Don't show if user closed it this session
       if (sessionStorage.getItem('popup-closed')) return;
 

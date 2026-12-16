@@ -61,12 +61,15 @@ import {
   getDocs,
   serverTimestamp,
   setDoc,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { isBossRole, normalizeRole } from '../../lib/rbac';
 import { logSystemEvent } from '../../lib/systemLogger';
+import { isSimulatedBookingRecord } from '../../plugins/AccountingPlugin';
 import { UserProfile } from '../../types';
+import { generateSoftwareProposalPdf } from '../../lib/proposalPdfGenerator';
 
 // ---------------------------------------------------------------------------
 // Types & Authoritative Collection Registry
@@ -148,16 +151,30 @@ export const DATABASE_COLLECTIONS: CollectionDefinition[] = [
   { id: 'rfid_logs', name: 'NFC Activity Logs', desc: 'Tap, write, top-up & redemption audit events', domain: 'nfc_pos', icon: Zap },
   { id: 'caspla_nfc_transactions', name: 'Caspla NFC Ledger', desc: 'Cashless venue & boat point transactions', domain: 'nfc_pos', icon: CreditCard },
   { id: 'nfc_transactions', name: 'NFC Point Transactions', desc: 'Legacy & secondary NFC point settlement entries', domain: 'nfc_pos', icon: CreditCard },
+  { id: 'nfc_tap_logs', name: 'Atomic NFC Tap Logs', desc: 'Atomic NFC tap redemption & deduction logs', domain: 'nfc_pos', icon: Zap },
   { id: 'pos_items', name: 'POS Menu Items', desc: 'Point-of-sale food, beverage & retail catalog', domain: 'nfc_pos', icon: ShoppingBag },
   { id: 'pos_orders', name: 'POS Orders', desc: 'Completed & open walk-in POS receipts', domain: 'nfc_pos', icon: Package },
 
-  // Accounting & Payouts
-  { id: 'accounting_entries', name: 'Journal Entries', desc: 'Double-entry accounting journal records', domain: 'finance', icon: BookOpen },
+  // Enterprise Accounting & Finance
+  { id: 'accounting_coa', name: 'Enterprise Chart of Accounts', desc: 'PSAK CoA accounts & opening balances', domain: 'finance', icon: LayoutGrid },
+  { id: 'accounting_journals', name: 'Enterprise Journal Vouchers', desc: 'Posted double-entry journals & POS/invoice entries', domain: 'finance', icon: BookOpen },
+  { id: 'accounting_vouchers', name: 'Cash & Bank Vouchers', desc: 'Cash receipts, payments & bank transfers', domain: 'finance', icon: Wallet },
+  { id: 'accounting_docs', name: 'Sales Invoices & Vendor Bills', desc: 'AR sales invoices & AP supplier bills', domain: 'finance', icon: FileText },
+  { id: 'accounting_budgets', name: 'Enterprise Budgets', desc: 'Annual & monthly budget allocations', domain: 'finance', icon: HardDrive },
+  { id: 'accounting_currencies', name: 'Accounting Currencies', desc: 'Multi-currency exchange rates & settings', domain: 'finance', icon: CreditCard },
+  { id: 'accounting_inventory_items', name: 'Accounting Inventory Items', desc: 'Stock valuation SKUs & weighted-average costs', domain: 'finance', icon: Package },
+  { id: 'accounting_inventory_moves', name: 'Inventory Movements', desc: 'Stock in/out & COGS valuation moves', domain: 'finance', icon: Layers },
+  { id: 'accounting_tax_records', name: 'Tax Filing & PPN/PPh Records', desc: 'VAT (PPN), PPh 21/23 & tax period filings', domain: 'finance', icon: FileText },
+  { id: 'accounting_settings', name: 'Accounting Settings & Reset Lock', desc: 'Company NPWP, fiscal settings & reset cutoff timestamp', domain: 'finance', icon: Settings },
+  { id: 'accounting_entries', name: 'Legacy Journal Entries', desc: 'Legacy double-entry accounting journal records', domain: 'finance', icon: BookOpen },
+  { id: 'erp_journals', name: 'Departmental ERP Journals', desc: 'Automated 5-division double-entry ledger journals', domain: 'finance', icon: BookOpen },
   { id: 'accounting_bills', name: 'Vendor & Commission Bills', desc: 'Payables & agent commission accruals', domain: 'finance', icon: FileText },
   { id: 'accounting_transactions', name: 'Ledger Transactions', desc: 'Income, expense & settlement ledger rows', domain: 'finance', icon: Wallet },
-  { id: 'accounting_accounts', name: 'Chart of Accounts', desc: 'Asset, liability, revenue & expense accounts', domain: 'finance', icon: LayoutGrid },
+  { id: 'accounting_accounts', name: 'Legacy Chart of Accounts', desc: 'Legacy asset, liability, revenue & expense accounts', domain: 'finance', icon: LayoutGrid },
+  { id: 'erp_accounts', name: 'Departmental CoA Accounts', desc: '5-division CoA schema accounts (00-04)', domain: 'finance', icon: LayoutGrid },
+  { id: 'fixed_assets', name: 'Fixed Assets', desc: 'Depreciable assets per division & depreciation schedules', domain: 'finance', icon: HardDrive },
   { id: 'accounting_items', name: 'Accounting Items', desc: 'Accountable line-item templates', domain: 'finance', icon: Tag },
-  { id: 'budgets', name: 'Budgets', desc: 'Departmental & monthly budget targets', domain: 'finance', icon: HardDrive },
+  { id: 'budgets', name: 'Legacy Budgets', desc: 'Departmental & monthly budget targets', domain: 'finance', icon: HardDrive },
   { id: 'payouts', name: 'Agent & Supplier Payouts', desc: 'Commission settlements & disbursement receipts', domain: 'finance', icon: Wallet },
   { id: 'coupons', name: 'Promo Coupons', desc: 'Discount codes & usage limits', domain: 'finance', icon: Tag },
 
@@ -173,6 +190,10 @@ export const DATABASE_COLLECTIONS: CollectionDefinition[] = [
   { id: 'email_logs', name: 'Email Logs', desc: 'Transactional confirmation & receipt dispatch logs', domain: 'crm', icon: Mail },
 
   // Catalog & Products
+  { id: 'category_products', name: 'Category Module Products', desc: 'Tour/Package, Watersport, Boat & F&B module products', domain: 'catalog', icon: Package },
+  { id: 'product_bundles', name: 'Product Revenue Bundles', desc: 'Multi-division package revenue split allocations', domain: 'catalog', icon: Layers },
+  { id: 'restaurant_menus', name: 'Restaurant F&B Menus', desc: 'Buffet & A la Carte menus with BOM recipes', domain: 'catalog', icon: Utensils },
+  { id: 'ingredients', name: 'Kitchen Ingredients', desc: 'F&B raw stock & HPP costing ingredients', domain: 'catalog', icon: Utensils },
   { id: 'tours', name: 'Tours & Packages', desc: 'Core tour packages, schedules & tiered pricing', domain: 'catalog', icon: Compass },
   { id: 'activities', name: 'Watersport Activities', desc: 'Snorkeling, diving & beach club activities', domain: 'catalog', icon: Waves },
   { id: 'meals', name: 'Meals & Dining', desc: 'Buffet, lunch sets & dining add-ons', domain: 'catalog', icon: Utensils },
@@ -246,8 +267,15 @@ const RESET_PRESETS: ResetPreset[] = [
       'rfid_logs',
       'caspla_nfc_transactions',
       'nfc_transactions',
+      'nfc_tap_logs',
       'pos_orders',
+      'accounting_journals',
+      'accounting_vouchers',
+      'accounting_docs',
+      'accounting_inventory_moves',
+      'accounting_tax_records',
       'accounting_entries',
+      'erp_journals',
       'accounting_bills',
       'accounting_transactions',
       'payouts',
@@ -264,27 +292,44 @@ const RESET_PRESETS: ResetPreset[] = [
   },
   {
     id: 'financial',
-    title: 'Accounting & Financial Reset',
-    subtitle: 'Clears journal entries, bills, ledger transactions, payouts, budgets & cashless settlements',
+    title: 'Accounting & Financial Reset (to Rp 0)',
+    subtitle: 'Clears all enterprise & legacy journals, invoices, bills, CoA balances, inventory valuations, assets, budgets & payouts to Rp 0',
     severity: 'amber',
     collections: [
+      'accounting_coa',
+      'accounting_journals',
+      'accounting_vouchers',
+      'accounting_docs',
+      'accounting_budgets',
+      'accounting_inventory_items',
+      'accounting_inventory_moves',
+      'accounting_tax_records',
+      'accounting_accounts',
+      'accounting_items',
       'accounting_entries',
+      'erp_journals',
       'accounting_bills',
       'accounting_transactions',
       'payouts',
       'budgets',
+      'fixed_assets',
       'pos_orders',
       'caspla_nfc_transactions',
       'nfc_transactions',
+      'nfc_tap_logs',
     ],
-    preservesNote: 'Preserves Chart of Accounts, Bookings, Catalog, CRM & Settings',
+    preservesNote: 'Preserves Bookings, Catalog, CRM, Users & Platform Settings (older bookings excluded from ledger totals)',
   },
   {
     id: 'catalog',
     title: 'Catalog & Products Reset',
-    subtitle: 'Clears tours, activities, meals, rentals, merchandise, POS menu & taxonomy',
+    subtitle: 'Clears tours, category products, F&B menus, ingredients, bundles, activities, meals & rentals',
     severity: 'amber',
     collections: [
+      'category_products',
+      'product_bundles',
+      'restaurant_menus',
+      'ingredients',
       'tours',
       'activities',
       'meals',
@@ -305,7 +350,7 @@ const RESET_PRESETS: ResetPreset[] = [
   {
     id: 'factory',
     title: 'Full Factory Reset',
-    subtitle: 'Wipes ALL 55 operational, financial, catalog, CMS & non-Boss user collections',
+    subtitle: `Wipes ALL ${DATABASE_COLLECTIONS.length} operational, financial, catalog, CMS & non-Boss user collections`,
     severity: 'rose',
     collections: DATABASE_COLLECTIONS.map((c) => c.id),
     preservesNote: 'Always protects Boss (Superadmin) user accounts & immutable System Audit Logs',
@@ -959,6 +1004,25 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
     let protectedCount = 0;
     let failed = 0;
 
+    // Immutable audit/ERP ledger rules forbid deletes on erp_journals; void active POSTED rows instead.
+    if (colId === 'erp_journals') {
+      for (const d of snap.docs) {
+        const data = d.data() as Record<string, any>;
+        if (data.status === 'POSTED') {
+          try {
+            await updateDoc(d.ref, {
+              status: 'VOID',
+              reversedByJournalId: 'DATABASE_RESET',
+            });
+            deleted++;
+          } catch {
+            failed++;
+          }
+        }
+      }
+      return { deleted, protectedCount, failed };
+    }
+
     const deletableRefs = snap.docs
       .filter((d) => {
         if (colId === 'users' && isProtectedBossUserDoc(d.id, d.data(), currentUid)) {
@@ -1199,6 +1263,23 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
         }
       }
 
+      // Stamp ledgerResetAt cutoff when accounting records are wiped so historical bookings/bands stay excluded from KPI totals.
+      if (
+        resetSelected.includes('accounting_journals') ||
+        resetSelected.includes('accounting_coa') ||
+        resetSelected.includes('accounting_settings')
+      ) {
+        await setDoc(
+          doc(db, 'accounting_settings', 'primary'),
+          {
+            ledgerResetAt: new Date().toISOString(),
+            lockedThroughPeriod: '',
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+
       const presetName =
         RESET_PRESETS.find((p) => p.id === activePresetId)?.title || 'Custom Selective Reset';
 
@@ -1236,6 +1317,199 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
       setProgress(null);
     }
   };
+
+  // -------------------------------------------------------------------------
+  // Action 6: Purge Known Starter, Sample & Simulated Records (Non-Destructive to Live Data)
+  // -------------------------------------------------------------------------
+  const executePurgeDemoData = async () => {
+    if (!isBoss || isBusy) return;
+    setIsBusy(true);
+    setBannerError(null);
+    setReport(null);
+
+    const STARTER_CATEGORY_PROD_IDS = new Set([
+      'catprod_tour_pkg_east_jetski',
+      'catprod_tour_pkg_d1_snorkel',
+      'catprod_tour_tour_east_np',
+      'catprod_tour_tour_west_np',
+      'catprod_watersport_ws_jetski_15',
+      'catprod_watersport_ws_snorkel_3pt',
+      'catprod_watersport_ws_banana_15',
+      'catprod_boat_boat_rt_san_np',
+      'catprod_boat_boat_ow_san_np',
+      'catprod_boat_boat_ow_np_san',
+      'catprod_fnb_fnb_buffet_lunch',
+      'catprod_fnb_fnb_coconut',
+      'catprod_fnb_fnb_grill_platter',
+    ]);
+    const STARTER_INGREDIENT_IDS = new Set([
+      'ing_rice',
+      'ing_chicken',
+      'ing_tuna',
+      'ing_veggie',
+      'ing_spice',
+      'ing_coconut',
+    ]);
+    const STARTER_MENU_IDS = new Set([
+      'menu_buffet_lunch',
+      'menu_grilled_tuna',
+      'menu_fresh_coconut',
+    ]);
+    const STARTER_ASSET_IDS = new Set([
+      'ast_boat_01',
+      'ast_resto_01',
+      'ast_ws_01',
+      'ast_tour_01',
+    ]);
+    const STARTER_BUNDLE_IDS = new Set(['bnd_penida_d1', 'bnd_ws_combo']);
+    const SIM_GUEST_RE = /lucas dubois|oliver bennett|hannah m[uü]ller|mia anderson|alex rivera/i;
+
+    const checks: Array<{
+      colId: string;
+      name: string;
+      shouldDelete: (id: string, data: Record<string, any>) => boolean;
+    }> = [
+      {
+        colId: 'category_products',
+        name: 'Starter Category Products',
+        shouldDelete: (id) => STARTER_CATEGORY_PROD_IDS.has(id) || id.startsWith('catprod_'),
+      },
+      {
+        colId: 'ingredients',
+        name: 'Starter Kitchen Ingredients',
+        shouldDelete: (id) => STARTER_INGREDIENT_IDS.has(id),
+      },
+      {
+        colId: 'restaurant_menus',
+        name: 'Starter F&B Menus',
+        shouldDelete: (id) => STARTER_MENU_IDS.has(id),
+      },
+      {
+        colId: 'fixed_assets',
+        name: 'Starter Fixed Assets',
+        shouldDelete: (id) => STARTER_ASSET_IDS.has(id),
+      },
+      {
+        colId: 'product_bundles',
+        name: 'Starter Package Bundles',
+        shouldDelete: (id) => STARTER_BUNDLE_IDS.has(id),
+      },
+      {
+        colId: 'bookings',
+        name: 'Simulated Bookings',
+        shouldDelete: (id, data) => isSimulatedBookingRecord({ id, ...data }),
+      },
+      {
+        colId: 'rfid_wristbands',
+        name: 'Simulated Wristbands',
+        shouldDelete: (id, data) =>
+          SIM_GUEST_RE.test(String(data.guestName || '')) ||
+          String(id).toLowerCase().includes('8rti3w'),
+      },
+      {
+        colId: 'rfid_logs',
+        name: 'Simulated NFC Logs',
+        shouldDelete: (_id, data) => SIM_GUEST_RE.test(String(data.guestName || '')),
+      },
+      {
+        colId: 'ota_sync_logs',
+        name: 'Simulated OTA Logs',
+        shouldDelete: (_id, data) => SIM_GUEST_RE.test(String(data.guestName || '')),
+      },
+      {
+        colId: 'accounting_entries',
+        name: 'Simulated Journal Entries',
+        shouldDelete: (_id, data) =>
+          SIM_GUEST_RE.test(String(data.description || '')) ||
+          String(data.referenceId || '').toLowerCase().includes('8rti3w'),
+      },
+    ];
+
+    const details: OperationReport['details'] = [];
+    let totalRemoved = 0;
+
+    try {
+      for (let i = 0; i < checks.length; i++) {
+        const chk = checks[i];
+        setProgress({
+          label: 'Scanning & removing demo/starter records...',
+          current: i + 1,
+          total: checks.length,
+          sublabel: chk.name,
+        });
+
+        try {
+          const snap = await getDocs(collection(db, chk.colId));
+          const toDelete = snap.docs.filter((d) =>
+            chk.shouldDelete(d.id, d.data() as Record<string, any>)
+          );
+          let deleted = 0;
+          for (let j = 0; j < toDelete.length; j += MAX_BATCH_OPS) {
+            const chunk = toDelete.slice(j, j + MAX_BATCH_OPS);
+            const batch = writeBatch(db);
+            chunk.forEach((d) => batch.delete(d.ref));
+            await batch.commit();
+            deleted += chunk.length;
+          }
+          totalRemoved += deleted;
+          if (deleted > 0) {
+            details.push({
+              collectionId: chk.colId,
+              name: chk.name,
+              processed: deleted,
+            });
+          }
+        } catch (err: any) {
+          details.push({
+            collectionId: chk.colId,
+            name: chk.name,
+            processed: 0,
+            error: err?.message || 'Permission error',
+          });
+        }
+      }
+
+      await logSystemEvent({
+        category: 'system',
+        action: 'DEMO_DATA_PURGED',
+        targetCollection: 'database',
+        targetLabel: 'Starter & Demo Records',
+        details: `Removed ${totalRemoved.toLocaleString()} starter/demo/simulated records while preserving live operations.`,
+        severity: 'warning',
+        actorProfile: currentUserProfile,
+      });
+
+      setReport({
+        type: 'reset',
+        status: 'success',
+        headline:
+          totalRemoved > 0
+            ? `Cleaned up ${totalRemoved.toLocaleString()} demo & starter record(s)`
+            : 'Database is already clean — no demo or starter records found',
+        summary:
+          totalRemoved > 0
+            ? 'All starter sample items and simulated guest records were removed while preserving live bookings, custom products, and accounting.'
+            : 'Scanned catalog, F&B, assets, bundles, bookings, wristbands, and logs.',
+        details,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
+
+      await scanCollectionCounts();
+    } catch (err: any) {
+      setBannerError(err?.message || 'Demo data cleanup failed.');
+    } finally {
+      setIsBusy(false);
+      setProgress(null);
+    }
+  };
+
+  const totalSelectedRestoreDocs = useMemo(() => {
+    if (!parsedBackup) return 0;
+    return restoreSelected.reduce(
+      (acc, id) => acc + (parsedBackup.collections[id]?.length || 0),
+      0
+    );
+  }, [parsedBackup, restoreSelected]);
 
   // -------------------------------------------------------------------------
   // Boss-Only Access Gate
@@ -1292,14 +1566,6 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
     );
   };
 
-  const totalSelectedRestoreDocs = useMemo(() => {
-    if (!parsedBackup) return 0;
-    return restoreSelected.reduce(
-      (acc, id) => acc + (parsedBackup.collections[id]?.length || 0),
-      0
-    );
-  }, [parsedBackup, restoreSelected]);
-
   return (
     <div className="space-y-6 pb-16">
       {/* Header Banner */}
@@ -1332,6 +1598,14 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => generateSoftwareProposalPdf()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50 text-teal-900 text-xs font-semibold hover:bg-teal-100 transition-colors cursor-pointer"
+            >
+              <FileText className="h-3.5 w-3.5 text-teal-700" />
+              <span>Download Proposal PDF</span>
+            </button>
             <button
               type="button"
               onClick={() => void scanCollectionCounts()}
@@ -2160,6 +2434,29 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
               {lastBackupSavedAt
                 ? `Safety Backup Saved (${lastBackupSavedAt})`
                 : 'Download Safety Backup First'}
+            </button>
+          </div>
+
+          {/* Targeted Demo / Starter Data Purge */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-xs">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-slate-900">
+                Clean Up Existing Demo &amp; Starter Data
+              </h3>
+              <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
+                Removes previously seeded starter products, starter F&amp;B menus, starter assets,
+                starter bundles, and simulated guest records from Firestore while keeping your real
+                bookings and custom catalog intact.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void executePurgeDemoData()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Purge Demo &amp; Starter Data
             </button>
           </div>
 

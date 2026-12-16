@@ -35,6 +35,7 @@ const KioskPlugin = lazy(() => import('./plugins/KioskPlugin'));
 const POSPlugin = lazy(() => import('./plugins/POSPlugin'));
 const NfcStudio = lazy(() => import('./pages/NfcStudio'));
 const RedeemStationPage = lazy(() => import('./pages/RedeemStationPage'));
+const MobileBandReader = lazy(() => import('./pages/MobileBandReader'));
 const Checkout = lazy(() => import('./pages/Checkout'));
 const BookingSuccess = lazy(() => import('./pages/BookingSuccess'));
 const BookingTracker = lazy(() => import('./pages/BookingTracker'));
@@ -70,6 +71,8 @@ function AppContent() {
   const isPos = location.pathname.startsWith('/pos');
   const isNfc = location.pathname.startsWith('/nfc');
   const isStation = location.pathname.startsWith('/station');
+  const isReader = location.pathname.startsWith('/reader');
+  const isRedeem = location.pathname.startsWith('/redeem');
   const isAuth = location.pathname === '/login';
   const isDashboard = location.pathname.startsWith('/customer');
   const isCheckout = location.pathname.startsWith('/checkout');
@@ -142,7 +145,7 @@ function AppContent() {
   }, []);
   
   // Hide main nav components on certain pages
-  const hideMainLayout = isAdmin || isSupplier || isAgent || isKiosk || isPos || isNfc || isStation || isAuth;
+  const hideMainLayout = isAdmin || isSupplier || isAgent || isKiosk || isPos || isNfc || isStation || isReader || isRedeem || isAuth;
   const hideMobileNav = hideMainLayout || isTourDetail || isCheckout;
   const hideFooter = hideMainLayout || isDashboard;
 
@@ -198,6 +201,9 @@ function AppContent() {
             <Route path="/pos" element={<POSPlugin standalone />} />
             <Route path="/nfc" element={<NfcStudio />} />
             <Route path="/station" element={<RedeemStationPage />} />
+            <Route path="/redeem" element={<MobileBandReader />} />
+            <Route path="/redeem/*" element={<MobileBandReader />} />
+            <Route path="/reader" element={<MobileBandReader />} />
             <Route path="/track-booking" element={<BookingTracker />} />
             <Route path="/booking-success/:id" element={<BookingSuccess />} />
             <Route path="/booking-confirmation/:id" element={<BookingSuccess />} />

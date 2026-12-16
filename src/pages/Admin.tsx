@@ -52,7 +52,6 @@ import KioskPlugin from '../plugins/KioskPlugin';
 import RFIDPlugin from '../plugins/RFIDPlugin';
 import POSPlugin from '../plugins/POSPlugin';
 import OTAPlugin from '../plugins/OTAPlugin';
-import { syncCasplaV31CatalogIfNeeded } from '../lib/casplaPdfCatalogData';
 import EntitySearchCombobox from '../components/Admin/EntitySearchCombobox';
 import CustomerDatabaseView from '../components/Admin/CustomerDatabaseView';
 import RedeemableInclusionsEditor, {
@@ -60,6 +59,9 @@ import RedeemableInclusionsEditor, {
 } from '../components/Admin/RedeemableInclusionsEditor';
 import RestaurantFnbHub from '../components/Admin/RestaurantFnbHub';
 import FixedAssetsDepreciation from '../components/Admin/FixedAssetsDepreciation';
+import CategoryModuleHub from '../components/Admin/CategoryModuleHub';
+import { CATEGORY_MODULE_BY_KEY, resolveCategoryMenuKey } from '../lib/categoryModules';
+import { ensureBookingInvoice, isInvoicePaymentMethod } from '../lib/bookingPayment';
 
 interface NominatimResult {
   place_id: number;
@@ -179,6 +181,7 @@ import {
 } from 'date-fns';
 
 import GeneralSettings from '../components/Admin/GeneralSettings';
+import OtaChannelsSettingsCard from '../components/Admin/OtaChannelsSettingsCard';
 import PopupManager from '../components/Admin/PopupManager';
 import BookingDetailModal from '../components/Admin/BookingDetailModal';
 import BookingManagementPanel from '../components/Admin/BookingManager';
@@ -204,10 +207,12 @@ import {
   STAFF_ROLES_META,
   canAccessMenu,
   canDirectDelete,
+  canRegisterPhysicalBand,
   getDefaultMenuForRole,
   getRoleDisplayLabel,
   isBossRole,
   isManagerOrBoss,
+  isRedeemOnlyStaffRole,
   isStaffDashboardRole,
   normalizeRole,
   setActiveRbacMatrix,
@@ -221,8 +226,16 @@ import { cacheActiveWristbands, useOfflineOpsSync } from '../lib/offlineOpsQueue
 import NfcScanActivityView from '../components/Admin/NfcScanActivityView';
 import SystemLogsView from '../components/Admin/SystemLogsView';
 import DatabaseBackupResetManager from '../components/Admin/DatabaseBackupResetManager';
+import AgentManagementHub from '../components/Admin/AgentManagementHub';
+import RoleScopedPOS from '../components/Admin/RoleScopedPOS';
+import EnterpriseAccountingHub from '../components/Admin/EnterpriseAccounting/EnterpriseAccountingHub';
+import {
+  ACCOUNTING_NAV_SECTIONS,
+  AccountingSectionId,
+  isAccountingSectionId,
+} from '../components/Admin/EnterpriseAccounting/accountingSchema';
 
-type MenuId = 'dashboard' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise';
+type MenuId = 'dashboard' | 'module-boat' | 'module-tour' | 'module-watersport' | 'module-fnb' | 'module-package' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'ota-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise' | AccountingSectionId;
 type Tab = 'basic' | 'content' | 'inclusions' | 'pricing' | 'itinerary' | 'addOns' | 'transports' | 'faq' | 'info' | 'seo';
 
 const MetaManager = ({
@@ -1714,6 +1727,11 @@ const BookingTimeManager = () => {
               nr === 'boss' ||
               nr === 'manager' ||
               nr === 'reservation' ||
+              nr === 'boat_staff' ||
+              nr === 'tour_staff' ||
+              nr === 'watersport_staff' ||
+              nr === 'fnb_staff' ||
+              nr === 'package_staff' ||
               nr === 'field' ||
               nr === 'operator' ||
               nr === 'band_admin' ||
@@ -2064,7 +2082,22 @@ const BookingTimeManager = () => {
                   label: 'Staff Roles',
                   count: users.filter(u => {
                     const nr = normalizeRole(u.role, u.email);
-                    return ['boss', 'manager', 'reservation', 'field', 'operator', 'band_admin', 'accounting', 'tour_operation'].includes(nr);
+                    return [
+                      'boss',
+                      'manager',
+                      'reservation',
+                      'counter',
+                      'boat_staff',
+                      'tour_staff',
+                      'watersport_staff',
+                      'fnb_staff',
+                      'package_staff',
+                      'field',
+                      'operator',
+                      'band_admin',
+                      'accounting',
+                      'tour_operation',
+                    ].includes(nr);
                   }).length,
                 },
                 {
@@ -2388,7 +2421,7 @@ const BookingTimeManager = () => {
                            Access Role
                          </label>
                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                            {(['boss', 'manager', 'reservation', 'field', 'operator', 'band_admin', 'accounting', 'tour_operation', 'supplier', 'agent', 'customer'] as UserProfile['role'][]).map(r => (
+                            {(['boss', 'manager', 'reservation', 'accounting', 'counter', 'field', 'operator', 'tour_staff', 'watersport_staff', 'boat_staff', 'fnb_staff', 'package_staff', 'band_admin', 'tour_operation', 'supplier', 'agent', 'customer'] as UserProfile['role'][]).map(r => (
                               <button
                                 key={r}
                                 type="button"
@@ -5501,7 +5534,6 @@ export default function Admin() {
   };
 
   const [tours, setTours] = useState<Tour[]>([]);
-  const hasAttemptedCatalogV31SyncRef = useRef(false);
   const [inquiries, setInquiries] = useState<Inquiry[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [tourTypes, setTourTypes] = useState<TourType[]>([]);
@@ -5836,6 +5868,7 @@ export default function Admin() {
   const [bookingInitialNfcFilter, setBookingInitialNfcFilter] = useState<'all' | 'written' | 'not_written'>('all');
   const [bookingNfcFilterToken, setBookingNfcFilterToken] = useState<number>(0);
   const [bookingAutoWriteId, setBookingAutoWriteId] = useState<string>('');
+  const [openAddBandModalToken, setOpenAddBandModalToken] = useState<number>(0);
   const [pendingDeleteTarget, setPendingDeleteTarget] = useState<DeleteRequestTarget | null>(null);
   const hasExplicitMenuParamRef = useRef(
     typeof window !== 'undefined' && Boolean(new URLSearchParams(window.location.search).get('menu'))
@@ -5846,13 +5879,23 @@ export default function Admin() {
     if (typeof window !== 'undefined') {
       const menuParam = new URLSearchParams(window.location.search).get('menu');
       if (
-        menuParam === 'nfc-station' ||
-        menuParam === 'nfc-write' ||
-        menuParam === 'nfc-read' ||
-        menuParam === 'nfc-bands' ||
-        menuParam === 'nfc-activity' ||
-        menuParam === 'system-logs' ||
-        menuParam === 'bookings'
+        menuParam &&
+        (isAccountingSectionId(menuParam) ||
+          menuParam === 'module-boat' ||
+          menuParam === 'module-tour' ||
+          menuParam === 'module-watersport' ||
+          menuParam === 'module-fnb' ||
+          menuParam === 'module-package' ||
+          menuParam === 'nfc-station' ||
+          menuParam === 'nfc-write' ||
+          menuParam === 'nfc-read' ||
+          menuParam === 'nfc-bands' ||
+          menuParam === 'nfc-activity' ||
+          menuParam === 'system-logs' ||
+          menuParam === 'bookings' ||
+          menuParam === 'agents' ||
+          menuParam === 'plugin-pos' ||
+          menuParam === 'general-settings')
       ) {
         return menuParam as MenuId;
       }
@@ -5888,6 +5931,20 @@ export default function Admin() {
     const bParam = searchParams.get('b') || searchParams.get('bid');
     const gParam = Number(searchParams.get('g') || '1');
     if (
+      menuParam &&
+      (isAccountingSectionId(menuParam) ||
+        menuParam === 'module-boat' ||
+        menuParam === 'module-tour' ||
+        menuParam === 'module-watersport' ||
+        menuParam === 'module-fnb' ||
+        menuParam === 'module-package' ||
+        menuParam === 'agents' ||
+        menuParam === 'plugin-pos' ||
+        menuParam === 'general-settings')
+    ) {
+      setActiveMenu(menuParam as MenuId);
+      setExpandedMenu(null);
+    } else if (
       menuParam === 'nfc-station' ||
       menuParam === 'nfc-write' ||
       menuParam === 'nfc-read' ||
@@ -5919,23 +5976,33 @@ export default function Admin() {
   const availableRoleViews: { id: NormalizedRole; label: string }[] = useMemo(() => {
     if (isBossRole(currentUserProfile?.role, currentUserProfile?.email)) {
       return [
-        { id: 'boss', label: 'Boss' },
+        { id: 'boss', label: 'Superadmin' },
         { id: 'manager', label: 'Manager' },
-        { id: 'reservation', label: 'Desk' },
+        { id: 'reservation', label: 'Reservation' },
+        { id: 'accounting', label: 'Accounting' },
         { id: 'field', label: 'Field' },
         { id: 'operator', label: 'Operator' },
+        { id: 'counter', label: 'Counter (POS)' },
+        { id: 'tour_staff', label: 'Tour / Package Staff' },
+        { id: 'watersport_staff', label: 'Water Sport Staff' },
+        { id: 'boat_staff', label: 'Boat Staff' },
+        { id: 'fnb_staff', label: 'F&B Staff' },
         { id: 'band_admin', label: 'Band Admin' },
-        { id: 'accounting', label: 'Money' },
       ];
     }
     if (canSwitchRoleView) {
       return [
         { id: 'manager', label: 'Manager' },
-        { id: 'reservation', label: 'Desk' },
+        { id: 'reservation', label: 'Reservation' },
+        { id: 'accounting', label: 'Accounting' },
         { id: 'field', label: 'Field' },
         { id: 'operator', label: 'Operator' },
+        { id: 'counter', label: 'Counter (POS)' },
+        { id: 'tour_staff', label: 'Tour / Package Staff' },
+        { id: 'watersport_staff', label: 'Water Sport Staff' },
+        { id: 'boat_staff', label: 'Boat Staff' },
+        { id: 'fnb_staff', label: 'F&B Staff' },
         { id: 'band_admin', label: 'Band Admin' },
-        { id: 'accounting', label: 'Money' },
       ];
     }
     return [];
@@ -5996,11 +6063,13 @@ export default function Admin() {
         if (defMenu === 'nfc-read' || defMenu === 'nfc-write' || defMenu === 'nfc-station') setExpandedMenu('nfc-hub');
       }
     }
-    const targetForCheck = viewAsRole && viewAsRole !== realRole ? effectiveRole : currentUserProfile;
-    if (!canAccessMenu(activeMenu, targetForCheck, currentUserProfile.email)) {
+    const isPreviewingOtherRole = Boolean(viewAsRole && viewAsRole !== realRole);
+    const targetForCheck = isPreviewingOtherRole ? effectiveRole : currentUserProfile;
+    const emailForCheck = isPreviewingOtherRole ? undefined : currentUserProfile.email;
+    if (!canAccessMenu(activeMenu, targetForCheck, emailForCheck)) {
       const fallback = getDefaultMenuForRole(
-        viewAsRole && viewAsRole !== realRole ? effectiveRole : currentUserProfile.role,
-        currentUserProfile.email
+        isPreviewingOtherRole ? effectiveRole : currentUserProfile.role,
+        emailForCheck
       ) as MenuId;
       setActiveMenu(fallback);
       if (fallback === 'nfc-read' || fallback === 'nfc-write' || fallback === 'nfc-station') setExpandedMenu('nfc-hub');
@@ -6126,6 +6195,7 @@ export default function Admin() {
   const [originalBooking, setOriginalBooking] = useState<Booking | null>(null);
   const [isBookingDetailOpen, setIsBookingDetailOpen] = useState(false);
   const [isEditingTrip, setIsEditingTrip] = useState(false);
+  const [bookingDetailFocusField, setBookingDetailFocusField] = useState<'date' | null>(null);
   const [isAssignOpen, setIsAssignOpen] = useState(false);
   const [assignBooking, setAssignBooking] = useState<Booking | null>(null);
   const [guideAssignSearch, setGuideAssignSearch] = useState('');
@@ -6380,6 +6450,12 @@ export default function Admin() {
               userData = { uid: user.uid, email: user.email || '', displayName: user.displayName || 'Boss', role: 'boss' } as UserProfile;
             }
 
+            if (isRedeemOnlyStaffRole(userRole, user.email)) {
+              setIsAuthorized(false);
+              navigate('/redeem', { replace: true });
+              return;
+            }
+
             if (isStaffDashboardRole(userRole, user.email)) {
               const resolvedProfile =
                 userData ||
@@ -6432,19 +6508,6 @@ export default function Admin() {
     
     const isSupplier = currentUserProfile.role === 'supplier';
     const isAgent = currentUserProfile.role === 'agent';
-
-    if (!isSupplier && !isAgent && !hasAttemptedCatalogV31SyncRef.current) {
-      hasAttemptedCatalogV31SyncRef.current = true;
-      syncCasplaV31CatalogIfNeeded()
-        .then((res) => {
-          if (res) {
-            console.log(`[Catalog V3.1] Synced into Firestore: ${res.created} created, ${res.updated} updated.`);
-          }
-        })
-        .catch((err) => {
-          console.warn('[Catalog V3.1] Auto-sync skipped/failed:', err);
-        });
-    }
 
     // Tours Query (avoid orderBy on global staff query so tours without createdAt are never silently omitted)
     let toursQuery;
@@ -6694,59 +6757,8 @@ export default function Admin() {
     }
   }, [bookings, isBookingDetailOpen, isEditingTrip]);
 
-  // Auto-recalculate Price for Admin Manual Updates
-  useEffect(() => {
-    if (!isEditingTrip || !globalSelectedBooking || tours.length === 0) return;
-
-    const tour = tours.find(t => t.id === globalSelectedBooking.tourId);
-    if (!tour) return;
-
-    const pkg = tour.packages.find(p => p.name === globalSelectedBooking.packageName);
-    if (!pkg || !pkg.tiers || pkg.tiers.length === 0) return;
-
-    const adults = globalSelectedBooking.participants.adults;
-    const children = globalSelectedBooking.participants.children;
-
-    // Pricing Logic
-    const adultTier = pkg.tiers.find(
-      (t) => adults >= t.minParticipants && adults <= t.maxParticipants,
-    ) || (adults < (pkg.tiers[0]?.minParticipants || 0) ? pkg.tiers[0] : pkg.tiers[pkg.tiers.length - 1]);
-    
-    const childTier = children > 0 
-      ? (pkg.tiers.find((t) => children >= t.minParticipants && children <= t.maxParticipants) || 
-         (children < (pkg.tiers[0]?.minParticipants || 0) ? pkg.tiers[0] : pkg.tiers[pkg.tiers.length - 1]))
-      : adultTier;
-
-    const adultRate = adultTier?.adultPrice || 0;
-    const childRate = childTier?.childPrice || 0;
-    
-    const packageTotal = (adultRate * adults) + (childRate * children);
-    
-    // Add-ons total
-    const addonsTotal = (globalSelectedBooking.selectedAddOns || []).reduce(
-      (sum, addon) => sum + (addon.price * addon.quantity), 
-      0
-    );
-
-    const newTotal = packageTotal + addonsTotal;
-
-    // Only update if the price has actually changed and it's not a manual override 
-    // We check against the current value to avoid infinite loops
-    if (newTotal !== globalSelectedBooking.totalAmount) {
-      setGlobalSelectedBooking(prev => {
-        if (!prev) return null;
-        return { ...prev, totalAmount: newTotal };
-      });
-    }
-  }, [
-    isEditingTrip,
-    globalSelectedBooking?.participants.adults,
-    globalSelectedBooking?.participants.children,
-    globalSelectedBooking?.packageName,
-    JSON.stringify(globalSelectedBooking?.selectedAddOns),
-    globalSelectedBooking?.tourId,
-    tours
-  ]);
+  // Participant pricing recalculation is handled inside BookingDetailModal.tsx when adults/children change,
+  // preserving agent/discount/custom gross amounts when opening Edit Booking.
 
   const { isPluginEnabled, pluginSettings } = usePlugins();
   const canReadSystemLogs = isManagerOrBoss(currentUserProfile?.role, currentUserProfile?.email);
@@ -6890,6 +6902,7 @@ export default function Admin() {
         icon: Settings,
         children: [
           { id: 'general-settings', label: 'General & Currency', hidden: !allow('general-settings') },
+          { id: 'ota-settings', label: 'OTA Channels', hidden: !allow('general-settings') },
           { id: 'payment-settings', label: 'Payment Gateways', hidden: !allow('payment-settings') },
           { id: 'communication', label: 'Email & WhatsApp API', hidden: !allow('communication') },
           { id: 'plugin-marketplace', label: 'Module Controller', hidden: !allow('plugin-marketplace') },
@@ -6902,27 +6915,34 @@ export default function Admin() {
   }, [effectiveRole, viewAsRole, realRole, currentUserProfile, pluginSettings, isPluginEnabled, inquiries, pendingDeleteRequests.length, canReadSystemLogs, rbacVersion]);
 
   const activeMenuItemLabel = useMemo(() => {
+    if (isAccountingSectionId(activeMenu)) {
+      const sec = ACCOUNTING_NAV_SECTIONS.find((s) => s.id === activeMenu);
+      return sec ? `Accounting · ${sec.label}` : 'Accounting';
+    }
+    const resolvedCategoryKey = resolveCategoryMenuKey(activeMenu);
+    if (resolvedCategoryKey) return CATEGORY_MODULE_BY_KEY[resolvedCategoryKey].fullTitle;
     if (activeMenu === 'field-addons') return 'Spot Add-Ons';
-    if (activeMenu === 'restaurant-fnb') return 'Restaurant F&B';
+    if (activeMenu === 'restaurant-fnb') return 'F&B & Restaurant';
     if (activeMenu === 'fixed-assets') return 'Fixed Assets & Depreciation';
     if (activeMenu === 'bookings') {
-      if (effectiveRole === 'field' || effectiveRole === 'operator' || effectiveRole === 'tour_operation') return 'Booking List';
       if (effectiveRole === 'agent') return 'My Bookings';
-      return 'Booking & Pair';
+      return 'Booking';
     }
-    if (activeMenu === 'nfc-station' || activeMenu === 'nfc-read' || activeMenu === 'plugin-pos') {
-      return 'Band Reader';
+    if (activeMenu === 'plugin-pos') return 'Point of Sales';
+    if (activeMenu === 'nfc-station' || activeMenu === 'nfc-read') {
+      return 'Band Scanner';
     }
     if (activeMenu === 'nfc-bands' || activeMenu === 'nfc-activity') {
-      return 'Band Stock';
+      return 'Wristband';
     }
+    if (activeMenu === 'agents' || activeMenu === 'payouts') return 'Agent';
     if (activeMenu === 'schedule') return 'Calendar';
     if (activeMenu === 'live-inventory') return 'Live Capacity';
     if (['users-customers', 'inquiries', 'tickets', 'plugin-crm'].includes(activeMenu)) {
       return 'Guests & Inbox';
     }
     if (activeMenu === 'analytics' || activeMenu === 'google-analytics') {
-      return 'System Overview';
+      return 'Overview';
     }
     if (
       [
@@ -6942,12 +6962,11 @@ export default function Admin() {
         'timeslots',
       ].includes(activeMenu)
     ) {
-      return 'Tours & Products';
+      return 'Products';
     }
     if (['plugin-accounting', 'reports', 'coupons'].includes(activeMenu)) {
       return 'Accounting';
     }
-    if (activeMenu === 'payouts') return 'Agent Payouts';
     if (['blog', 'pages', 'popups-manager', 'reviews', 'ai-hub'].includes(activeMenu)) {
       return 'Website & CMS';
     }
@@ -6958,7 +6977,6 @@ export default function Admin() {
         'users-suppliers',
         'users-agents',
         'suppliers',
-        'agents',
         'guides',
         'access-roles',
         'company-profile',
@@ -6977,20 +6995,19 @@ export default function Admin() {
         'backup',
       ].includes(activeMenu)
     ) {
-      return 'Settings';
+      return 'Setting';
     }
     if (
       activeMenu === 'dashboard' &&
       currentUserProfile?.role !== 'supplier' &&
       currentUserProfile?.role !== 'agent'
     ) {
-      if (showClassicDashboard) return 'System Overview';
-      return 'Today';
+      return 'Overview';
     }
     const top = menuItems.find(m => m.id === activeMenu);
     if (top) return top.label;
     const child = menuItems.flatMap(m => m.children || []).find(c => c.id === activeMenu);
-    return child?.label || 'Today';
+    return child?.label || 'Overview';
   }, [menuItems, activeMenu, currentUserProfile?.role, effectiveRole, showClassicDashboard]);
 
   if (isAuthorized === null) {
@@ -7021,10 +7038,10 @@ export default function Admin() {
       const tour = tourDoc.exists() ? tourDoc.data() as Tour : null;
       
       let message = `*Tour Details Assignment*\n\n`;
-      message += `Name of guest: ${booking.customerData.fullName}\n`;
-      message += `No of guest: ${booking.participants.adults} Adults, ${booking.participants.children} Children\n`;
-      message += `Pick up address: ${booking.customerData.pickupAddress || 'N/A'}\n`;
-      message += `Guest Whatsapp Number: ${booking.customerData.phone}\n`;
+      message += `Name of guest: ${booking.customerData?.fullName || 'Guest'}\n`;
+      message += `No of guest: ${booking.participants?.adults || 0} Adults, ${booking.participants?.children || 0} Children\n`;
+      message += `Pick up address: ${booking.customerData?.pickupAddress || 'N/A'}\n`;
+      message += `Guest Whatsapp Number: ${booking.customerData?.phone || 'N/A'}\n`;
       message += `Tour date: ${booking.date}\n`;
       message += `Tours: ${booking.tourTitle}\n`;
       message += `Package Booked: ${booking.packageName}\n`;
@@ -7063,7 +7080,7 @@ export default function Admin() {
         const commSettingsSnap = await getDoc(doc(db, 'communicationSettings', 'global'));
         const commSettings = commSettingsSnap.exists() ? commSettingsSnap.data() as CommunicationSettings : null;
         
-        let customerMsg = `*Guide Assigned*\n\nHello ${booking.customerData.fullName}, we have assigned a guide for your tour "${booking.tourTitle}" on ${booking.date}.\n\n*Your Guide:* ${guide.name}\n*Guide WhatsApp:* ${guide.whatsapp}\n\nOur guide will contact you soon for pickup details. Enjoy your trip!`;
+        let customerMsg = `*Guide Assigned*\n\nHello ${booking.customerData?.fullName || 'Guest'}, we have assigned a guide for your tour "${booking.tourTitle || 'Tour'}" on ${booking.date || 'TBD'}.\n\n*Your Guide:* ${guide.name}\n*Guide WhatsApp:* ${guide.whatsapp}\n\nOur guide will contact you soon for pickup details. Enjoy your trip!`;
         
         if (commSettings?.whatsappTemplates?.guide_assigned?.enabled) {
           const template = commSettings.whatsappTemplates.guide_assigned.message;
@@ -7074,8 +7091,8 @@ export default function Admin() {
           });
         }
         
-        await sendCustomWhatsApp(booking.customerData.phone || '', customerMsg, enrichedBookingForWhatsApp, false, true);
-        console.log(`[WhatsApp] Auto-sent notification to customer with Tour Voucher PDF: ${booking.customerData.fullName}`);
+        await sendCustomWhatsApp(booking.customerData?.phone || '', customerMsg, enrichedBookingForWhatsApp, false, true);
+        console.log(`[WhatsApp] Auto-sent notification to customer with Tour Voucher PDF: ${booking.customerData?.fullName || 'Guest'}`);
       } catch (waErr) {
         console.error('[WhatsApp] Failed to auto-send to customer:', waErr);
       }
@@ -7395,19 +7412,19 @@ export default function Admin() {
                     <div class="data-row">
                       <div class="data-item">
                         <span class="label">Guest Name</span>
-                        <span class="value">${booking.customerData.fullName}</span>
+                        <span class="value">${booking.customerData?.fullName || 'Guest'}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Nationality</span>
-                        <span class="value">${booking.customerData.nationality || 'N/A'}</span>
+                        <span class="value">${booking.customerData?.nationality || 'N/A'}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Contact Number</span>
-                        <span class="value">${booking.customerData.phone}</span>
+                        <span class="value">${booking.customerData?.phone || 'N/A'}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Email</span>
-                        <span class="value">${booking.customerData.email}</span>
+                        <span class="value">${booking.customerData?.email || 'N/A'}</span>
                       </div>
                     </div>
                     
@@ -7491,16 +7508,20 @@ export default function Admin() {
     printWindow.document.close();
   };
 
-  const updateBookingStatus = async (id: string, status: 'confirmed' | 'cancelled' | 'pending' | 'review_required' | 'completed') => {
-    const actorRole = normalizeRole(currentUserProfile?.role, currentUserProfile?.email);
-    if (!['boss', 'manager', 'reservation', 'accounting'].includes(actorRole)) {
-        alert("Action restricted: Only Boss, Manager, Reservation, or Accounting staff can update booking status.");
+  const updateBookingStatus = async (id: string, status: 'confirmed' | 'cancelled' | 'pending' | 'review_required' | 'completed' | 'no_show') => {
+    const actorRole = effectiveRole || normalizeRole(currentUserProfile?.role, currentUserProfile?.email);
+    if (!['boss', 'manager', 'reservation'].includes(actorRole)) {
+        alert("Action restricted: Only Superadmin, Manager, or Reservation staff can update booking status.");
         return;
     }
     
     setLoadingStates(prev => ({ ...prev, statusUpdating: true }));
     try {
-      await updateDoc(doc(db, 'bookings', id), { status });
+      await updateDoc(doc(db, 'bookings', id), {
+        status,
+        ...(status === 'no_show' ? { noShowAt: new Date().toISOString() } : {}),
+        updatedAt: serverTimestamp(),
+      });
       logSystemEvent({
         category: 'booking',
         action: 'Booking Status Updated',
@@ -7571,7 +7592,12 @@ export default function Admin() {
 
   const handleDeleteBooking = async (id: string) => {
     const targetBooking = bookings.find((b) => b.id === id);
-    if (!canDirectDelete(currentUserProfile?.role, currentUserProfile?.email)) {
+    const isPreviewingOtherRole = Boolean(viewAsRole && viewAsRole !== realRole);
+    const allowDirect = canDirectDelete(
+      effectiveRole,
+      isPreviewingOtherRole ? undefined : currentUserProfile?.email
+    );
+    if (!allowDirect) {
       setPendingDeleteTarget({
         targetCollection: 'bookings',
         targetId: id,
@@ -7713,10 +7739,30 @@ export default function Admin() {
         logs: newLogs,
       };
       await updateDoc(doc(db, 'bookings', id), finalData as any);
-      
+
+      // Auto-generate / sync AR invoice if booking uses Invoice payment method or transitions to Invoiced/Paid
+      const updatedBookingWithLogs = { ...globalSelectedBooking, logs: newLogs } as Booking;
+      try {
+        if (
+          isInvoicePaymentMethod(updatedBookingWithLogs.paymentMethod) ||
+          updatedBookingWithLogs.paymentStatus === 'invoiced' ||
+          Boolean(updatedBookingWithLogs.invoiceId)
+        ) {
+          await ensureBookingInvoice(updatedBookingWithLogs, {
+            postArJournal:
+              updatedBookingWithLogs.paymentStatus === 'invoiced' ||
+              updatedBookingWithLogs.paymentStatus === 'partially_paid',
+            markSent:
+              updatedBookingWithLogs.paymentStatus === 'invoiced' &&
+              originalBooking?.paymentStatus !== 'invoiced',
+          });
+        }
+      } catch (invErr) {
+        console.warn('Invoice sync skipped:', invErr);
+      }
+
       // Determine logical change for specific email branding and send to stakeholders
       const emailPromises: Promise<any>[] = [];
-      const updatedBookingWithLogs = { ...globalSelectedBooking, logs: newLogs } as Booking;
       
       if (originalBooking) {
         const statusChanged = globalSelectedBooking.status !== originalBooking.status;
@@ -7775,6 +7821,8 @@ export default function Admin() {
       });
       
       alert("Booking updated successfully and notifications sent!");
+      setIsEditingTrip(false);
+      setBookingDetailFocusField(null);
       setIsBookingDetailOpen(false);
 
       setOriginalBooking(null);
@@ -8242,15 +8290,15 @@ export default function Admin() {
                          <div className="grid grid-cols-2 gap-x-8 gap-y-1">
                             <div className="flex items-center gap-2">
                                <span className="text-[10px] font-bold text-gray-400">Guest:</span>
-                               <span className="text-xs font-black text-gray-700">{booking.customerData.fullName}</span>
+                               <span className="text-xs font-black text-gray-700">{booking.customerData?.fullName || 'Guest'}</span>
                             </div>
                             <div className="flex items-center gap-2">
                                <span className="text-[10px] font-bold text-gray-400">Email:</span>
-                               <span className="text-xs font-bold text-gray-700">{booking.customerData.email}</span>
+                               <span className="text-xs font-bold text-gray-700">{booking.customerData?.email || 'N/A'}</span>
                             </div>
                             <div className="flex items-center gap-2">
                                <span className="text-[10px] font-bold text-gray-400">Guests:</span>
-                               <span className="text-xs font-black text-gray-700">{booking.participants.adults + booking.participants.children}</span>
+                               <span className="text-xs font-black text-gray-700">{(booking.participants?.adults || 0) + (booking.participants?.children || 0)}</span>
                             </div>
                             <div className="flex items-center gap-2">
                                <span className="text-[10px] font-bold text-gray-400">Total:</span>
@@ -9248,6 +9296,8 @@ export default function Admin() {
         setGlobalSelectedBooking={setGlobalSelectedBooking}
         setOriginalBooking={setOriginalBooking}
         setIsBookingDetailOpen={setIsBookingDetailOpen}
+        setIsEditingTrip={setIsEditingTrip}
+        setBookingDetailFocusField={setBookingDetailFocusField}
         setAssignBooking={setAssignBooking}
         setIsAssignOpen={setIsAssignOpen}
         handlePrintManifest={handlePrintManifest}
@@ -9689,7 +9739,12 @@ export default function Admin() {
                 const next = roleId as NormalizedRole;
                 setViewAsRole(next === realRole ? null : next);
                 setShowClassicDashboard(false);
-                setActiveMenu(getDefaultMenuForRole(next, currentUserProfile?.email) as MenuId);
+                setActiveMenu(
+                  getDefaultMenuForRole(
+                    next,
+                    next === realRole ? currentUserProfile?.email : undefined
+                  ) as MenuId
+                );
               }
             : undefined
         }
@@ -9750,7 +9805,12 @@ export default function Admin() {
                   const next = e.target.value as NormalizedRole;
                   setViewAsRole(next === realRole ? null : next);
                   setShowClassicDashboard(false);
-                  setActiveMenu(getDefaultMenuForRole(next, currentUserProfile?.email) as MenuId);
+                  setActiveMenu(
+                    getDefaultMenuForRole(
+                      next,
+                      next === realRole ? currentUserProfile?.email : undefined
+                    ) as MenuId
+                  );
                 }}
                 className="h-8 max-w-[118px] sm:max-w-none truncate rounded-full border border-[#E6E4DD] bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none focus:border-slate-900 shadow-2xs"
               >
@@ -9961,8 +10021,8 @@ export default function Admin() {
               {
                 match: ['nfc-bands', 'nfc-activity'],
                 tabs: [
-                  { id: 'nfc-bands', label: 'Band Stock, Collect & Clear' },
-                  { id: 'nfc-activity', label: 'Scan & Lifecycle Logs' },
+                  { id: 'nfc-bands', label: 'Wristband Management' },
+                  { id: 'nfc-activity', label: 'Wristband Log' },
                 ],
               },
               {
@@ -10053,6 +10113,7 @@ export default function Admin() {
               {
                 match: [
                   'general-settings',
+                  'ota-settings',
                   'payment-settings',
                   'communication',
                   'plugin-marketplace',
@@ -10061,6 +10122,7 @@ export default function Admin() {
                 ],
                 tabs: [
                   { id: 'general-settings', label: 'General & Currency' },
+                  { id: 'ota-settings', label: 'OTA Channels' },
                   { id: 'payment-settings', label: 'Payment Gateways' },
                   { id: 'communication', label: 'Email & WhatsApp' },
                   { id: 'plugin-marketplace', label: 'Modules' },
@@ -10072,50 +10134,91 @@ export default function Admin() {
             const activeGroup = subTabGroups.find((g) => g.match.includes(activeMenu));
             if (!activeGroup) return null;
 
-            return (
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-                {activeGroup.tabs.map((tab) => {
-                  const isTabActive =
-                    activeMenu === tab.id ||
-                    (tab.id === 'all-tours' &&
-                      [
-                        'all-tours',
-                        'tours',
-                        'inventory-manager',
-                        'inventory-activities',
-                        'inventory-meals',
-                        'inventory-rentals',
-                        'inventory-merchandise',
-                      ].includes(activeMenu)) ||
-                    (tab.id === 'users-admins' &&
-                      ['users', 'users-admins', 'users-suppliers', 'users-agents'].includes(activeMenu));
+            const isWristbandGroup = activeGroup.match.includes('nfc-bands');
+            const showAddBandBtn =
+              isWristbandGroup &&
+              canRegisterPhysicalBand(
+                effectiveRole,
+                effectiveRole ? undefined : currentUserProfile?.email
+              );
 
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveMenu(tab.id)}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
-                        isTabActive
-                          ? 'bg-slate-950 text-white shadow-2xs'
-                          : 'bg-white text-slate-600 border border-[#E6E4DD] hover:bg-[#EAE8E1] hover:text-slate-950'
-                      )}
-                    >
-                      <span>{tab.label}</span>
-                      {typeof tab.badge === 'number' && tab.badge > 0 && (
-                        <span
-                          className={cn(
-                            'px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums',
-                            isTabActive ? 'bg-white/20 text-white' : 'bg-[#EEEDE8] text-slate-800'
-                          )}
-                        >
-                          {tab.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
+                <div
+                  className={cn(
+                    'flex items-center overflow-x-auto no-scrollbar',
+                    isWristbandGroup
+                      ? 'inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200/80 gap-1'
+                      : 'gap-1.5'
+                  )}
+                >
+                  {activeGroup.tabs.map((tab) => {
+                    const isTabActive =
+                      activeMenu === tab.id ||
+                      (tab.id === 'all-tours' &&
+                        [
+                          'all-tours',
+                          'tours',
+                          'inventory-manager',
+                          'inventory-activities',
+                          'inventory-meals',
+                          'inventory-rentals',
+                          'inventory-merchandise',
+                        ].includes(activeMenu)) ||
+                      (tab.id === 'users-admins' &&
+                        ['users', 'users-admins', 'users-suppliers', 'users-agents'].includes(activeMenu));
+
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveMenu(tab.id)}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0',
+                          isWristbandGroup
+                            ? cn(
+                                'px-3.5 py-2 rounded-lg',
+                                isTabActive
+                                  ? 'bg-white text-slate-900 shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              )
+                            : cn(
+                                'px-3.5 py-2 rounded-full',
+                                isTabActive
+                                  ? 'bg-slate-950 text-white shadow-2xs'
+                                  : 'bg-white text-slate-600 border border-[#E6E4DD] hover:bg-[#EAE8E1] hover:text-slate-950'
+                              )
+                        )}
+                      >
+                        <span>{tab.label}</span>
+                        {typeof tab.badge === 'number' && tab.badge > 0 && (
+                          <span
+                            className={cn(
+                              'px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums',
+                              isTabActive ? 'bg-white/20 text-white' : 'bg-[#EEEDE8] text-slate-800'
+                            )}
+                          >
+                            {tab.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {showAddBandBtn && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeMenu !== 'nfc-bands') setActiveMenu('nfc-bands');
+                      setOpenAddBandModalToken((t) => t + 1);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer shadow-2xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add New Band</span>
+                  </button>
+                )}
               </div>
             );
           })()}
@@ -10405,8 +10508,8 @@ export default function Admin() {
                                          {booking.date === today ? 'TODAY' : 'TOM'}
                                       </div>
                                       <div className="min-w-0">
-                                         <p className="font-bold text-gray-900 text-sm group-hover:text-primary transition-colors truncate">{booking.tourTitle}</p>
-                                         <p className="text-xs text-gray-400 font-bold truncate">{booking.customerData.fullName} • {booking.participants.adults + booking.participants.children} Pax</p>
+                                         <p className="font-bold text-gray-900 text-sm group-hover:text-primary transition-colors truncate">{booking.tourTitle || 'Tour'}</p>
+                                         <p className="text-xs text-gray-400 font-bold truncate">{booking.customerData?.fullName || 'Guest'} • {(booking.participants?.adults || 0) + (booking.participants?.children || 0)} Pax</p>
                                       </div>
                                    </div>
                                    <div className="text-left sm:text-right shrink-0">
@@ -10541,6 +10644,8 @@ export default function Admin() {
                 setGlobalSelectedBooking={setGlobalSelectedBooking}
                 setOriginalBooking={setOriginalBooking}
                 setIsBookingDetailOpen={setIsBookingDetailOpen}
+                setIsEditingTrip={setIsEditingTrip}
+                setBookingDetailFocusField={setBookingDetailFocusField}
                 setAssignBooking={setAssignBooking}
                 setIsAssignOpen={setIsAssignOpen}
                 handlePrintManifest={handlePrintManifest}
@@ -10548,6 +10653,7 @@ export default function Admin() {
                 handleDeleteBooking={handleDeleteBooking}
                 allGuides={allGuides}
                 currentUserProfile={currentUserProfile}
+                effectiveRole={effectiveRole}
                 bookings={bookings}
                 wristbands={wristbands}
                 tours={tours}
@@ -10589,6 +10695,8 @@ export default function Admin() {
                 setGlobalSelectedBooking={setGlobalSelectedBooking}
                 setOriginalBooking={setOriginalBooking}
                 setIsBookingDetailOpen={setIsBookingDetailOpen}
+                setIsEditingTrip={setIsEditingTrip}
+                setBookingDetailFocusField={setBookingDetailFocusField}
                 setAssignBooking={setAssignBooking}
                 setIsAssignOpen={setIsAssignOpen}
                 handlePrintManifest={handlePrintManifest}
@@ -10596,6 +10704,7 @@ export default function Admin() {
                 handleDeleteBooking={handleDeleteBooking}
                 allGuides={allGuides}
                 currentUserProfile={currentUserProfile}
+                effectiveRole={effectiveRole}
                 bookings={bookings}
                 wristbands={wristbands}
                 initialView="calendar"
@@ -10731,9 +10840,64 @@ export default function Admin() {
                 <CompanyProfile userData={currentUserProfile} />
              </div>
           )}
+          {[
+            'general-settings',
+            'ota-settings',
+            'payment-settings',
+            'communication',
+            'users-admins',
+            'access-roles',
+            'system-logs',
+            'backup',
+            'blog',
+            'plugin-marketplace',
+          ].includes(activeMenu) && (
+            <div className="mb-5 flex flex-wrap items-center gap-1.5 bg-white border border-[#EBE9E2] rounded-2xl p-1.5">
+              {[
+                { id: 'general-settings' as MenuId, label: 'General & Currency' },
+                { id: 'ota-settings' as MenuId, label: 'OTA Channels' },
+                { id: 'payment-settings' as MenuId, label: 'Payments' },
+                { id: 'communication' as MenuId, label: 'Email & WhatsApp' },
+                { id: 'users-admins' as MenuId, label: 'Team & Users' },
+                { id: 'access-roles' as MenuId, label: 'Access Roles (RBAC)' },
+                { id: 'system-logs' as MenuId, label: 'Audit & Approvals' },
+                { id: 'blog' as MenuId, label: 'Website & CMS' },
+                { id: 'backup' as MenuId, label: 'Backup & Reset', superadminOnly: true },
+              ]
+                .filter((tab) => {
+                  if (tab.superadminOnly && effectiveRole !== 'boss') return false;
+                  const isPreview = Boolean(viewAsRole && viewAsRole !== realRole);
+                  return canAccessMenu(
+                    tab.id,
+                    isPreview ? effectiveRole : currentUserProfile,
+                    isPreview ? undefined : currentUserProfile?.email
+                  );
+                })
+                .map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveMenu(tab.id)}
+                    className={cn(
+                      'px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer',
+                      activeMenu === tab.id
+                        ? 'bg-[#0F766E] text-white'
+                        : 'text-slate-600 hover:bg-[#F3F2EE] hover:text-slate-900'
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+            </div>
+          )}
           {activeMenu === 'general-settings' && (
              <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
                 <GeneralSettings />
+             </div>
+          )}
+          {activeMenu === 'ota-settings' && (
+             <div className="max-w-4xl pb-20 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
+                <OtaChannelsSettingsCard />
              </div>
           )}
           {activeMenu === 'backup' && (
@@ -10759,23 +10923,48 @@ export default function Admin() {
               onNavigate={(menuId) => setActiveMenu(menuId as MenuId)}
             />
           )}
-          {activeMenu === 'plugin-accounting' && (
-            <AccountingPlugin
+          {(activeMenu === 'plugin-accounting' || isAccountingSectionId(activeMenu)) && (
+            <EnterpriseAccountingHub
+              activeSection={isAccountingSectionId(activeMenu) ? activeMenu : 'acc-dashboard'}
               bookings={bookings}
-              tours={tours}
+              wristbands={wristbands}
+              effectiveRole={effectiveRole}
               currentUserProfile={currentUserProfile}
+              onNavigateSection={(sec) => setActiveMenu(sec)}
               onRequestDelete={setPendingDeleteTarget}
             />
           )}
+          {(() => {
+            const resolvedCategoryKey = resolveCategoryMenuKey(activeMenu);
+            if (!resolvedCategoryKey) return null;
+            return (
+              <CategoryModuleHub
+                categoryKey={resolvedCategoryKey}
+                bookings={bookings}
+                wristbands={wristbands}
+                tours={tours}
+                effectiveRole={effectiveRole}
+                currentUserProfile={currentUserProfile}
+                onNavigateMenu={(targetId) => setActiveMenu(targetId as MenuId)}
+              />
+            );
+          })()}
           {activeMenu === 'restaurant-fnb' && (
             <RestaurantFnbHub
               wristbands={wristbands}
-              canDirectDelete={canDirectDelete(effectiveRole, currentUserProfile?.email)}
+              canDirectDelete={canDirectDelete(
+                effectiveRole,
+                viewAsRole && viewAsRole !== realRole ? undefined : currentUserProfile?.email
+              )}
             />
           )}
           {activeMenu === 'fixed-assets' && (
             <FixedAssetsDepreciation
-              canDirectDelete={canDirectDelete(effectiveRole, currentUserProfile?.email)}
+              canDirectDelete={canDirectDelete(
+                effectiveRole,
+                viewAsRole && viewAsRole !== realRole ? undefined : currentUserProfile?.email
+              )}
+              onRequestDelete={setPendingDeleteTarget}
             />
           )}
           {activeMenu === 'plugin-crm' && (
@@ -10865,11 +11054,16 @@ export default function Admin() {
               wristbands={wristbands}
               currentUserProfile={currentUserProfile}
               effectiveRole={effectiveRole}
+              openAddModalToken={openAddBandModalToken}
               onRequestDelete={setPendingDeleteTarget}
-              onAssignBandToWrite={(bandId) => {
+              onAssignBandToWrite={(bandId, bookingId) => {
                 setNfcTargetPhysicalBandId(bandId);
-                setBookingInitialNfcFilter('not_written');
-                setBookingNfcFilterToken((t) => t + 1);
+                if (bookingId) {
+                  setBookingAutoWriteId(bookingId);
+                } else {
+                  setBookingInitialNfcFilter('not_written');
+                  setBookingNfcFilterToken((t) => t + 1);
+                }
                 setExpandedMenu('operations');
                 setActiveMenu('bookings');
               }}
@@ -10895,10 +11089,10 @@ export default function Admin() {
             <RFIDPlugin bookings={bookings} />
           )}
           {activeMenu === 'plugin-pos' && (
-            <POSPlugin
-              tours={tours}
-              initialBandId={posPreselectedBandId}
-              onClearInitialBand={() => setPosPreselectedBandId('')}
+            <RoleScopedPOS
+              effectiveRole={effectiveRole}
+              wristbands={wristbands}
+              currentUserProfile={currentUserProfile}
             />
           )}
           {activeMenu === 'plugin-ota' && (
@@ -10938,8 +11132,18 @@ export default function Admin() {
             />
           )}
 
-      {/* Supplier & Agent Management */}
-      {(activeMenu === 'suppliers' || activeMenu === 'agents') && (
+      {/* Unified Agent Management Hub (Directory, Payout Details & Settlements) */}
+      {activeMenu === 'agents' && (
+        <AgentManagementHub
+          bookings={bookings}
+          users={users}
+          effectiveRole={effectiveRole}
+          currentUserProfile={currentUserProfile}
+        />
+      )}
+
+      {/* Supplier Management */}
+      {activeMenu === 'suppliers' && (
         <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
           {selectedPartner ? (
             <div className="space-y-8">
@@ -11276,11 +11480,14 @@ export default function Admin() {
       </AnimatePresence>
       <BookingDetailModal 
         isOpen={isBookingDetailOpen}
-        onClose={() => { setIsBookingDetailOpen(false); setIsEditingTrip(false); }}
+        onClose={() => { setIsBookingDetailOpen(false); setIsEditingTrip(false); setBookingDetailFocusField(null); }}
         booking={globalSelectedBooking}
         setBooking={setGlobalSelectedBooking}
+        originalBooking={originalBooking}
         isEditingTrip={isEditingTrip}
         setIsEditingTrip={setIsEditingTrip}
+        focusField={bookingDetailFocusField}
+        onClearFocusField={() => setBookingDetailFocusField(null)}
         tours={tours}
         bookings={bookings}
         wristbands={wristbands}

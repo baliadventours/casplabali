@@ -51,7 +51,10 @@ export default function DashboardLayout() {
           setProfile(docSnap.data() as UserProfile);
         }
       } else {
-        navigate('/login', { state: { from: window.location } });
+        navigate('/login', {
+          state: { from: { pathname: window.location.pathname, search: window.location.search } },
+          replace: true,
+        });
       }
       setLoading(false);
     });

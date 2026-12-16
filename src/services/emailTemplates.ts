@@ -522,8 +522,28 @@ export const bookingDetailsSection = (booking: any, siteSettings?: any, isAdmin:
 
   // Payment Status Color & Label
   const rawPaymentStatus = booking?.paymentStatus || 'pending';
-  const paymentStatusLabel = rawPaymentStatus === 'paid' ? 'Paid' : 'Pending';
-  const paymentStatusColor = rawPaymentStatus === 'paid' ? '#00A651' : '#f59e0b';
+  const paymentStatusLabel =
+    rawPaymentStatus === 'paid'
+      ? 'Paid'
+      : rawPaymentStatus === 'invoiced'
+      ? 'Invoiced'
+      : rawPaymentStatus === 'partially_paid'
+      ? 'Partially Paid'
+      : rawPaymentStatus === 'pending_ota_payout'
+      ? 'Pending OTA Payout'
+      : rawPaymentStatus === 'failed'
+      ? 'Failed'
+      : 'Unpaid';
+  const paymentStatusColor =
+    rawPaymentStatus === 'paid'
+      ? '#00A651'
+      : rawPaymentStatus === 'invoiced'
+      ? '#2563eb'
+      : rawPaymentStatus === 'pending_ota_payout'
+      ? '#4f46e5'
+      : rawPaymentStatus === 'partially_paid'
+      ? '#ea580c'
+      : '#f59e0b';
 
   // Payment Method Label
   const rawPaymentMethod = booking?.paymentMethod || 'pay_on_arrival';

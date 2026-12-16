@@ -670,9 +670,10 @@ export default function AccountingPlugin({
           status:
             isBandRecognized &&
             (b.paymentStatus === 'paid' ||
-              b.status === 'confirmed' ||
-              b.status === 'completed' ||
-              b.status === 'no_show')
+              (!b.paymentStatus &&
+                (b.status === 'confirmed' ||
+                  b.status === 'completed' ||
+                  b.status === 'no_show')))
               ? 'paid'
               : 'open',
           items: bandLineItems,

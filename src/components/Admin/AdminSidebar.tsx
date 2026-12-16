@@ -1,28 +1,35 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
+  Boxes,
   Building2,
-  Calendar,
   CalendarCheck,
+  ChevronDown,
+  ChevronRight,
   ChevronsUpDown,
-  Database,
-  Globe,
+  Compass,
+  FileBarChart2,
+  FileSpreadsheet,
   HandCoins,
-  Home,
+  Landmark,
+  LayoutDashboard,
   LogOut,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Radio,
+  Receipt,
   ScanLine,
   Settings,
-  ShieldAlert,
-  Sparkles,
-  Users,
+  Ship,
+  ShoppingCart,
+  SlidersHorizontal,
+  Truck,
   UtensilsCrossed,
   Wallet,
+  Waves,
   X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -32,6 +39,7 @@ import {
   NormalizedRole,
   normalizeRole,
 } from '../../lib/rbac';
+import { isAccountingSectionId } from './EnterpriseAccounting/accountingSchema';
 
 export interface SidebarMenuChild {
   id: string;
@@ -53,7 +61,6 @@ export interface SidebarMenuItem {
 interface FlatNavItem {
   id: string;
   label: string;
-  section: 'operational' | 'system';
   icon: React.ComponentType<{ className?: string }>;
   count?: number;
   matchIds?: string[];
@@ -90,6 +97,19 @@ function getInitials(name?: string | null, email?: string | null): string {
   return source.slice(0, 2).toUpperCase();
 }
 
+const ACCOUNTING_ITEMS: FlatNavItem[] = [
+  { id: 'acc-dashboard', label: 'Dashboard', icon: LayoutDashboard, matchIds: ['acc-dashboard', 'plugin-accounting'] },
+  { id: 'acc-gl', label: 'General Ledger', icon: BookOpen },
+  { id: 'acc-cashbank', label: 'Cash & Bank', icon: Landmark },
+  { id: 'acc-sales-ar', label: 'Sales & AR', icon: Receipt },
+  { id: 'acc-purchases-ap', label: 'Purchases & AP', icon: Truck },
+  { id: 'acc-inventory', label: 'Inventory', icon: Boxes },
+  { id: 'acc-fixed-assets', label: 'Fixed Assets', icon: Building2, matchIds: ['acc-fixed-assets', 'fixed-assets'] },
+  { id: 'acc-tax', label: 'Indonesian Taxation', icon: FileSpreadsheet },
+  { id: 'acc-reports', label: 'Reports', icon: FileBarChart2, matchIds: ['acc-reports', 'reports'] },
+  { id: 'acc-settings', label: 'Settings & Utilities', icon: SlidersHorizontal },
+];
+
 export default function AdminSidebar({
   activeMenu,
   isSidebarOpen,
@@ -105,8 +125,6 @@ export default function AdminSidebar({
   userEmail,
   userPhotoUrl,
   pendingBookingsCount = 0,
-  pendingApprovalsCount = 0,
-  newInquiriesCount = 0,
 }: AdminSidebarProps) {
   const resolvedRealRole: NormalizedRole =
     propRealRole || normalizeRole(userRole, userEmail);
@@ -114,263 +132,177 @@ export default function AdminSidebar({
     propEffectiveRole || resolvedRealRole;
 
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [accountingExpanded, setAccountingExpanded] = useState<boolean>(
+    () =>
+      isAccountingSectionId(activeMenu) ||
+      activeMenu === 'plugin-accounting' ||
+      resolvedEffectiveRole === 'accounting'
+  );
 
-  const roleLabel = getRoleDisplayLabel(resolvedEffectiveRole, userEmail);
+  useEffect(() => {
+    if (
+      isAccountingSectionId(activeMenu) ||
+      activeMenu === 'plugin-accounting' ||
+      resolvedEffectiveRole === 'accounting'
+    ) {
+      setAccountingExpanded(true);
+    }
+  }, [activeMenu, resolvedEffectiveRole]);
+
+  const isPreviewingRole = resolvedEffectiveRole !== resolvedRealRole;
+  const emailForRoleCheck = isPreviewingRole ? undefined : userEmail;
+  const roleLabel = getRoleDisplayLabel(resolvedEffectiveRole, emailForRoleCheck);
   const displayName = userName?.trim() || userEmail?.split('@')[0] || 'Caspla Staff';
   const initials = getInitials(userName, userEmail);
 
-  // Build deduplicated, ordered Operational & System navigation for the active role
-  const { operationalItems, systemItems } = useMemo(() => {
+  // Build exact reformatted navigation hierarchy:
+  // Overview | Operation (Booking, Wristband, Agent) | Products (Tour/Package, Watersport, Boat, F&B) |
+  // Accounting (10 modules) | Point of Sales | Band Scanner | Setting
+  const sections = useMemo(() => {
     const role = resolvedEffectiveRole;
-    const allow = (id: string) => canAccessMenu(id, role, userEmail);
+    const allow = (id: string) => canAccessMenu(id, role, emailForRoleCheck);
 
-    // Role-tailored flat operational & system items (zero duplicated menus)
-    if (role === 'field' || role === 'operator') {
-      const items: FlatNavItem[] = [
-        {
-          id: 'nfc-station',
-          label: 'Band Reader',
-          section: 'operational' as const,
-          icon: ScanLine,
-          matchIds: ['nfc-station', 'nfc-read'],
-        },
-        {
-          id: 'bookings',
-          label: 'Booking List',
-          section: 'operational' as const,
-          icon: CalendarCheck,
-        },
-        {
-          id: 'schedule',
-          label: 'Calendar',
-          section: 'operational' as const,
-          icon: Calendar,
-        },
-      ].filter((item) =>
-        item.matchIds ? item.matchIds.some((id) => allow(id)) : allow(item.id)
-      );
-      return {
-        operationalItems: items,
-        systemItems: [] as FlatNavItem[],
-      };
-    }
+    const isCategoryStaff =
+      role === 'tour_staff' ||
+      role === 'watersport_staff' ||
+      role === 'boat_staff' ||
+      role === 'fnb_staff' ||
+      role === 'package_staff';
 
-    if (role === 'band_admin') {
-      return {
-        operationalItems: [
-          {
+    // 1. Overview (Advanced business summary)
+    const overviewItem: FlatNavItem | null =
+      !isCategoryStaff && role !== 'field' && role !== 'operator' && role !== 'counter' && allow('dashboard')
+        ? {
             id: 'dashboard',
-            label: 'Today · Band Desk',
-            section: 'operational' as const,
-            icon: Home,
-          },
-          {
-            id: 'nfc-bands',
-            label: 'Band Stock & Clear',
-            section: 'operational' as const,
-            icon: Radio,
-          },
-          {
-            id: 'nfc-activity',
-            label: 'Scan Activity Logs',
-            section: 'operational' as const,
-            icon: BookOpen,
-          },
-        ],
-        systemItems: [] as FlatNavItem[],
-      };
-    }
+            label: 'Overview',
+            icon: BarChart3,
+            matchIds: ['dashboard', 'analytics', 'google-analytics'],
+          }
+        : null;
 
-    const allOperational: FlatNavItem[] = [
-      {
-        id: 'dashboard',
-        label: 'Today',
-        section: 'operational',
-        icon: Home,
-      },
-      {
+    // 2. Operation: Booking, Wristband, Agent
+    const operationItems: FlatNavItem[] = [];
+    if (allow('bookings')) {
+      operationItems.push({
         id: 'bookings',
-        label: role === 'agent' ? 'My Bookings' : 'Booking & Pair',
-        section: 'operational',
+        label: 'Booking',
         icon: CalendarCheck,
         count: pendingBookingsCount > 0 ? pendingBookingsCount : undefined,
-        matchIds: ['bookings', 'import-bookings', 'nfc-write'],
-      },
-      {
-        id: 'nfc-station',
-        label: 'Redeem & Scan',
-        section: 'operational',
-        icon: ScanLine,
-        matchIds: ['nfc-station', 'nfc-read', 'plugin-pos', 'plugin-kiosk'],
-      },
-      {
-        id: 'restaurant-fnb',
-        label: 'Restaurant F&B',
-        section: 'operational',
-        icon: UtensilsCrossed,
-        matchIds: ['restaurant-fnb'],
-      },
-      {
+        matchIds: ['bookings', 'import-bookings', 'nfc-write', 'schedule', 'live-inventory'],
+      });
+    }
+    if (allow('nfc-bands')) {
+      operationItems.push({
         id: 'nfc-bands',
-        label: 'Band Stock',
-        section: 'operational',
+        label: 'Wristband',
         icon: Radio,
         matchIds: ['nfc-bands', 'nfc-activity', 'plugin-rfid'],
-      },
-      {
-        id: 'schedule',
-        label: 'Calendar',
-        section: 'operational',
-        icon: Calendar,
-        matchIds: ['schedule'],
-      },
-      {
-        id: 'live-inventory',
-        label: 'Live Capacity',
-        section: 'operational',
-        icon: Database,
-        matchIds: ['live-inventory'],
-      },
-      {
-        id: 'users-customers',
-        label: 'Guests & Inbox',
-        section: 'operational',
-        icon: Users,
-        count: newInquiriesCount > 0 ? newInquiriesCount : undefined,
-        matchIds: ['users-customers', 'inquiries', 'tickets', 'plugin-crm'],
-      },
-    ];
-
-    const allSystem: FlatNavItem[] = [
-      {
-        id: 'analytics',
-        label: 'System Overview',
-        section: 'system',
-        icon: BarChart3,
-        matchIds: ['analytics', 'google-analytics'],
-      },
-      {
-        id: 'all-tours',
-        label: 'Tours & Products',
-        section: 'system',
-        icon: Package,
-        matchIds: [
-          'all-tours',
-          'tours',
-          'inventory-manager',
-          'inventory-activities',
-          'inventory-meals',
-          'inventory-rentals',
-          'inventory-merchandise',
-          'categories',
-          'tour-types',
-          'locations',
-          'labels',
-          'transports',
-          'addons',
-          'timeslots',
-          'urgency-points',
-        ],
-      },
-      {
-        id: 'plugin-accounting',
-        label: 'Accounting',
-        section: 'system',
-        icon: Wallet,
-        matchIds: ['plugin-accounting', 'reports', 'coupons'],
-      },
-      {
-        id: 'fixed-assets',
-        label: 'Fixed Assets',
-        section: 'system',
-        icon: Building2,
-        matchIds: ['fixed-assets'],
-      },
-      {
-        id: 'payouts',
-        label: 'Agent Payouts',
-        section: 'system',
+      });
+    }
+    if ((allow('agents') || allow('payouts')) && role !== 'agent' && role !== 'supplier') {
+      operationItems.push({
+        id: 'agents',
+        label: 'Agent',
         icon: HandCoins,
-        matchIds: ['payouts'],
+        matchIds: ['agents', 'payouts', 'users-agents'],
+      });
+    }
+
+    // 3. Products: Package, Tour, Boat, Watersport, F&B
+    const allProductItems: FlatNavItem[] = [
+      {
+        id: 'module-package',
+        label: 'Package',
+        icon: Package,
+        matchIds: ['module-package'],
       },
       {
-        id: 'blog',
-        label: 'Website & CMS',
-        section: 'system',
-        icon: Globe,
-        matchIds: ['blog', 'pages', 'popups-manager', 'reviews', 'ai-hub'],
+        id: 'module-tour',
+        label: 'Tour',
+        icon: Compass,
+        matchIds: ['module-tour', 'all-tours', 'tours'],
       },
       {
-        id: 'users-admins',
-        label: 'Team & Roles',
-        section: 'system',
-        icon: Users,
-        matchIds: [
-          'users',
-          'users-admins',
-          'users-suppliers',
-          'users-agents',
-          'suppliers',
-          'agents',
-          'guides',
-          'access-roles',
-          'company-profile',
-        ],
+        id: 'module-boat',
+        label: 'Boat',
+        icon: Ship,
+        matchIds: ['module-boat'],
       },
       {
-        id: 'system-logs',
-        label: 'Audit & Approvals',
-        section: 'system',
-        icon: ShieldAlert,
-        count: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
-        matchIds: ['system-logs'],
+        id: 'module-watersport',
+        label: 'Watersport',
+        icon: Waves,
+        matchIds: ['module-watersport', 'inventory-activities', 'inventory-rentals'],
       },
       {
-        id: 'general-settings',
-        label: 'Settings',
-        section: 'system',
-        icon: Settings,
-        matchIds: [
-          'general-settings',
-          'payment-settings',
-          'communication',
-          'plugin-marketplace',
-          'enterprise-plugins',
-          'backup',
-        ],
+        id: 'module-fnb',
+        label: 'F&B',
+        icon: UtensilsCrossed,
+        matchIds: ['module-fnb', 'restaurant-fnb', 'inventory-meals'],
       },
     ];
+    const productItems = allProductItems.filter((item) => allow(item.id));
 
-    const filteredOps = allOperational.filter((item) =>
-      item.matchIds ? item.matchIds.some((id) => allow(id)) : allow(item.id)
-    );
+    // 4. Accounting (10 modules)
+    const showAccounting = allow('acc-dashboard') || allow('plugin-accounting');
 
-    const filteredSys = allSystem.filter((item) => {
-      if (item.id === 'users-admins' && (role === 'supplier' || role === 'agent')) {
-        return allow('company-profile');
-      }
-      return item.matchIds ? item.matchIds.some((id) => allow(id)) : allow(item.id);
-    }).map((item) => {
-      if (item.id === 'users-admins' && (role === 'supplier' || role === 'agent')) {
-        return { ...item, id: 'company-profile', label: 'Company Profile' };
-      }
-      if (item.id === 'plugin-accounting' && (role === 'supplier' || role === 'agent')) {
-        return { ...item, id: 'reports', label: 'Settlement Reports' };
-      }
-      return item;
-    });
+    // 5. Point of Sales & Band Scanner
+    const posItem: FlatNavItem | null =
+      allow('plugin-pos') && role !== 'accounting' && role !== 'band_admin'
+        ? {
+            id: 'plugin-pos',
+            label: 'Point of Sales',
+            icon: ShoppingCart,
+            matchIds: ['plugin-pos'],
+          }
+        : null;
+
+    const bandScannerItem: FlatNavItem | null =
+      allow('nfc-station') && role !== 'accounting' && role !== 'band_admin'
+        ? {
+            id: 'nfc-station',
+            label: 'Band Scanner',
+            icon: ScanLine,
+            matchIds: ['nfc-station', 'nfc-read'],
+          }
+        : null;
+
+    // 6. Setting (consolidated workspace for Boss/Manager)
+    const settingItem: FlatNavItem | null = allow('general-settings')
+      ? {
+          id: 'general-settings',
+          label: 'Setting',
+          icon: Settings,
+          matchIds: [
+            'general-settings',
+            'ota-settings',
+            'payment-settings',
+            'communication',
+            'plugin-marketplace',
+            'enterprise-plugins',
+            'backup',
+            'users-admins',
+            'access-roles',
+            'system-logs',
+            'blog',
+            'pages',
+            'popups-manager',
+            'reviews',
+            'users-customers',
+          ],
+        }
+      : null;
 
     return {
-      operationalItems: filteredOps,
-      systemItems: filteredSys,
+      overviewItem,
+      operationItems,
+      productItems,
+      showAccounting,
+      posItem,
+      bandScannerItem,
+      settingItem,
     };
-  }, [
-    resolvedEffectiveRole,
-    userEmail,
-    pendingBookingsCount,
-    pendingApprovalsCount,
-    newInquiriesCount,
-  ]);
+  }, [resolvedEffectiveRole, emailForRoleCheck, pendingBookingsCount]);
 
   const isNavItemActive = (item: FlatNavItem): boolean => {
     if (activeMenu === item.id) return true;
@@ -383,7 +315,7 @@ export default function AdminSidebar({
     availableRoleViews.findIndex((r) => r.id === resolvedEffectiveRole) + 1
   );
 
-  const renderNavItem = (item: FlatNavItem) => {
+  const renderNavItem = (item: FlatNavItem, compact = false) => {
     const Icon = item.icon;
     const isActive = isNavItemActive(item);
 
@@ -419,7 +351,8 @@ export default function AdminSidebar({
         type="button"
         onClick={() => onSelectMenu(item.id, null)}
         className={cn(
-          'w-full min-h-[38px] flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] transition-colors cursor-pointer text-left',
+          'w-full flex items-center gap-2.5 rounded-xl transition-colors cursor-pointer text-left',
+          compact ? 'min-h-[34px] px-3 py-1.5 text-[13px]' : 'min-h-[38px] px-3 py-2 text-[14px]',
           isActive
             ? 'bg-[#EAE8E1] text-slate-950 font-semibold'
             : 'text-slate-700 font-medium hover:bg-[#EFECE6]/80 hover:text-slate-950'
@@ -427,8 +360,9 @@ export default function AdminSidebar({
       >
         <Icon
           className={cn(
-            'h-[17px] w-[17px] shrink-0',
-            isActive ? 'text-slate-950' : 'text-slate-500'
+            compact ? 'h-[15px] w-[15px]' : 'h-[17px] w-[17px]',
+            'shrink-0',
+            isActive ? 'text-[#0F766E]' : 'text-slate-500'
           )}
         />
         <span className="truncate flex-1">{item.label}</span>
@@ -446,6 +380,16 @@ export default function AdminSidebar({
     );
   };
 
+  const renderDivider = () =>
+    isSidebarOpen ? (
+      <div className="my-2.5 border-t border-[#E8E6E1]" />
+    ) : (
+      <div className="my-2 mx-2 border-t border-[#E8E6E1]" />
+    );
+
+  const isAnyAccountingActive =
+    isAccountingSectionId(activeMenu) || activeMenu === 'plugin-accounting';
+
   return (
     <>
       {/* Mobile Backdrop */}
@@ -461,11 +405,11 @@ export default function AdminSidebar({
         className={cn(
           'fixed inset-y-0 left-0 z-50 bg-[#F7F6F2] border-r border-[#E8E6E1] transition-all duration-200 ease-out flex flex-col select-none',
           isSidebarOpen
-            ? 'w-[260px] md:w-[244px] translate-x-0 shadow-xl md:shadow-none'
+            ? 'w-[264px] md:w-[252px] translate-x-0 shadow-xl md:shadow-none'
             : 'w-[72px] -translate-x-full md:translate-x-0'
         )}
       >
-        {/* Top Brand Row (Socmatix style: wordmark left + quick action right) */}
+        {/* Top Brand Row */}
         <div
           className={cn(
             'pt-4 pb-2 shrink-0 flex items-center',
@@ -476,9 +420,22 @@ export default function AdminSidebar({
             <>
               <button
                 type="button"
-                onClick={() => onSelectMenu('dashboard', null)}
+                onClick={() =>
+                  onSelectMenu(
+                    sections.overviewItem
+                      ? 'dashboard'
+                      : sections.posItem
+                      ? 'plugin-pos'
+                      : sections.bandScannerItem
+                      ? 'nfc-station'
+                      : sections.showAccounting
+                      ? 'acc-dashboard'
+                      : 'bookings',
+                    null
+                  )
+                }
                 className="flex items-center gap-2 min-w-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-slate-900 rounded-lg py-0.5"
-                title="Go to Today"
+                title="Caspla Bali Operations"
               >
                 <span className="text-[19px] font-bold text-slate-950 tracking-tight truncate">
                   caspla
@@ -486,15 +443,18 @@ export default function AdminSidebar({
               </button>
 
               <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onSelectMenu('bookings', null)}
-                  title="Quick Booking & Pair"
-                  aria-label="Quick Booking & Pair"
-                  className="h-8 w-8 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-950 hover:bg-[#EAE8E1] transition-colors cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
+                {sections.operationItems.some((item) => item.id === 'bookings') &&
+                  resolvedEffectiveRole !== 'accounting' && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectMenu('bookings', null)}
+                      title="New Booking"
+                      aria-label="New Booking"
+                      className="h-8 w-8 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-950 hover:bg-[#EAE8E1] transition-colors cursor-pointer"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  )}
                 <button
                   type="button"
                   onClick={() => setIsSidebarOpen(false)}
@@ -527,7 +487,7 @@ export default function AdminSidebar({
           )}
         </div>
 
-        {/* Workspace / Role Pill Selector (Socmatix style white pill with green dot) */}
+        {/* Workspace / Role Selector */}
         {isSidebarOpen && (
           <div className="px-3 pb-2">
             {availableRoleViews.length > 1 && onSelectRoleView ? (
@@ -536,7 +496,7 @@ export default function AdminSidebar({
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
                     <span className="text-[13px] font-semibold text-slate-900 truncate">
-                      CasplaBali.com
+                      {roleLabel}
                     </span>
                   </div>
                   <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">
@@ -554,7 +514,7 @@ export default function AdminSidebar({
                 >
                   {availableRoleViews.map((rv) => (
                     <option key={rv.id} value={rv.id}>
-                      Workspace: {rv.label}
+                      Role View: {rv.label}
                     </option>
                   ))}
                 </select>
@@ -575,40 +535,137 @@ export default function AdminSidebar({
           </div>
         )}
 
-        {/* Split OPERATIONAL & SYSTEM Menus — Flat, Reordered, Zero Duplicated Menus */}
+        {/* Navigation Menu */}
         <nav
           aria-label="Main navigation"
           className={cn(
             'flex-1 overflow-y-auto scrollbar-hide',
-            isSidebarOpen ? 'px-3 py-2 space-y-5' : 'px-2 py-3 space-y-2'
+            isSidebarOpen ? 'px-3 py-2' : 'px-2 py-3 space-y-1.5'
           )}
         >
-          {/* 1. OPERATIONAL DASHBOARD & DAILY WORKFLOW */}
-          {operationalItems.length > 0 && (
+          {/* 1. OVERVIEW */}
+          {sections.overviewItem && (
             <div className="space-y-0.5">
-              {isSidebarOpen && (
-                <p className="px-3 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Operational
-                </p>
-              )}
-              {operationalItems.map(renderNavItem)}
+              {renderNavItem(sections.overviewItem)}
             </div>
           )}
 
-          {/* 2. SYSTEM DASHBOARD & ADMINISTRATION */}
-          {systemItems.length > 0 && (
-            <div className="space-y-0.5">
-              {isSidebarOpen && (
-                <p className="px-3 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  System
-                </p>
-              )}
-              {systemItems.map(renderNavItem)}
-            </div>
+          {/* 2. OPERATION */}
+          {sections.operationItems.length > 0 && (
+            <>
+              {sections.overviewItem && renderDivider()}
+              <div className="space-y-0.5">
+                {isSidebarOpen && (
+                  <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Operation
+                  </p>
+                )}
+                {sections.operationItems.map((item) => renderNavItem(item))}
+              </div>
+            </>
+          )}
+
+          {/* 3. PRODUCTS */}
+          {sections.productItems.length > 0 && (
+            <>
+              {(sections.overviewItem || sections.operationItems.length > 0) && renderDivider()}
+              <div className="space-y-0.5">
+                {isSidebarOpen && (
+                  <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Products
+                  </p>
+                )}
+                {sections.productItems.map((item) => renderNavItem(item))}
+              </div>
+            </>
+          )}
+
+          {/* 4. ACCOUNTING (10-Module Indonesian Suite) */}
+          {sections.showAccounting && (
+            <>
+              {renderDivider()}
+              <div className="space-y-0.5">
+                {isSidebarOpen ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!accountingExpanded) {
+                          setAccountingExpanded(true);
+                          if (!isAnyAccountingActive) onSelectMenu('acc-dashboard', null);
+                        } else {
+                          setAccountingExpanded(false);
+                        }
+                      }}
+                      className={cn(
+                        'w-full min-h-[36px] flex items-center justify-between px-3 py-1.5 rounded-xl text-[13px] font-bold uppercase tracking-wider transition-colors cursor-pointer',
+                        isAnyAccountingActive
+                          ? 'text-[#0F766E]'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-[#EFECE6]/70'
+                      )}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Wallet className="h-4 w-4" />
+                        <span>Accounting</span>
+                      </span>
+                      {accountingExpanded ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    {accountingExpanded && (
+                      <div className="pl-2 space-y-0.5 pt-0.5">
+                        {ACCOUNTING_ITEMS.map((item) => renderNavItem(item, true))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => onSelectMenu('acc-dashboard', null)}
+                      title="Accounting"
+                      aria-label="Accounting"
+                      className={cn(
+                        'h-10 w-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer',
+                        isAnyAccountingActive
+                          ? 'bg-[#EAE8E1] text-[#0F766E] font-semibold'
+                          : 'text-slate-600 hover:bg-[#EFECE6] hover:text-slate-950'
+                      )}
+                    >
+                      <Wallet className="h-[18px] w-[18px]" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* 5. POINT OF SALES */}
+          {sections.posItem && (
+            <>
+              {renderDivider()}
+              <div className="space-y-0.5">
+                {renderNavItem(sections.posItem)}
+              </div>
+            </>
+          )}
+
+          {/* 6. BAND SCANNER & SETTING */}
+          {(sections.bandScannerItem || sections.settingItem) && (
+            <>
+              {renderDivider()}
+              <div className="space-y-0.5">
+                {sections.bandScannerItem && renderNavItem(sections.bandScannerItem)}
+                {sections.settingItem && renderNavItem(sections.settingItem)}
+              </div>
+            </>
           )}
         </nav>
 
-        {/* Bottom Connected & Account Strip (Socmatix style) */}
+        {/* Bottom Account Strip */}
         <div
           className={cn(
             'shrink-0 border-t border-[#E8E6E1] bg-[#F7F6F2]',

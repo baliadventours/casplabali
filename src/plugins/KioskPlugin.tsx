@@ -224,7 +224,7 @@ export default function KioskPlugin({
 
   const activeGuestEmail =
     kioskMode === 'checkin'
-      ? selectedBooking?.customerData?.email || 'guest@baliatv.com'
+      ? selectedBooking?.customerData?.email || ''
       : walkInEmail;
 
   const activePax =
@@ -237,13 +237,13 @@ export default function KioskPlugin({
 
   const activeTourTitle =
     kioskMode === 'checkin'
-      ? selectedBooking?.tourTitle || 'Bali ATV Quad Bike Adventure'
-      : selectedWalkInTour?.title || 'Bali ATV Quad Bike Adventure';
+      ? selectedBooking?.tourTitle || 'Tour Experience'
+      : selectedWalkInTour?.title || 'Walk-In Experience';
 
   const walkInUnitPrice =
     (selectedWalkInTour as any)?.price ||
     (selectedWalkInTour as any)?.packages?.[0]?.tiers?.[0]?.price ||
-    65;
+    0;
   const walkInTicketTotal =
     kioskMode === 'walkin' ? walkInUnitPrice * walkInPax : 0;
 
@@ -292,7 +292,7 @@ export default function KioskPlugin({
             customerData: {
               fullName: activeGuestName,
               email: activeGuestEmail,
-              phone: '+62 812 000 000',
+              phone: '',
               nationality: 'International',
             },
             date: signedAtIso.split('T')[0],
@@ -442,7 +442,7 @@ export default function KioskPlugin({
         </div>
       </div>
 
-      {/* Main Kiosk Interactive Simulator + Live Waiver Audit Log */}
+      {/* Main Kiosk Interactive Terminal + Live Waiver Audit Log */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Left 2 Columns: Interactive Touch Kiosk Screen */}
         <div className="xl:col-span-2 bg-slate-900 text-white rounded-2xl border border-slate-800 overflow-hidden shadow-lg">
@@ -565,7 +565,7 @@ export default function KioskPlugin({
                                     {b.customerData?.fullName || 'Guest Traveler'}
                                   </div>
                                   <div className="text-xs text-slate-400 truncate max-w-[220px]">
-                                    {b.tourTitle || 'Bali ATV Quad Bike Adventure'}
+                                    {b.tourTitle || 'Tour Booking'}
                                   </div>
                                   <div className="text-[11px] font-mono text-emerald-400 mt-1">
                                     Ref #{b.id.slice(0, 6).toUpperCase()} · {pax} Pax · {b.date}
@@ -842,7 +842,7 @@ export default function KioskPlugin({
                   >
                     {isProcessingCheckIn
                       ? 'Encoding Wristband...'
-                      : 'Simulate RFID Wristband Tap & Print Pass'}
+                      : 'Encode RFID Wristband & Print Pass'}
                   </button>
                 </div>
               </div>

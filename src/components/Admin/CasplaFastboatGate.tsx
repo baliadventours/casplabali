@@ -396,7 +396,7 @@ export default function CasplaFastboatGate({
                         onClick={() => handleScanCode(gt)}
                         className="px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shadow-2xs"
                       >
-                        Simulate Gate Scan
+                        Redeem Gate
                       </button>
                     </td>
                   </tr>

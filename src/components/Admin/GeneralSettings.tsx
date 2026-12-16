@@ -35,6 +35,8 @@ import {
   Plus
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import OtaChannelsSettingsCard from './OtaChannelsSettingsCard';
+import { DEFAULT_OTA_CHANNELS } from '../../lib/otaChannels';
 
 const THEME_OPTIONS = [
   { id: 'slideshow-atv', name: 'Bali ATV Slideshow', category: 'Specialty' },
@@ -94,7 +96,8 @@ export default function GeneralSettings() {
     companyLegalName: 'PT Caspla Bali Group',
     taxId: '',
     defaultPaymentMethod: 'paypal',
-    enabledPaymentMethods: ['paypal', 'stripe', 'bank_transfer', 'cash_on_arrival']
+    enabledPaymentMethods: ['paypal', 'stripe', 'bank_transfer', 'cash_on_arrival'],
+    otaChannels: DEFAULT_OTA_CHANNELS,
   };
 
   useEffect(() => {
@@ -166,6 +169,12 @@ export default function GeneralSettings() {
           <span className="font-semibold text-sm">{message.text}</span>
         </div>
       )}
+
+      <OtaChannelsSettingsCard
+        onSynced={(channels) =>
+          setSettings((s) => (s ? { ...s, otaChannels: channels } : null))
+        }
+      />
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
         {/* Basic Info */}

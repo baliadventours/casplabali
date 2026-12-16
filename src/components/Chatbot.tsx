@@ -45,10 +45,18 @@ export default function Chatbot() {
     handleSend(action.action);
   };
 
-  // Hide on admin/supplier/agent pages
-  const isHidden = location.pathname.startsWith('/admin') || 
-                   location.pathname.startsWith('/supplier') || 
-                   location.pathname.startsWith('/agent');
+  // Hide on admin/supplier/agent/station/PWA/auth pages
+  const isHidden =
+    location.pathname.startsWith('/admin') ||
+    location.pathname.startsWith('/supplier') ||
+    location.pathname.startsWith('/agent') ||
+    location.pathname.startsWith('/redeem') ||
+    location.pathname.startsWith('/reader') ||
+    location.pathname.startsWith('/station') ||
+    location.pathname.startsWith('/pos') ||
+    location.pathname.startsWith('/kiosk') ||
+    location.pathname.startsWith('/nfc') ||
+    location.pathname === '/login';
 
   useEffect(() => {
     const handleToggle = () => setIsOpen(prev => !prev);

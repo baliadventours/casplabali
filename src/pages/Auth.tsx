@@ -1,24 +1,59 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
-  signInWithPopup, 
+import {
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signInWithPopup,
   GoogleAuthProvider,
-  sendPasswordResetEmail
+  sendPasswordResetEmail,
+  signOut,
 } from 'firebase/auth';
-import { auth, db } from '../lib/firebase';
-import { doc, getDoc, setDoc, serverTimestamp, updateDoc, query, collection, where, getDocs, deleteDoc } from 'firebase/firestore';
-import { Mail, Lock, User, ArrowRight, Github, Chrome, Apple, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { auth } from '../lib/firebase';
+import {
+  Mail,
+  Lock,
+  User,
+  ArrowRight,
+  Chrome,
+  Eye,
+  EyeOff,
+  Loader2,
+  Smartphone,
+  LogOut,
+  CheckCircle2,
+  AlertCircle,
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { cn } from '../lib/utils';
 import { useSettings } from '../lib/SettingsContext';
-import { isStaffDashboardRole, normalizeRole } from '../lib/rbac';
+import { useAuth } from '../lib/AuthContext';
+import { getRoleDisplayLabel, isStaffDashboardRole } from '../lib/rbac';
+import {
+  canUseRedeemPosPwa,
+  formatAuthErrorMessage,
+  resolveRoleDestination,
+  syncSignedInUserProfile,
+} from '../lib/authRedirect';
 
 type AuthMode = 'signin' | 'signup' | 'forgot';
 
+function extractRequestedFrom(state: unknown): string | null {
+  if (!state || typeof state !== 'object') return null;
+  const rawFrom = (state as { from?: unknown }).from;
+  if (typeof rawFrom === 'string') return rawFrom;
+  if (rawFrom && typeof rawFrom === 'object') {
+    const pathname = (rawFrom as { pathname?: unknown }).pathname;
+    const search = (rawFrom as { search?: unknown }).search;
+    if (typeof pathname === 'string') {
+      return `${pathname}${typeof search === 'string' ? search : ''}`;
+    }
+  }
+  return null;
+}
+
 export default function Auth() {
   const { settings } = useSettings();
+  const { user: activeUser, profile: activeProfile, loading: authContextLoading } = useAuth();
+
   const [mode, setMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -30,7 +65,17 @@ export default function Auth() {
 
   const navigate = useNavigate();
   const location = useLocation();
-  const from = (location.state as any)?.from?.pathname || '/';
+  const requestedFrom = useMemo(() => extractRequestedFrom(location.state), [location.state]);
+
+  const brandParts = useMemo(() => {
+    const safeName = String(settings?.siteName || 'Caspla Bali Group').trim() || 'Caspla Bali Group';
+    const pieces = safeName.split(/\s+/);
+    return {
+      first: pieces[0] || 'Caspla',
+      rest: pieces.slice(1).join(' ') || 'Bali Group',
+      full: safeName,
+    };
+  }, [settings?.siteName]);
 
   const handleModeChange = (newMode: AuthMode) => {
     setMode(newMode);
@@ -38,120 +83,40 @@ export default function Auth() {
     setResetSent(false);
   };
 
-  const handleSocialLogin = async (provider: 'google' | 'apple') => {
+  const completeSignInRedirect = async (params: {
+    uid: string;
+    email?: string | null;
+    displayName?: string | null;
+    photoURL?: string | null;
+    fallbackName?: string;
+    isNewSignup?: boolean;
+  }) => {
+    const synced = await syncSignedInUserProfile(params);
+    const destination = resolveRoleDestination({
+      role: synced.role,
+      email: params.email,
+      origin: 'login',
+      requestedFrom,
+    });
+    navigate(destination, { replace: true });
+  };
+
+  const handleGoogleLogin = async () => {
     setLoading(true);
     setError(null);
     try {
-      if (provider === 'google') {
-        const result = await signInWithPopup(auth, new GoogleAuthProvider());
-        const user = result.user;
-        
-        // Ensure profile exists & merge any pre-assigned email profile
-        const profileRef = doc(db, 'users', user.uid);
-        const profileSnap = await getDoc(profileRef);
-        const currentRole = profileSnap.exists() ? (profileSnap.data() as any)?.role : undefined;
-
-        if (!profileSnap.exists() || currentRole === 'customer') {
-          try {
-            const cleanEmail = (user.email || '').trim().toLowerCase();
-            const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
-            const existingProfiles = await getDocs(q);
-            const preAssignedDoc = existingProfiles.docs.find(d => d.id !== user.uid);
-
-            let migratedData: any = {};
-            if (preAssignedDoc) {
-              console.log("[Auth] Merging pre-assigned profile with Auth profile:", preAssignedDoc.id);
-              migratedData = preAssignedDoc.data();
-
-              try {
-                const toursQuery = query(collection(db, 'tours'), where('supplierId', '==', preAssignedDoc.id));
-                const tourSnaps = await getDocs(toursQuery);
-                for (const tourDoc of tourSnaps.docs) {
-                  await updateDoc(doc(db, 'tours', tourDoc.id), { supplierId: user.uid });
-                }
-
-                const bookingsQuery = query(collection(db, 'bookings'), where('supplierId', '==', preAssignedDoc.id));
-                const bookingSnaps = await getDocs(bookingsQuery);
-                for (const bookingDoc of bookingSnaps.docs) {
-                  await updateDoc(doc(db, 'bookings', bookingDoc.id), { supplierId: user.uid });
-                }
-
-                const userBookingsQuery = query(collection(db, 'bookings'), where('userId', '==', preAssignedDoc.id));
-                const userBookingSnaps = await getDocs(userBookingsQuery);
-                for (const bookingDoc of userBookingSnaps.docs) {
-                  await updateDoc(doc(db, 'bookings', bookingDoc.id), { userId: user.uid });
-                }
-              } catch (dataMigError) {
-                console.warn("[Auth] Failed to migrate related data (tours/bookings):", dataMigError);
-              }
-
-              try {
-                await deleteDoc(doc(db, 'users', preAssignedDoc.id));
-              } catch (delError) {
-                console.warn("[Auth] Could not delete old temporary profile during social login migration:", delError);
-              }
-            }
-
-            if (!profileSnap.exists() || migratedData?.role) {
-              const nextData = { ...migratedData };
-              delete nextData.preAssigned;
-              await setDoc(
-                profileRef,
-                {
-                  ...nextData,
-                  uid: user.uid,
-                  email: cleanEmail || user.email,
-                  displayName: user.displayName || nextData?.displayName || 'Traveler',
-                  photoURL:
-                    user.photoURL ||
-                    nextData?.photoURL ||
-                    `https://ui-avatars.com/api/?name=${encodeURIComponent(user.displayName || 'T')}&background=random`,
-                  role: nextData?.role || currentRole || 'customer',
-                  createdAt: profileSnap.exists()
-                    ? (profileSnap.data() as any)?.createdAt || serverTimestamp()
-                    : serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                },
-                { merge: true }
-              );
-            }
-          } catch (mergeError) {
-            console.error("[Auth] Social login merge failed:", mergeError);
-            if (!profileSnap.exists()) {
-              await setDoc(profileRef, {
-                uid: user.uid,
-                email: (user.email || '').trim().toLowerCase(),
-                displayName: user.displayName || 'Traveler',
-                photoURL:
-                  user.photoURL ||
-                  `https://ui-avatars.com/api/?name=${encodeURIComponent(user.displayName || 'T')}&background=random`,
-                role: 'customer',
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-        }
-
-        // Refresh snap for role check
-        const finalSnap = await getDoc(profileRef);
-        const userRole = (finalSnap.data() as any)?.role || 'customer';
-
-        const normRole = normalizeRole(userRole, user.email);
-        if (from === '/' || from === '/login') {
-          if (normRole === 'supplier') navigate('/supplier', { replace: true });
-          else if (normRole === 'agent') navigate('/agent', { replace: true });
-          else if (normRole === 'field' || normRole === 'operator') navigate('/admin?menu=nfc-station', { replace: true });
-          else if (isStaffDashboardRole(userRole, user.email)) navigate('/admin', { replace: true });
-          else navigate('/customer/dashboard', { replace: true });
-        } else {
-          navigate(from, { replace: true });
-        }
-      } else {
-        setError('Apple login is not configured yet. Please use Google or Email.');
-      }
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, provider);
+      const signedInUser = result.user;
+      await completeSignInRedirect({
+        uid: signedInUser.uid,
+        email: signedInUser.email,
+        displayName: signedInUser.displayName,
+        photoURL: signedInUser.photoURL,
+      });
     } catch (err: any) {
-      setError(err.message);
+      setError(formatAuthErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -162,315 +127,352 @@ export default function Auth() {
     setLoading(true);
     setError(null);
 
+    const trimmedEmail = email.trim();
+
     try {
       if (mode === 'signin' || mode === 'signup') {
-        const user = (await (mode === 'signin' 
-          ? signInWithEmailAndPassword(auth, email, password)
-          : createUserWithEmailAndPassword(auth, email, password))).user;
+        const credential =
+          mode === 'signin'
+            ? await signInWithEmailAndPassword(auth, trimmedEmail, password)
+            : await createUserWithEmailAndPassword(auth, trimmedEmail, password);
 
-        const profileRef = doc(db, 'users', user.uid);
-        const existingOwnSnap = await getDoc(profileRef);
-        const currentOwnRole = existingOwnSnap.exists() ? (existingOwnSnap.data() as any)?.role : undefined;
-
-        if (mode === 'signup' || !existingOwnSnap.exists() || currentOwnRole === 'customer') {
-          try {
-            const cleanEmail = (user.email || email || '').trim().toLowerCase();
-            const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
-            const existingProfiles = await getDocs(q);
-            const preAssignedDoc = existingProfiles.docs.find(d => d.id !== user.uid);
-
-            let migratedData: any = {};
-            if (preAssignedDoc) {
-              console.log("[Auth] Merging existing pre-assigned profile entry:", preAssignedDoc.id);
-              migratedData = preAssignedDoc.data();
-
-              try {
-                const toursQuery = query(collection(db, 'tours'), where('supplierId', '==', preAssignedDoc.id));
-                const tourSnaps = await getDocs(toursQuery);
-                for (const tourDoc of tourSnaps.docs) {
-                  await updateDoc(doc(db, 'tours', tourDoc.id), { supplierId: user.uid });
-                }
-
-                const bookingsQuery = query(collection(db, 'bookings'), where('supplierId', '==', preAssignedDoc.id));
-                const bookingSnaps = await getDocs(bookingsQuery);
-                for (const bookingDoc of bookingSnaps.docs) {
-                  await updateDoc(doc(db, 'bookings', bookingDoc.id), { supplierId: user.uid });
-                }
-
-                const userBookingsQuery = query(collection(db, 'bookings'), where('userId', '==', preAssignedDoc.id));
-                const userBookingSnaps = await getDocs(userBookingsQuery);
-                for (const bookingDoc of userBookingSnaps.docs) {
-                  await updateDoc(doc(db, 'bookings', bookingDoc.id), { userId: user.uid });
-                }
-              } catch (dataMigError) {
-                console.warn("[Auth] Failed to migrate related data (tours/bookings):", dataMigError);
-              }
-
-              try {
-                await deleteDoc(doc(db, 'users', preAssignedDoc.id));
-              } catch (delError) {
-                console.warn("[Auth] Could not delete temporary profile, continuing...", delError);
-              }
-            }
-
-            if (!existingOwnSnap.exists() || migratedData?.role) {
-              const nextData = { ...migratedData };
-              delete nextData.preAssigned;
-              await setDoc(
-                profileRef,
-                {
-                  ...nextData,
-                  uid: user.uid,
-                  email: cleanEmail || user.email,
-                  displayName: fullName || nextData?.displayName || (existingOwnSnap.data() as any)?.displayName || 'Traveler',
-                  photoURL:
-                    (existingOwnSnap.data() as any)?.photoURL ||
-                    `https://ui-avatars.com/api/?name=${encodeURIComponent(fullName || nextData?.displayName || 'T')}&background=random`,
-                  role: nextData?.role || currentOwnRole || 'customer',
-                  createdAt: existingOwnSnap.exists()
-                    ? (existingOwnSnap.data() as any)?.createdAt || serverTimestamp()
-                    : serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                },
-                { merge: true }
-              );
-            }
-          } catch (mergeError) {
-            console.error("[Auth] Merging failed, falling back to clean profile:", mergeError);
-            if (!existingOwnSnap.exists()) {
-              await setDoc(profileRef, {
-                uid: user.uid,
-                email: (user.email || email || '').trim().toLowerCase(),
-                displayName: fullName || 'Traveler',
-                photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(fullName || 'T')}&background=random`,
-                role: 'customer',
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-        }
-
-        const profileSnap = await getDoc(profileRef);
-        const userRole = (profileSnap.data() as any)?.role || 'customer';
-
-        const normRole = normalizeRole(userRole, user.email);
-        if (from === '/' || from === '/login') {
-          if (normRole === 'supplier') navigate('/supplier', { replace: true });
-          else if (normRole === 'agent') navigate('/agent', { replace: true });
-          else if (normRole === 'field' || normRole === 'operator') navigate('/admin?menu=nfc-station', { replace: true });
-          else if (isStaffDashboardRole(userRole, user.email)) navigate('/admin', { replace: true });
-          else navigate('/customer/dashboard', { replace: true });
-        } else {
-          navigate(from, { replace: true });
-        }
+        const signedInUser = credential.user;
+        await completeSignInRedirect({
+          uid: signedInUser.uid,
+          email: signedInUser.email || trimmedEmail,
+          displayName: signedInUser.displayName,
+          photoURL: signedInUser.photoURL,
+          fallbackName: mode === 'signup' ? fullName : undefined,
+          isNewSignup: mode === 'signup',
+        });
       } else if (mode === 'forgot') {
-        await sendPasswordResetEmail(auth, email);
+        await sendPasswordResetEmail(auth, trimmedEmail);
         setResetSent(true);
       }
     } catch (err: any) {
-      setError(err.message);
+      setError(formatAuthErrorMessage(err));
     } finally {
       setLoading(false);
     }
   };
 
+  const handleSwitchAccount = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await signOut(auth);
+    } catch (err: any) {
+      setError(formatAuthErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const activeDestination = useMemo(() => {
+    if (!activeUser) return '/';
+    return resolveRoleDestination({
+      role: activeProfile?.role,
+      email: activeUser.email,
+      origin: 'login',
+      requestedFrom,
+    });
+  }, [activeUser, activeProfile?.role, requestedFrom]);
+
+  const activeRoleLabel = activeUser
+    ? getRoleDisplayLabel(activeProfile?.role, activeUser.email)
+    : '';
+  const activeCanUseStation = activeUser
+    ? canUseRedeemPosPwa(activeProfile?.role, activeUser.email)
+    : false;
+  const activeIsStaff = activeUser
+    ? isStaffDashboardRole(activeProfile?.role, activeUser.email)
+    : false;
+
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
-      <Link to="/" className="flex items-center gap-2 group mb-8">
+    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col items-center justify-center px-4 py-8">
+      <Link to="/" className="flex items-center gap-2 group mb-6">
         {settings?.logoURL ? (
-          <img src={settings.logoURL} alt={settings.siteName} className="h-16 md:h-24 w-auto object-contain transition-transform group-hover:scale-105" />
+          <img
+            src={settings.logoURL}
+            alt={brandParts.full}
+            className="h-14 md:h-20 w-auto object-contain transition-transform group-hover:scale-105"
+          />
         ) : (
           <div className="flex flex-col -space-y-1 items-center">
-            <span className="text-2xl font-bold text-slate-900 leading-tight">{settings?.siteName.split(' ')[0] || 'Caspla'}</span>
-            <span className="text-2xl font-bold text-primary leading-tight">{settings?.siteName.split(' ').slice(1).join(' ') || 'Bali Group'}</span>
+            <span className="text-2xl font-bold text-[#0F172A] leading-tight">
+              {brandParts.first}
+            </span>
+            <span className="text-2xl font-bold text-[#0F766E] leading-tight">
+              {brandParts.rest}
+            </span>
           </div>
         )}
       </Link>
 
-      <div className="w-full max-w-md bg-white rounded-xl shadow-sm border border-slate-200 p-8">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={mode}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.2 }}
-          >
-            <div className="text-center mb-8">
-              <h1 className="text-2xl font-bold text-slate-900 mb-2">
-                {mode === 'signin' ? 'Welcome back!' : mode === 'signup' ? 'Create an account' : 'Reset password'}
-              </h1>
-              <p className="text-slate-500 text-sm">
-                {mode === 'signin' ? 'Please sign in to your account' : mode === 'signup' ? 'Start your adventure with us' : "Enter your email to receive a reset link"}
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-[#E2E8F0] p-6 sm:p-8">
+        {!authContextLoading && activeUser ? (
+          <div className="space-y-5 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-[#0F172A]">Already Signed In</h1>
+              <p className="text-sm text-[#64748B]">
+                {activeProfile?.displayName || activeUser.displayName || activeUser.email}
+              </p>
+              <p className="text-xs font-semibold text-[#0F766E]">
+                Role: {activeRoleLabel}
               </p>
             </div>
 
             {error && (
-              <div className="mb-6 p-4 bg-red-50 text-red-600 text-sm rounded-lg border border-red-200">
-                {error}
+              <div className="p-3.5 bg-red-50 text-red-700 text-xs font-medium rounded-xl border border-red-200 flex items-start gap-2 text-left">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
               </div>
             )}
 
-            {resetSent ? (
-              <div className="text-center">
-                <div className="w-16 h-16 bg-brand-soft border border-brand-border text-primary rounded-full flex items-center justify-center mx-auto mb-4">
-                  <Mail className="h-8 w-8" />
-                </div>
-                <h3 className="text-lg font-bold mb-2 text-slate-900">Check your email</h3>
-                <p className="text-slate-500 mb-6 text-sm">We've sent a password reset link to <span className="font-semibold text-slate-900">{email}</span></p>
-                <button 
-                  onClick={() => setMode('signin')}
-                  className="text-primary font-semibold text-sm hover:underline cursor-pointer"
+            <div className="space-y-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => navigate(activeDestination, { replace: true })}
+                className="w-full min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <span>Continue to {activeIsStaff ? 'Workspace' : 'Account'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+
+              {activeCanUseStation && activeDestination !== '/redeem' && !activeDestination.startsWith('/redeem?') && (
+                <Link
+                  to="/redeem"
+                  className="w-full min-h-[44px] rounded-xl bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] text-[#0F766E] font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
                 >
-                  Back to Sign In
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleSubmit} className="space-y-4">
-                {mode === 'signup' && (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-slate-500">Full name</label>
-                    <div className="relative">
-                      <User className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                      <input 
-                        type="text"
-                        required
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-colors"
-                        placeholder="John Doe"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-500">Email address</label>
-                  <div className="relative">
-                    <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                    <input 
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-colors"
-                      placeholder="john@example.com"
-                    />
-                  </div>
-                </div>
-
-                {mode !== 'forgot' && (
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between items-center">
-                      <label className="text-xs font-semibold text-slate-500">Password</label>
-                      {mode === 'signin' && (
-                        <button 
-                          type="button"
-                          onClick={() => setMode('forgot')}
-                          className="text-xs font-semibold text-primary hover:underline cursor-pointer"
-                        >
-                          Forgot password?
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                      <input 
-                        type={showPassword ? "text" : "password"}
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-10 pr-10 py-2.5 text-sm focus:bg-white focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-colors"
-                        placeholder="••••••••"
-                      />
-                      <button 
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <button 
-                  type="submit"
-                  disabled={loading}
-                  className="w-full bg-primary text-white py-2.5 rounded-lg font-semibold text-sm flex items-center justify-center gap-2 hover:bg-primary-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-4 cursor-pointer"
-                >
-                  {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : (
-                    <>
-                      {mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link'}
-                      <ArrowRight className="h-4 w-4" />
-                    </>
-                  )}
-                </button>
-              </form>
-            )}
-
-            {mode !== 'forgot' && !resetSent && (
-              <>
-                <div className="relative my-6">
-                  <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t border-slate-200"></div>
-                  </div>
-                  <div className="relative flex justify-center text-xs font-semibold">
-                    <span className="bg-white px-4 text-slate-400">Or continue with</span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <button 
-                    onClick={() => handleSocialLogin('google')}
-                    className="flex items-center justify-center gap-2 py-2.5 bg-slate-50 rounded-lg border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                  >
-                    <Chrome className="h-4 w-4 text-primary" />
-                    Google
-                  </button>
-                  <button 
-                    onClick={() => handleSocialLogin('apple')}
-                    className="flex items-center justify-center gap-2 py-2.5 bg-slate-50 rounded-lg border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                  >
-                    <Apple className="h-4 w-4" />
-                    Apple
-                  </button>
-                </div>
-              </>
-            )}
-
-            <div className="mt-6 text-center">
-              <p className="text-slate-500 text-sm">
-                {mode === 'signin' ? "Don't have an account?" : "Already have an account?"}{' '}
-                <button 
-                  onClick={() => handleModeChange(mode === 'signin' ? 'signup' : 'signin')}
-                  className="text-primary font-semibold hover:underline cursor-pointer"
-                >
-                  {mode === 'signin' ? 'Sign up' : 'Sign in'}
-                </button>
-              </p>
-              {mode === 'forgot' && (
-                <button 
-                  onClick={() => setMode('signin')}
-                  className="mt-2 text-slate-400 text-sm font-medium hover:text-primary cursor-pointer"
-                >
-                  Back to Sign In
-                </button>
+                  <Smartphone className="w-4 h-4" />
+                  <span>Open Redeem &amp; POS Station</span>
+                </Link>
               )}
+
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleSwitchAccount}
+                className="w-full min-h-[44px] rounded-xl border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#475569] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Sign Out &amp; Switch Account</span>
+              </button>
             </div>
-          </motion.div>
-        </AnimatePresence>
-      </div>
+          </div>
+        ) : (
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={mode}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.18 }}
+            >
+              <div className="text-center mb-7">
+                <h1 className="text-2xl font-bold text-[#0F172A] mb-1.5 tracking-tight">
+                  {mode === 'signin'
+                    ? 'Sign in to Caspla'
+                    : mode === 'signup'
+                    ? 'Create an account'
+                    : 'Reset password'}
+                </h1>
+                <p className="text-[#64748B] text-sm">
+                  {mode === 'signin'
+                    ? 'Access your role-scoped operations or guest portal'
+                    : mode === 'signup'
+                    ? 'Start booking tours and activities with us'
+                    : 'Enter your email to receive a password reset link'}
+                </p>
+              </div>
 
-      <Link to="/" className="mt-8 text-gray-400 text-sm font-medium hover:text-gray-600 transition-colors">
-        ← Back to home
-      </Link>
+              {error && (
+                <div className="mb-5 p-3.5 bg-red-50 text-red-700 text-xs font-medium rounded-xl border border-red-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                  <span>{error}</span>
+                </div>
+              )}
 
-      <div className="mt-12 text-center max-w-sm">
-        <p className="text-xs text-gray-400 leading-relaxed">
-          "Just browsing? You can still book tours as a guest without creating an account."
-        </p>
+              {resetSent ? (
+                <div className="text-center py-2">
+                  <div className="w-14 h-14 bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] rounded-2xl flex items-center justify-center mx-auto mb-4">
+                    <Mail className="h-7 w-7" />
+                  </div>
+                  <h3 className="text-lg font-bold mb-1.5 text-[#0F172A]">Check your email</h3>
+                  <p className="text-[#64748B] mb-6 text-sm">
+                    We sent a password reset link to{' '}
+                    <span className="font-semibold text-[#0F172A]">{email}</span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleModeChange('signin')}
+                    className="text-[#0F766E] font-semibold text-sm hover:underline cursor-pointer"
+                  >
+                    Back to Sign In
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  {mode === 'signup' && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#475569]">Full name</label>
+                      <div className="relative">
+                        <User className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                        <input
+                          type="text"
+                          required
+                          autoComplete="name"
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
+                          placeholder="Made Wijaya"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-[#475569]">Email address</label>
+                    <div className="relative">
+                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                      <input
+                        type="email"
+                        required
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
+                        placeholder="staff@casplabali.com"
+                      />
+                    </div>
+                  </div>
+
+                  {mode !== 'forgot' && (
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between items-center">
+                        <label className="text-xs font-semibold text-[#475569]">Password</label>
+                        {mode === 'signin' && (
+                          <button
+                            type="button"
+                            onClick={() => handleModeChange('forgot')}
+                            className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                          >
+                            Forgot password?
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-11 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
+                          placeholder="••••••••"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword(!showPassword)}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full min-h-[46px] bg-[#0F766E] hover:bg-[#115E59] text-white py-2.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-2 cursor-pointer"
+                  >
+                    {loading ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : (
+                      <>
+                        <span>
+                          {mode === 'signin'
+                            ? 'Sign in'
+                            : mode === 'signup'
+                            ? 'Create account'
+                            : 'Send reset link'}
+                        </span>
+                        <ArrowRight className="h-4 w-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
+
+              {mode !== 'forgot' && !resetSent && (
+                <>
+                  <div className="relative my-5">
+                    <div className="absolute inset-0 flex items-center">
+                      <div className="w-full border-t border-[#E2E8F0]" />
+                    </div>
+                    <div className="relative flex justify-center text-xs font-medium">
+                      <span className="bg-white px-3 text-slate-400">Or continue with</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleGoogleLogin}
+                    className="w-full min-h-[44px] flex items-center justify-center gap-2 py-2.5 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0] text-sm font-semibold text-[#0F172A] hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Chrome className="h-4 w-4 text-[#0F766E]" />
+                    <span>Continue with Google</span>
+                  </button>
+                </>
+              )}
+
+              <div className="mt-6 text-center space-y-2">
+                <p className="text-[#64748B] text-sm">
+                  {mode === 'signin' ? "Don't have an account?" : 'Already have an account?'}{' '}
+                  <button
+                    type="button"
+                    onClick={() => handleModeChange(mode === 'signin' ? 'signup' : 'signin')}
+                    className="text-[#0F766E] font-semibold hover:underline cursor-pointer"
+                  >
+                    {mode === 'signin' ? 'Sign up' : 'Sign in'}
+                  </button>
+                </p>
+                {mode === 'forgot' && (
+                  <button
+                    type="button"
+                    onClick={() => handleModeChange('signin')}
+                    className="text-slate-400 text-sm font-medium hover:text-[#0F766E] cursor-pointer"
+                  >
+                    Back to Sign In
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </AnimatePresence>
+        )}
+
+        <div className="mt-6 pt-5 border-t border-[#EEF2F6] flex items-center justify-between text-xs">
+          <Link
+            to="/"
+            className="text-[#64748B] font-medium hover:text-[#0F172A] transition-colors"
+          >
+            ← Back to home
+          </Link>
+          <Link
+            to="/redeem"
+            className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E] hover:text-[#115E59] transition-colors"
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Redeem &amp; POS PWA</span>
+          </Link>
+        </div>
       </div>
     </div>
   );

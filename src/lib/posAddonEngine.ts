@@ -1,0 +1,1047 @@
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore';
+import { auth, db } from './firebase';
+import {
+  CATEGORY_MODULE_BY_KEY,
+  CategoryModuleKey,
+  ItemIconKey,
+} from './categoryModules';
+import {
+  DivisionCode,
+  executeAtomicNfcTap,
+  getDivisionRevenueAccount,
+  postDoubleEntryJournal,
+  resolveDivisionFromCategory,
+  todayLocalYmd,
+} from './erpBlueprintEngine';
+import {
+  formatBandBookingCode,
+  getBandCoinBalance,
+  idrToNfcCoins,
+  NFC_COIN_VALUE_IDR,
+  recordBandUsageInInventory,
+  StoredWristbandDoc,
+} from '../components/Admin/nfcHubHelpers';
+import { parsePhysicalBandId } from './nfcEngine';
+import { Booking } from '../types';
+import { RfidEntitlementItem } from '../plugins/PluginContext';
+
+// ============================================================================
+// CLOSED-LOOP WRISTBAND POINTS, ADD-ON ENTITLEMENT & DEFERRED REVENUE ENGINE
+// ============================================================================
+// Stage 1 (Top-Up):      Dr Cash/Bank (1-00-01/02)  | Cr NFC Point Deposit (2-00-02)       [Revenue = 0]
+// Stage 2 (POS Add-On):  Dr NFC Point Deposit       | Cr Unearned Revenue (2-00-05/2-00-01) [Revenue = 0]
+//                        + Atomic point deduction & per-unit entitlement append on rfid_wristbands
+//                        + Agent Commission (if guest belongs to agent) stored as pending_redeem
+// Stage 3 (Redeem):      Dr Unearned Revenue        | Cr Division Final Revenue (4-0X-01)
+//                        + If agent attached: Dr Agent Comm Expense (5-04-01) | Cr Agent Comm Payable (2-00-06)
+//                        + Creates pending payout record for Agent Details -> Payout
+
+export interface AgentDirectoryEntry {
+  id: string;
+  name: string;
+  contractMode?: 'commission' | 'net_rate';
+  commissionRatePct?: number;
+  commissionRate?: number;
+  onSiteCommissionRatePct?: number;
+  productContracts?: Record<
+    string,
+    {
+      productId?: string;
+      productName?: string;
+      commissionPct?: number;
+      netRateIdr?: number;
+    }
+  >;
+}
+
+export interface ResolvedBandAgent {
+  agentId: string;
+  agentName: string;
+  defaultOnSiteCommissionPct: number;
+  contractMode: 'commission' | 'net_rate';
+  productContracts?: AgentDirectoryEntry['productContracts'];
+}
+
+export interface PosAddonLineInput {
+  productId: string; // Display SKU / ID
+  docId: string; // Firestore product doc ID
+  name: string;
+  categoryKey: CategoryModuleKey;
+  divisionCode?: string;
+  unitPriceIdr: number; // Strictly Published Rate (no Net Rate on POS)
+  unitPointPrice?: number;
+  qty: number;
+  iconKey?: ItemIconKey;
+  reiconName?: string;
+  customIconSvg?: string;
+}
+
+export interface PosAddonCheckoutResult {
+  orderId: string;
+  orderRef: string;
+  timestamp: string;
+  guestName: string;
+  bandCode: string;
+  remainingPoints: number;
+  totalPoints: number;
+  totalAmountIdr: number;
+  totalUnits: number;
+  entitlementIds: string[];
+  agentId?: string;
+  agentName?: string;
+  totalCommissionIDR: number;
+  items: Array<{
+    productId: string;
+    docId: string;
+    name: string;
+    categoryKey: CategoryModuleKey;
+    divisionCode: DivisionCode;
+    qty: number;
+    unitPrice: number;
+    unitPoints: number;
+    subtotal: number;
+    commissionPct: number;
+    commissionIDR: number;
+  }>;
+}
+
+const DIVISION_REVENUE_LABEL: Record<DivisionCode, { code: string; name: string }> = {
+  '00': { code: '4-04-01', name: 'Pendapatan Divisi Tour & Package' },
+  '01': { code: '4-01-01', name: 'Pendapatan Divisi Boat & Fastboat' },
+  '02': { code: '4-02-01', name: 'Pendapatan Divisi F&B / Restoran' },
+  '03': { code: '4-03-01', name: 'Pendapatan Divisi Watersport' },
+  '04': { code: '4-04-01', name: 'Pendapatan Divisi Tour & Package' },
+};
+
+function normalizeDivisionCode(raw?: string, categoryKey?: CategoryModuleKey, label?: string): DivisionCode {
+  if (raw === '01' || raw === '02' || raw === '03' || raw === '04') return raw;
+  if (categoryKey && CATEGORY_MODULE_BY_KEY[categoryKey]?.divisionCode) {
+    const d = CATEGORY_MODULE_BY_KEY[categoryKey].divisionCode;
+    if (d === '01' || d === '02' || d === '03' || d === '04') return d;
+  }
+  return resolveDivisionFromCategory(label || categoryKey || 'tour');
+}
+
+function mapCategoryKeyToCheckpoint(
+  categoryKey: CategoryModuleKey
+): 'Activity' | 'Add-On' | 'Extra' | 'Transport' | 'Meal' {
+  if (categoryKey === 'fnb') return 'Meal';
+  if (categoryKey === 'boat') return 'Transport';
+  return 'Activity';
+}
+
+/**
+ * Resolves the Travel Agent attached to a guest's wristband (directly on the band doc,
+ * or inherited from its linked pre-booking) along with their On-Site POS commission schedule.
+ * OTA channels (names starting with "OTA -") are excluded.
+ */
+export function resolveBandAgentAttribution(
+  band: StoredWristbandDoc | null | undefined,
+  linkedBooking: Partial<Booking> | null | undefined,
+  agents: AgentDirectoryEntry[]
+): ResolvedBandAgent | null {
+  if (!band && !linkedBooking) return null;
+
+  const rawAgentId = (band?.agentId || linkedBooking?.agentId || '').trim();
+  const rawAgentName = (band?.agentName || linkedBooking?.agentName || '').trim();
+  const isOtaName = /^ota\s*-/i.test(rawAgentName);
+  if (!rawAgentId && (!rawAgentName || isOtaName)) return null;
+
+  const matched = agents.find(
+    (a) =>
+      (rawAgentId && a.id === rawAgentId) ||
+      (rawAgentName && !isOtaName && a.name.trim().toLowerCase() === rawAgentName.toLowerCase())
+  );
+
+  const defaultOnSitePct = Math.max(
+    0,
+    Math.min(
+      100,
+      Number(
+        matched?.onSiteCommissionRatePct ??
+          matched?.commissionRatePct ??
+          matched?.commissionRate ??
+          (linkedBooking as any)?.agentCommissionPercent ??
+          10
+      )
+    )
+  );
+
+  return {
+    agentId: matched?.id || rawAgentId || `agent_${rawAgentName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+    agentName: matched?.name || rawAgentName || 'Travel Agent',
+    defaultOnSiteCommissionPct: defaultOnSitePct,
+    contractMode: matched?.contractMode === 'net_rate' ? 'net_rate' : 'commission',
+    productContracts: matched?.productContracts,
+  };
+}
+
+/**
+ * Resolves the exact Commission % for an on-site POS add-on item.
+ * On-site POS is ALWAYS Published Rate + Commission Only (never Net Rate).
+ */
+export function resolveAgentOnSiteCommissionPct(
+  agent: ResolvedBandAgent | null,
+  productDocId: string,
+  productName?: string
+): number {
+  if (!agent) return 0;
+  const contracts = agent.productContracts;
+  if (contracts && typeof contracts === 'object') {
+    const direct = contracts[productDocId];
+    if (direct && typeof direct.commissionPct === 'number' && !Number.isNaN(direct.commissionPct)) {
+      return Math.max(0, Math.min(100, Number(direct.commissionPct)));
+    }
+    if (productName) {
+      const lower = productName.trim().toLowerCase();
+      const byName = Object.values(contracts).find(
+        (c) => c?.productName && c.productName.trim().toLowerCase() === lower
+      );
+      if (byName && typeof byName.commissionPct === 'number' && !Number.isNaN(byName.commissionPct)) {
+        return Math.max(0, Math.min(100, Number(byName.commissionPct)));
+      }
+    }
+  }
+  return Math.max(0, Math.min(100, Number(agent.defaultOnSiteCommissionPct || 0)));
+}
+
+/**
+ * Executes a closed-loop Points-Only POS Add-On purchase:
+ * 1. Verifies live wristband balance and deducts Points atomically.
+ * 2. Expands qty > 1 into individual 1-tap redeemable entitlements (source: 'pos_addon')
+ *    and appends them directly to rfid_wristbands.entitlements (zero physical NFC re-write).
+ * 3. Creates pos_orders with revenueStatus: 'unearned' (and commissionStatus: 'pending_redeem' if agent attached).
+ * 4. Posts Stage 2 Liability shift: Dr NFC Point Deposit (2-00-02) / Cr Unearned Revenue (2-00-05 & 2-00-01).
+ *    ZERO Final Revenue is recorded until field staff redeem each item!
+ */
+export async function executePointsOnlyAddonCheckout(params: {
+  attachedBand: StoredWristbandDoc;
+  lines: PosAddonLineInput[];
+  guestNameOverride?: string;
+  agent?: ResolvedBandAgent | null;
+  staffEmail?: string;
+  stationLabel?: string;
+}): Promise<PosAddonCheckoutResult> {
+  const { attachedBand, lines, guestNameOverride, agent, staffEmail, stationLabel } = params;
+  if (!attachedBand?.id) {
+    throw new Error('Scan or attach an active guest wristband first. Products can only be purchased with Wristband Points.');
+  }
+  const validLines = lines.filter((l) => Number(l.qty || 0) > 0);
+  if (validLines.length === 0) {
+    throw new Error('Add at least one product to checkout.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const todayStr = todayLocalYmd();
+  const refCode = `POS-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+  const orderDocRef = doc(collection(db, 'pos_orders'));
+  const orderId = orderDocRef.id;
+  const operatorEmail = auth.currentUser?.email || staffEmail || 'counter-pos';
+  const resolvedGuest = (guestNameOverride || '').trim() || attachedBand.guestName || 'Caspla Guest';
+  const bandCode =
+    attachedBand.bandCode ||
+    formatBandBookingCode(attachedBand.bookingId || 'CASPLA', attachedBand.bandSuffix || 'A1');
+  const bandBookingId =
+    attachedBand.bandBookingId || `${attachedBand.bookingId || 'CASPLA'}-${attachedBand.bandSuffix || 'A1'}`;
+
+  let totalAmountIdr = 0;
+  let totalPoints = 0;
+  let totalUnits = 0;
+  let totalCommissionIDR = 0;
+
+  const computedItems = validLines.map((l) => {
+    const qty = Math.max(1, Math.round(Number(l.qty || 1)));
+    const unitPrice = Math.max(0, Math.round(Number(l.unitPriceIdr || 0)));
+    const unitPoints = Math.max(0, Math.round(Number(l.unitPointPrice ?? idrToNfcCoins(unitPrice))));
+    const subtotal = unitPrice * qty;
+    const divisionCode = normalizeDivisionCode(l.divisionCode, l.categoryKey, l.name);
+    const commissionPct = resolveAgentOnSiteCommissionPct(agent || null, l.docId, l.name);
+    const unitCommissionIDR = agent ? Math.round((unitPrice * commissionPct) / 100) : 0;
+    const commissionIDR = unitCommissionIDR * qty;
+
+    totalAmountIdr += subtotal;
+    totalPoints += unitPoints * qty;
+    totalUnits += qty;
+    totalCommissionIDR += commissionIDR;
+
+    return {
+      ...l,
+      qty,
+      unitPrice,
+      unitPoints,
+      subtotal,
+      divisionCode,
+      commissionPct,
+      unitCommissionIDR,
+      commissionIDR,
+    };
+  });
+
+  const primaryItem = computedItems[0];
+  const summaryTitle =
+    computedItems.length === 1
+      ? `${primaryItem.name}${primaryItem.qty > 1 ? ` ×${primaryItem.qty}` : ''}`
+      : `${primaryItem.name} + ${computedItems.length - 1} more`;
+
+  const createdEntitlementIds: string[] = [];
+  let remainingPointsAfter = 0;
+
+  // 1. Single Atomic Transaction: Deduct Band Points + Append Per-Unit Redeemable Entitlements
+  const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(bandRef);
+    if (!snap.exists()) throw new Error('Wristband record not found.');
+    const data = snap.data() as any;
+    const liveCoins = getBandCoinBalance({ id: snap.id, ...data });
+
+    if (liveCoins < totalPoints) {
+      throw new Error(
+        `Insufficient Band Points: needs ${totalPoints.toLocaleString()} Pts, band has ${liveCoins.toLocaleString()} Pts. Top up points first.`
+      );
+    }
+
+    const nextCoins = Math.max(0, liveCoins - totalPoints);
+    remainingPointsAfter = nextCoins;
+    const nextWalletIdr = nextCoins * NFC_COIN_VALUE_IDR;
+
+    const existingEnts: RfidEntitlementItem[] = Array.isArray(data.entitlements)
+      ? [...data.entitlements]
+      : [];
+
+    let seqCursor = existingEnts.length;
+    const newlyAppendedEnts: RfidEntitlementItem[] = [];
+
+    computedItems.forEach((line, lineIdx) => {
+      const checkpointCat = mapCategoryKeyToCheckpoint(line.categoryKey);
+      for (let u = 1; u <= line.qty; u++) {
+        seqCursor += 1;
+        const unitLabel = line.qty > 1 ? `${u} of ${line.qty}` : undefined;
+        const entId = `pos_${refCode}_${lineIdx + 1}_${u}`;
+        createdEntitlementIds.push(entId);
+
+        const ent: RfidEntitlementItem = {
+          id: entId,
+          name: line.qty > 1 ? `${line.name} (${u}/${line.qty})` : line.name,
+          category: checkpointCat,
+          checkpointCategory: checkpointCat,
+          categoryKey: line.categoryKey === 'package' ? 'tour' : line.categoryKey,
+          divisionCode: line.divisionCode,
+          ...(line.iconKey ? { iconKey: line.iconKey } : {}),
+          ...(line.reiconName ? { reiconName: line.reiconName } : {}),
+          ...(line.customIconSvg ? { customIconSvg: line.customIconSvg } : {}),
+          sequence: seqCursor,
+          quantity: 1,
+          allocatedRevenue: line.unitPrice,
+          source: 'pos_addon',
+          posOrderId: orderId,
+          posOrderRef: refCode,
+          productId: line.productId,
+          productDocId: line.docId,
+          ...(unitLabel ? { unitLabel } : {}),
+          pointsPaid: line.unitPoints,
+          ...(agent
+            ? {
+                agentId: agent.agentId,
+                agentName: agent.agentName,
+                commissionPct: line.commissionPct,
+                allocatedCommissionIDR: line.unitCommissionIDR,
+              }
+            : {}),
+          active: true,
+          status: 'active',
+        };
+        newlyAppendedEnts.push(ent);
+      }
+    });
+
+    const prevHistory = Array.isArray(data.bandHistory) ? data.bandHistory : [];
+    const historyEntry = {
+      id: `pos_pts_${Date.now()}`,
+      timestamp: nowIso,
+      bandDocId: attachedBand.id,
+      bandBookingId,
+      bandSuffix: attachedBand.bandSuffix || 'A1',
+      uid: attachedBand.uid,
+      bookingId: attachedBand.bookingId || refCode,
+      slotIndex: Number(attachedBand.slotIndex || 1),
+      slotLabel: attachedBand.slotLabel || 'Guest #1',
+      actionType: 'POINTS_PURCHASE' as const,
+      title: `POS Add-On: ${summaryTitle}`,
+      details: `${stationLabel || 'Counter POS'} (${refCode}) · ${totalUnits} ticket${totalUnits > 1 ? 's' : ''} added to band`,
+      pointsDelta: -totalPoints,
+      balanceAfter: nextCoins,
+      staffName: operatorEmail,
+    };
+
+    const prevPurchases = Array.isArray(data.purchases) ? data.purchases : [];
+    const newPurchases = computedItems.map((line, i) => ({
+      id: `${refCode}_${i + 1}`,
+      itemId: line.docId,
+      name: `${line.name}${line.qty > 1 ? ` ×${line.qty}` : ''}`,
+      category: CATEGORY_MODULE_BY_KEY[line.categoryKey]?.label || line.categoryKey,
+      pointsCost: line.unitPoints * line.qty,
+      priceIdr: line.subtotal,
+      purchasedAt: nowIso,
+      staffName: operatorEmail,
+    }));
+
+    const bandUpdates: Record<string, any> = {
+      pointsBalance: nextCoins,
+      walletBalance: nextWalletIdr,
+      balance: nextCoins,
+      entitlements: [...existingEnts, ...newlyAppendedEnts],
+      purchases: [...newPurchases, ...prevPurchases].slice(0, 60),
+      bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
+      redeemed: false,
+      lastActionAt: nowIso,
+      lastActionSummary: `POS Add-On: ${summaryTitle} (-${totalPoints} Pts · Ready to Redeem)`,
+      updatedAt: serverTimestamp(),
+    };
+
+    // Persist resolved agent attribution onto wristband if not already stored
+    if (agent && !data.agentId) {
+      bandUpdates.agentId = agent.agentId;
+      bandUpdates.agentName = agent.agentName;
+    }
+
+    tx.update(bandRef, bandUpdates);
+  });
+
+  // 2. Write POS Order record in UNEARNED state (NO premature bookings doc, NO Final Revenue yet)
+  await setDoc(orderDocRef, {
+    orderRef: refCode,
+    customerName: resolvedGuest,
+    paymentMethod: 'Band Points',
+    paymentTender: 'band_points',
+    pricingMode: 'PUBLISHED_COMMISSION_ONLY',
+    bandDocId: attachedBand.id,
+    bandUid: attachedBand.uid || '',
+    bandCode,
+    bandBookingId,
+    bookingId: attachedBand.bookingId || '',
+    items: computedItems.map((l) => ({
+      productId: l.productId,
+      docId: l.docId,
+      name: l.name,
+      categoryKey: l.categoryKey,
+      divisionCode: l.divisionCode,
+      qty: l.qty,
+      unitPrice: l.unitPrice,
+      unitPoints: l.unitPoints,
+      subtotal: l.subtotal,
+      commissionPct: l.commissionPct,
+      commissionIDR: l.commissionIDR,
+    })),
+    entitlementIds: createdEntitlementIds,
+    totalItems: totalUnits,
+    totalUnits,
+    redeemedUnits: 0,
+    totalAmount: totalAmountIdr,
+    totalPoints,
+    recognizedRevenueIDR: 0,
+    revenueStatus: 'unearned',
+    status: 'pending_redeem',
+    ...(agent
+      ? {
+          agentId: agent.agentId,
+          agentName: agent.agentName,
+          totalCommissionIDR,
+          recognizedCommissionIDR: 0,
+          commissionStatus: totalCommissionIDR > 0 ? 'pending_redeem' : 'none',
+        }
+      : {
+          agentId: null,
+          agentName: null,
+          totalCommissionIDR: 0,
+          recognizedCommissionIDR: 0,
+          commissionStatus: 'none',
+        }),
+    cashierEmail: operatorEmail,
+    stationLabel: stationLabel || 'Counter POS',
+    createdAt: nowIso,
+    serverCreatedAt: serverTimestamp(),
+  });
+
+  // 3. Log rfid_logs & nfc_transactions audit entries
+  await addDoc(collection(db, 'rfid_logs'), {
+    uid: attachedBand.uid,
+    bandDocId: attachedBand.id,
+    bandBookingId,
+    bandCode,
+    bookingId: attachedBand.bookingId || refCode,
+    guestName: resolvedGuest,
+    action: `POS Add-On: ${summaryTitle} (-${totalPoints} Pts · Added to Band)`,
+    location: stationLabel || 'Counter POS',
+    timestamp: nowIso,
+    amount: -totalPoints,
+    amountIdr: totalAmountIdr,
+    status: 'success',
+    category: primaryItem.categoryKey,
+    operatorEmail,
+  }).catch(() => {});
+
+  await addDoc(collection(db, 'nfc_transactions'), {
+    refCode,
+    type: 'PURCHASE_ADDON',
+    uid: attachedBand.uid,
+    bandDocId: attachedBand.id,
+    bandCode,
+    bookingId: attachedBand.bookingId || '',
+    guestName: resolvedGuest,
+    pointsDelta: -totalPoints,
+    amountIdr: totalAmountIdr,
+    balanceAfter: remainingPointsAfter,
+    paymentMethod: 'Band Points',
+    agentId: agent?.agentId || null,
+    agentName: agent?.agentName || null,
+    pendingCommissionIDR: totalCommissionIDR,
+    operatorEmail,
+    createdAt: nowIso,
+    serverCreatedAt: serverTimestamp(),
+  }).catch(() => {});
+
+  // 4. Stage 2 Deferred Liability Accounting Journals (ZERO Final Revenue!)
+  // Shifts liability from NFC Point Deposit (2-00-02) -> Unearned Revenue (2-00-01 ERP / 2-00-05 Enterprise)
+  if (totalAmountIdr > 0) {
+    try {
+      await postDoubleEntryJournal({
+        journalId: `jrn_pos_unearned_${refCode}`,
+        journalDate: todayStr,
+        sourceType: 'POS_SALE',
+        sourceId: orderId,
+        description: `POS Add-On Unearned (${refCode}): ${summaryTitle} · ${resolvedGuest} (Pending Redeem)`,
+        lines: [
+          {
+            accountId: '2-00-02',
+            accountName: 'Liabilitas Point Gelang NFC',
+            divisionCode: '00',
+            debit: totalAmountIdr,
+            credit: 0,
+            memo: `Potong point ${bandCode} (-${totalPoints} Pts) · ${refCode}`,
+          },
+          {
+            accountId: '2-00-01',
+            accountName: 'Pendapatan Diterima di Muka (Unearned)',
+            divisionCode: '00',
+            debit: 0,
+            credit: totalAmountIdr,
+            memo: `Unearned POS Add-On (Menunggu Redeem) · ${summaryTitle}`,
+          },
+        ],
+      });
+    } catch {
+      // Non-blocking ERP journal sync
+    }
+
+    try {
+      await setDoc(doc(db, 'accounting_journals', `jv_pos_unearned_${refCode}`), {
+        entryNo: `JV-${refCode}`,
+        date: todayStr,
+        reference: refCode,
+        description: `POS Add-On Unearned · ${summaryTitle} (${resolvedGuest}) — Pending Redeem`,
+        source: 'POS_UNEARNED',
+        status: 'posted',
+        totalDebit: totalAmountIdr,
+        totalCredit: totalAmountIdr,
+        lines: [
+          {
+            accountCode: '2-00-02',
+            accountName: 'Deposit Gelang NFC Tamu (Unearned Points)',
+            divisionCode: '00',
+            debit: totalAmountIdr,
+            credit: 0,
+            memo: `Band Points Spent ${bandCode} (-${totalPoints} Pts)`,
+          },
+          {
+            accountCode: '2-00-05',
+            accountName: 'Pendapatan Diterima di Muka (Unearned Package & POS)',
+            divisionCode: '00',
+            debit: 0,
+            credit: totalAmountIdr,
+            memo: `Deferred POS Add-On (Awaiting Field Redeem) · ${summaryTitle}`,
+          },
+        ],
+        createdBy: operatorEmail,
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking Enterprise journal sync
+    }
+  }
+
+  return {
+    orderId,
+    orderRef: refCode,
+    timestamp: nowIso,
+    guestName: resolvedGuest,
+    bandCode,
+    remainingPoints: remainingPointsAfter,
+    totalPoints,
+    totalAmountIdr,
+    totalUnits,
+    entitlementIds: createdEntitlementIds,
+    agentId: agent?.agentId,
+    agentName: agent?.agentName,
+    totalCommissionIDR,
+    items: computedItems.map((l) => ({
+      productId: l.productId,
+      docId: l.docId,
+      name: l.name,
+      categoryKey: l.categoryKey,
+      divisionCode: l.divisionCode,
+      qty: l.qty,
+      unitPrice: l.unitPrice,
+      unitPoints: l.unitPoints,
+      subtotal: l.subtotal,
+      commissionPct: l.commissionPct,
+      commissionIDR: l.commissionIDR,
+    })),
+  };
+}
+
+/**
+ * Stage 3: Final Revenue & Agent Commission Recognition ONLY Upon Physical Redemption.
+ * Idempotent per (bandDocId, entitlementId) via nfc_tap_logs.
+ */
+export async function recognizeItemRedemptionFinalRevenue(params: {
+  bandDocId: string;
+  bandUid: string;
+  bandCode: string;
+  guestName: string;
+  bookingId?: string;
+  entitlementId: string;
+  itemName: string;
+  categoryKey: CategoryModuleKey;
+  divisionCode?: string;
+  allocatedRevenueIDR: number;
+  source: 'package' | 'pos_addon';
+  posOrderId?: string;
+  posOrderRef?: string;
+  agentId?: string;
+  agentName?: string;
+  commissionPct?: number;
+  allocatedCommissionIDR?: number;
+  staffEmail: string;
+}): Promise<{ alreadyProcessed: boolean; recognizedIDR: number; commissionIDR: number }> {
+  const safeEntKey = `${params.bandDocId}_${params.entitlementId}`
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 95);
+  const idempotencyKey = `redeem_${safeEntKey}`;
+  const divCode = normalizeDivisionCode(params.divisionCode, params.categoryKey, params.itemName);
+  const revAmount = Math.max(0, Math.round(Number(params.allocatedRevenueIDR || 0)));
+  const commAmount =
+    params.source === 'pos_addon' && params.agentId
+      ? Math.max(0, Math.round(Number(params.allocatedCommissionIDR || 0)))
+      : 0;
+  const todayStr = todayLocalYmd();
+  const nowIso = new Date().toISOString();
+
+  // 1. Atomic idempotent ERP tap log + Departmental Final Revenue journal (Dr 2-00-01 / Cr 4-0X-01)
+  const tapResult = await executeAtomicNfcTap({
+    idempotencyKey,
+    nfcUid: params.bandUid || params.bandCode,
+    bandDocId: params.bandDocId,
+    bookingId: params.bookingId || params.posOrderRef || '',
+    divisionCode: divCode,
+    tapMode: 'REDEEM_ITEM',
+    itemName: params.itemName,
+    qty: 1,
+    amountIDR: revAmount,
+    deductBandBalanceInTransaction: false,
+    staffName: params.staffEmail,
+  });
+
+  if (tapResult.alreadyProcessed) {
+    return { alreadyProcessed: true, recognizedIDR: 0, commissionIDR: 0 };
+  }
+
+  // 2. Mirror Final Division Revenue into Enterprise Accounting (accounting_journals)
+  const revMeta = DIVISION_REVENUE_LABEL[divCode] || DIVISION_REVENUE_LABEL['04'];
+  const revAccountCode = getDivisionRevenueAccount(divCode);
+
+  if (revAmount > 0) {
+    try {
+      await setDoc(doc(db, 'accounting_journals', `jv_redeem_${safeEntKey}`), {
+        entryNo: `JV-RDM-${safeEntKey.slice(-6).toUpperCase()}`,
+        date: todayStr,
+        reference: params.posOrderRef || params.bookingId || params.bandCode,
+        description: `Final Revenue (${params.source === 'pos_addon' ? 'POS Add-On' : 'Package'} Redeemed): ${params.itemName} · ${params.guestName}`,
+        source: params.source === 'pos_addon' ? 'POS_REDEEM_FINAL' : 'PACKAGE_REDEEM_FINAL',
+        status: 'posted',
+        totalDebit: revAmount,
+        totalCredit: revAmount,
+        lines: [
+          {
+            accountCode: '2-00-05',
+            accountName: 'Pendapatan Diterima di Muka (Unearned Package & POS)',
+            divisionCode: '00',
+            debit: revAmount,
+            credit: 0,
+            memo: `Release Unearned on Redeem · ${params.bandCode}`,
+          },
+          {
+            accountCode: revAccountCode,
+            accountName: revMeta.name,
+            divisionCode: divCode,
+            debit: 0,
+            credit: revAmount,
+            memo: `Final Revenue Div ${divCode} · ${params.itemName}`,
+          },
+        ],
+        createdBy: params.staffEmail,
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking enterprise journal sync
+    }
+  }
+
+  // 3. If POS Add-On: update parent pos_orders recognizedRevenueIDR / redeemedUnits / status
+  if (params.source === 'pos_addon' && params.posOrderId) {
+    try {
+      const orderRef = doc(db, 'pos_orders', params.posOrderId);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(orderRef);
+        if (!snap.exists()) return;
+        const data = snap.data() as any;
+        const totalUnits = Math.max(1, Number(data.totalUnits || data.totalItems || 1));
+        const nextRedeemed = Math.min(totalUnits, Number(data.redeemedUnits || 0) + 1);
+        const totalAmt = Number(data.totalAmount || 0);
+        const nextRecognized = Math.min(totalAmt, Number(data.recognizedRevenueIDR || 0) + revAmount);
+        const nextRecognizedComm = Math.min(
+          Number(data.totalCommissionIDR || 0),
+          Number(data.recognizedCommissionIDR || 0) + commAmount
+        );
+        const allDone = nextRedeemed >= totalUnits;
+        const hasComm = Number(data.totalCommissionIDR || 0) > 0;
+
+        tx.update(orderRef, {
+          redeemedUnits: nextRedeemed,
+          recognizedRevenueIDR: nextRecognized,
+          revenueStatus: allDone ? 'redeemed' : 'partial_redeemed',
+          status: allDone ? 'completed' : 'partial_redeemed',
+          recognizedCommissionIDR: nextRecognizedComm,
+          commissionStatus: !hasComm
+            ? 'none'
+            : allDone
+            ? 'payable'
+            : 'partial_payable',
+          lastRedeemedAt: nowIso,
+          lastRedeemedBy: params.staffEmail,
+        });
+      });
+    } catch {
+      // Non-blocking pos_orders progress sync
+    }
+  }
+
+  // 4. If POS Add-On has an attached Travel Agent -> Mature Payable Commission + Commission Journal
+  if (params.source === 'pos_addon' && params.agentId && commAmount > 0) {
+    const payoutDocId = `pos_comm_${safeEntKey}`;
+    try {
+      const payoutRef = doc(db, 'payouts', payoutDocId);
+      const existingPayout = await getDoc(payoutRef);
+      if (!existingPayout.exists()) {
+        await setDoc(payoutRef, {
+          type: 'agent_commission',
+          source: 'pos_addon',
+          agentId: params.agentId,
+          agentName: params.agentName || 'Travel Agent',
+          bookingId: params.bookingId || params.posOrderRef || '',
+          posOrderId: params.posOrderId || '',
+          posOrderRef: params.posOrderRef || '',
+          bandCode: params.bandCode,
+          guestName: params.guestName,
+          itemName: params.itemName,
+          itemLabel: params.itemName,
+          divisionCode: divCode,
+          grossAmount: revAmount,
+          commissionPct: Number(params.commissionPct || 0),
+          amount: commAmount,
+          amountIDR: commAmount,
+          currency: 'IDR',
+          status: 'pending',
+          paymentMethod: 'Bank Transfer',
+          referenceNote: `POS Add-On ${params.posOrderRef || params.bandCode}: ${params.itemName}`,
+          notes: `On-Site POS Add-On (${params.posOrderRef || params.bandCode}): ${params.itemName} · ${Number(params.commissionPct || 0)}% Comm (Redeemed)`,
+          redeemedAt: nowIso,
+          redeemedBy: params.staffEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Non-blocking payout record creation
+    }
+
+    try {
+      await postDoubleEntryJournal({
+        journalId: `jrn_pos_comm_${safeEntKey}`,
+        journalDate: todayStr,
+        sourceType: 'NFC_TAP',
+        sourceId: payoutDocId,
+        description: `Agent Commission Payable (POS Add-On Redeemed): ${params.agentName || params.agentId} · ${params.itemName}`,
+        lines: [
+          {
+            accountId: '5-04-01',
+            accountName: 'HPP Operasional Tour & Guide',
+            divisionCode: divCode,
+            debit: commAmount,
+            credit: 0,
+            memo: `Komisi Agent ${params.agentName || ''} (${params.commissionPct || 0}%) · ${params.itemName}`,
+          },
+          {
+            accountId: '2-00-06',
+            accountName: 'Utang Komisi Agent (Commission Payable)',
+            divisionCode: '00',
+            debit: 0,
+            credit: commAmount,
+            memo: `Utang Komisi POS Add-On ${params.posOrderRef || params.bandCode}`,
+          },
+        ],
+      });
+    } catch {
+      // Non-blocking ERP commission journal
+    }
+
+    try {
+      await setDoc(doc(db, 'accounting_journals', `jv_pos_comm_${safeEntKey}`), {
+        entryNo: `JV-COM-${safeEntKey.slice(-6).toUpperCase()}`,
+        date: todayStr,
+        reference: params.posOrderRef || params.bandCode,
+        description: `Agent POS Add-On Commission Payable · ${params.agentName || params.agentId} (${params.itemName})`,
+        source: 'AGENT_POS_COMMISSION',
+        status: 'posted',
+        totalDebit: commAmount,
+        totalCredit: commAmount,
+        lines: [
+          {
+            accountCode: '5-04-01',
+            accountName: 'Komisi Agent & Biaya Transport Tour',
+            divisionCode: divCode,
+            debit: commAmount,
+            credit: 0,
+            memo: `Commission ${params.commissionPct || 0}% on ${params.itemName}`,
+          },
+          {
+            accountCode: '2-00-06',
+            accountName: 'Utang Komisi Agent (Commission Payable)',
+            divisionCode: '00',
+            debit: 0,
+            credit: commAmount,
+            memo: `Payable to ${params.agentName || params.agentId}`,
+          },
+        ],
+        createdBy: params.staffEmail,
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking enterprise commission journal
+    }
+  }
+
+  return { alreadyProcessed: false, recognizedIDR: revAmount, commissionIDR: commAmount };
+}
+
+/**
+ * Quick 1-step Walk-In Band Issuance + Initial Point Top-Up at Counter.
+ * Pairs a physical strap (from Ready stock or scanned UID) once in Firestore,
+ * optionally attaches a referring Travel Agent, and loads starting points via Cash/QRIS/Card/Transfer.
+ */
+export async function issueWalkInBandWithTopUp(params: {
+  physicalUid: string;
+  guestName: string;
+  guestPhone?: string;
+  initialPoints: number;
+  tender: 'Cash (IDR)' | 'QRIS' | 'Card / EDC' | 'Bank Transfer';
+  agent?: { id: string; name: string } | null;
+  staffEmail?: string;
+}): Promise<{
+  bandDocId: string;
+  bandCode: string;
+  uid: string;
+  pointsBalance: number;
+  amountIdr: number;
+}> {
+  const cleanUid = params.physicalUid.trim().toUpperCase();
+  if (!cleanUid) throw new Error('Scan or select a physical wristband ID first.');
+  const cleanGuest = params.guestName.trim() || 'Walk-In Guest';
+  const points = Math.max(0, Math.round(Number(params.initialPoints || 0)));
+  const amountIdr = points * NFC_COIN_VALUE_IDR;
+  const nowIso = new Date().toISOString();
+  const todayStr = todayLocalYmd();
+  const walkInRef = `WLK-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+  const bandBookingId = `${walkInRef}-A1`;
+  const bandCode = `#${walkInRef}-A1`;
+  const bandDocId = `rfid_${bandBookingId}`;
+  const operatorEmail = auth.currentUser?.email || params.staffEmail || 'counter-staff';
+  const parsed = parsePhysicalBandId(cleanUid);
+
+  const historyEntry = {
+    id: `walkin_init_${Date.now()}`,
+    timestamp: nowIso,
+    bandDocId,
+    bandBookingId,
+    bandSuffix: 'A1',
+    uid: parsed.canonical || cleanUid,
+    bookingId: walkInRef,
+    slotIndex: 1,
+    slotLabel: 'Guest #1',
+    actionType: points > 0 ? ('POINTS_TOPUP' as const) : ('WRISTBAND_ENCODED' as const),
+    title: points > 0 ? `Walk-In Band + Top-Up (+${points.toLocaleString()} Pts)` : 'Walk-In Band Issued',
+    details: `${params.tender}${params.agent ? ` · Agent: ${params.agent.name}` : ''}`,
+    pointsDelta: points,
+    balanceAfter: points,
+    staffName: operatorEmail,
+  };
+
+  await setDoc(doc(db, 'rfid_wristbands', bandDocId), {
+    uid: parsed.canonical || cleanUid,
+    ...(parsed.chipUid ? { chipUid: parsed.chipUid } : {}),
+    ...(parsed.chipColonHex ? { chipColonHex: parsed.chipColonHex } : {}),
+    ...(parsed.bandNumber ? { bandNumber: parsed.bandNumber } : {}),
+    bookingId: walkInRef,
+    bandBookingId,
+    bandSuffix: 'A1',
+    bandCode,
+    slotIndex: 1,
+    totalSlots: 1,
+    guestType: 'Adult',
+    slotLabel: 'Guest #1',
+    bookingSource: params.agent ? 'Agent - Walk-In' : 'Walk-In / Counter',
+    isWalkIn: !params.agent,
+    agentId: params.agent?.id || null,
+    agentName: params.agent?.name || null,
+    guestName: cleanGuest,
+    guestPhone: (params.guestPhone || '').trim(),
+    tourTitle: 'Walk-In Points Band',
+    packageName: 'On-Site Points Pass',
+    bookingDate: todayStr,
+    paxCount: 1,
+    pointsBalance: points,
+    walletBalance: amountIdr,
+    balance: points,
+    packagePoints: 0,
+    lockerNumber: 'COUNTER',
+    status: 'active',
+    physicallyWritten: true,
+    rfidWriteMethod: 'manual',
+    entitlements: [],
+    purchases: [],
+    bandHistory: [historyEntry],
+    lastActionAt: nowIso,
+    lastActionSummary: historyEntry.title,
+    issuedAt: nowIso,
+    updatedAt: serverTimestamp(),
+  });
+
+  await recordBandUsageInInventory(parsed.canonical || cleanUid, {
+    bookingId: walkInRef,
+    bandBookingId,
+    bandCode,
+    guestName: cleanGuest,
+  }).catch(() => {});
+
+  if (points > 0) {
+    const debitCode = params.tender === 'Cash (IDR)' ? '1-00-01' : '1-00-02';
+    const debitName = params.tender === 'Cash (IDR)' ? 'Kas Operasional (Cash on Hand)' : 'Bank BCA Operasional / QRIS / EDC';
+
+    await addDoc(collection(db, 'nfc_transactions'), {
+      refCode: walkInRef,
+      type: 'TOPUP',
+      uid: parsed.canonical || cleanUid,
+      bandDocId,
+      bandCode,
+      bookingId: walkInRef,
+      guestName: cleanGuest,
+      pointsDelta: points,
+      amountIdr,
+      balanceAfter: points,
+      paymentMethod: params.tender,
+      operatorEmail,
+      createdAt: nowIso,
+      serverCreatedAt: serverTimestamp(),
+    }).catch(() => {});
+
+    try {
+      await postDoubleEntryJournal({
+        journalId: `jrn_topup_${walkInRef}`,
+        journalDate: todayStr,
+        sourceType: 'NFC_TAP',
+        sourceId: walkInRef,
+        description: `Walk-In Band Top-Up ${bandCode} (+${points} Pts via ${params.tender})`,
+        lines: [
+          {
+            accountId: '1-00-01',
+            accountName: 'Kas & Bank Operasional',
+            divisionCode: '00',
+            debit: amountIdr,
+            credit: 0,
+            memo: `Top-Up ${bandCode} (${params.tender})`,
+          },
+          {
+            accountId: '2-00-02',
+            accountName: 'Liabilitas Point Gelang NFC',
+            divisionCode: '00',
+            debit: 0,
+            credit: amountIdr,
+            memo: `Deposit Point ${cleanGuest}`,
+          },
+        ],
+      });
+    } catch {
+      // Non-blocking ERP sync
+    }
+
+    try {
+      await setDoc(doc(db, 'accounting_journals', `jv_topup_${walkInRef}`), {
+        entryNo: `JV-${walkInRef}`,
+        date: todayStr,
+        reference: walkInRef,
+        description: `Walk-In Band Top-Up ${bandCode} (+${points} Pts via ${params.tender})`,
+        source: 'NFC_TOPUP',
+        status: 'posted',
+        totalDebit: amountIdr,
+        totalCredit: amountIdr,
+        lines: [
+          {
+            accountCode: debitCode,
+            accountName: debitName,
+            divisionCode: '00',
+            debit: amountIdr,
+            credit: 0,
+            memo: `Top-Up ${bandCode} (${params.tender})`,
+          },
+          {
+            accountCode: '2-00-02',
+            accountName: 'Deposit Gelang NFC Tamu (Unearned Points)',
+            divisionCode: '00',
+            debit: 0,
+            credit: amountIdr,
+            memo: `Guest Deposit ${cleanGuest}`,
+          },
+        ],
+        createdBy: operatorEmail,
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking enterprise journal sync
+    }
+  }
+
+  return {
+    bandDocId,
+    bandCode,
+    uid: parsed.canonical || cleanUid,
+    pointsBalance: points,
+    amountIdr,
+  };
+}

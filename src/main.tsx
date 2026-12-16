@@ -1,7 +1,8 @@
-import {StrictMode} from 'react';
-import {createRoot} from 'react-dom/client';
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { HelmetProvider } from 'react-helmet-async';
 import App from './App.tsx';
+import { OptionalConvexProvider } from './lib/convexClient.ts';
 import './index.css';
 
 import { registerSW } from 'virtual:pwa-register';
@@ -23,8 +24,10 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <HelmetProvider>
-      <App />
-    </HelmetProvider>
+    <OptionalConvexProvider>
+      <HelmetProvider>
+        <App />
+      </HelmetProvider>
+    </OptionalConvexProvider>
   </StrictMode>,
 );

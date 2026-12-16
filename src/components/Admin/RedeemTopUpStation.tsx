@@ -22,17 +22,23 @@ import {
   Lock,
   QrCode,
   ScanLine,
+  Smartphone,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import {
   collection,
   addDoc,
+  arrayUnion,
   doc,
+  limit,
+  onSnapshot,
+  query,
   updateDoc,
   runTransaction,
 } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
 import { Booking } from '../../types';
-import { RfidEntitlementItem } from '../../plugins/PluginContext';
+import { recognizeBookingRevenueOnRedeem, RfidEntitlementItem } from '../../plugins/PluginContext';
 import {
   detectDeviceNfcCapabilities,
   parsePhysicalBandId,
@@ -42,7 +48,23 @@ import {
 } from '../../lib/nfcEngine';
 import { requiresPhysicalScanToRedeem } from '../../lib/rbac';
 import { CASPLA_V31_PARSED_IMPORT, deriveBundledRedeemableItems } from '../../lib/casplaPdfCatalogData';
-import { executeAtomicNfcTap, resolveDivisionFromCategory } from '../../lib/erpBlueprintEngine';
+import { resolveDivisionFromCategory, executeAtomicNfcTap } from '../../lib/erpBlueprintEngine';
+import {
+  AgentDirectoryEntry,
+  executePointsOnlyAddonCheckout,
+  recognizeItemRedemptionFinalRevenue,
+  resolveBandAgentAttribution,
+} from '../../lib/posAddonEngine';
+import {
+  CATEGORY_MODULE_BY_KEY,
+  CATEGORY_MODULE_BY_ROLE,
+  CategoryModuleKey,
+  CategoryProductDoc,
+  ItemIconKey,
+  resolveEntitlementCategoryKey,
+  resolveItemIconKey,
+} from '../../lib/categoryModules';
+import { ItemDomainIcon } from './CategoryModuleHub';
 import {
   NfcCatalogProduct,
   StoredWristbandDoc,
@@ -81,11 +103,35 @@ interface ResolvedPackageItem {
   id: string;
   label: string;
   category: 'Transport' | 'Meal' | 'Activity' | 'Add-On';
+  categoryKey: CategoryModuleKey;
+  iconKey: ItemIconKey;
+  reiconName?: string;
+  customIconSvg?: string;
   isRedeemed: boolean;
   redeemedAt?: string;
   kind: 'depart_boat' | 'return_boat' | 'entitlement';
+  source?: 'package' | 'pos_addon';
   sourceEntitlementId?: string;
+  allocatedRevenue?: number;
+  posOrderId?: string;
+  posOrderRef?: string;
+  productId?: string;
+  productDocId?: string;
+  unitLabel?: string;
+  pointsPaid?: number;
+  agentId?: string;
+  agentName?: string;
+  commissionPct?: number;
+  allocatedCommissionIDR?: number;
 }
+
+const ITEM_ICON_BOX_CLASS: Record<CategoryModuleKey, string> = {
+  package: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  tour: 'bg-violet-50 text-violet-700 border-violet-200',
+  watersport: 'bg-teal-50 text-teal-700 border-teal-200',
+  boat: 'bg-sky-50 text-sky-700 border-sky-200',
+  fnb: 'bg-amber-50 text-amber-700 border-amber-200',
+};
 
 const CATEGORY_ORDER: Array<NfcCatalogProduct['category']> = [
   'Tour',
@@ -138,9 +184,108 @@ export default function RedeemTopUpStation({
   embedded = false,
   onClose,
 }: RedeemTopUpStationProps) {
-  const { products: catalogProducts, loading: catalogLoading } = useLiveNfcCatalog();
+  const { products: legacyCatalogProducts, loading: catalogLoading } = useLiveNfcCatalog();
   const { bands: registeredBands } = useRegisteredBandInventory();
   const deviceCaps = useMemo(() => detectDeviceNfcCapabilities(), []);
+  const [liveCategoryProducts, setLiveCategoryProducts] = useState<CategoryProductDoc[]>([]);
+  const [agents, setAgents] = useState<AgentDirectoryEntry[]>([]);
+
+  useEffect(() => {
+    const q = query(collection(db, 'category_products'), limit(200));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const docs = snap.docs
+          .map((d) => {
+            const raw = d.data() as any;
+            const normCat: CategoryModuleKey =
+              raw.categoryKey === 'package'
+                ? 'tour'
+                : raw.categoryKey === 'watersport' ||
+                  raw.categoryKey === 'boat' ||
+                  raw.categoryKey === 'fnb'
+                ? raw.categoryKey
+                : 'tour';
+            return { id: d.id, ...raw, categoryKey: normCat } as CategoryProductDoc;
+          })
+          .filter((p) => p.isActive !== false);
+        setLiveCategoryProducts(docs);
+      },
+      () => {}
+    );
+    const unsubAgents = onSnapshot(
+      query(collection(db, 'agents'), limit(200)),
+      (snap) => {
+        setAgents(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AgentDirectoryEntry))
+        );
+      },
+      () => {}
+    );
+    return () => {
+      unsub();
+      unsubAgents();
+    };
+  }, []);
+
+  const roleCategoryModule = useMemo(() => {
+    if (!effectiveRole) return null;
+    return CATEGORY_MODULE_BY_ROLE[effectiveRole as keyof typeof CATEGORY_MODULE_BY_ROLE] || null;
+  }, [effectiveRole]);
+
+  // Merge live category_products + legacy NFC catalog with domain iconKey & categoryKey
+  const catalogProducts = useMemo(() => {
+    const merged: Array<
+      NfcCatalogProduct & {
+        categoryKey: CategoryModuleKey;
+        iconKey: ItemIconKey;
+        reiconName?: string;
+        customIconSvg?: string;
+      }
+    > = [];
+    const seenNames = new Set<string>();
+
+    const catToLegacy: Record<CategoryModuleKey, NfcCatalogProduct['category']> = {
+      package: 'Tour',
+      tour: 'Tour',
+      watersport: 'Activity',
+      boat: 'Add-On',
+      fnb: 'Meal',
+    };
+
+    for (const cp of liveCategoryProducts) {
+      const keyName = (cp.name || '').trim().toLowerCase();
+      if (!keyName || seenNames.has(keyName)) continue;
+      seenNames.add(keyName);
+      merged.push({
+        id: cp.id,
+        itemId: cp.id,
+        name: cp.name,
+        category: catToLegacy[cp.categoryKey],
+        priceIdr: Number(cp.publishedPrice || 0),
+        pointsCost: Number(cp.pointPrice || idrToNfcCoins(Number(cp.publishedPrice || 0))),
+        sourceCollection: 'custom_menu',
+        categoryKey: cp.categoryKey,
+        iconKey: resolveItemIconKey(cp.iconKey, cp.name, cp.categoryKey),
+        reiconName: cp.reiconName,
+        customIconSvg: cp.customIconSvg,
+      });
+    }
+
+    for (const lp of legacyCatalogProducts) {
+      const keyName = (lp.name || '').trim().toLowerCase();
+      if (!keyName || seenNames.has(keyName)) continue;
+      seenNames.add(keyName);
+      const cKey = resolveEntitlementCategoryKey({ name: lp.name, category: lp.category });
+      merged.push({
+        ...lp,
+        categoryKey: cKey,
+        iconKey: resolveItemIconKey(undefined, lp.name, cKey),
+      });
+    }
+
+    return merged;
+  }, [liveCategoryProducts, legacyCatalogProducts]);
 
   const enforcePhysicalScanOnly = useMemo(
     () => requiresPhysicalScanToRedeem(effectiveRole),
@@ -282,7 +427,7 @@ export default function RedeemTopUpStation({
     const rawTourTitle = (
       attachedBooking?.tourTitle ||
       attachedBand.tourTitle ||
-      'Package D1: Nusa Penida Snorkeling with Lunch'
+      'Tour / Package'
     ).trim();
     const rawPkgName = (
       attachedBooking?.packageName ||
@@ -367,6 +512,10 @@ export default function RedeemTopUpStation({
             id: matchingEnt?.id || `bundled-${d.id}`,
             label: d.label,
             category: 'Transport',
+            categoryKey: 'boat',
+            iconKey: resolveItemIconKey((matchingEnt as any)?.iconKey, d.label, 'boat'),
+            reiconName: (matchingEnt as any)?.reiconName,
+            customIconSvg: (matchingEnt as any)?.customIconSvg,
             isRedeemed,
             redeemedAt: matchingEnt?.scannedAt || attachedBand.fastboatDepartRedeemedAt,
             kind: 'depart_boat',
@@ -379,6 +528,10 @@ export default function RedeemTopUpStation({
             id: matchingEnt?.id || `bundled-${d.id}`,
             label: d.label,
             category: 'Transport',
+            categoryKey: 'boat',
+            iconKey: resolveItemIconKey((matchingEnt as any)?.iconKey, d.label, 'boat'),
+            reiconName: (matchingEnt as any)?.reiconName,
+            customIconSvg: (matchingEnt as any)?.customIconSvg,
             isRedeemed,
             redeemedAt: matchingEnt?.scannedAt || attachedBand.fastboatReturnRedeemedAt,
             kind: 'return_boat',
@@ -393,10 +546,19 @@ export default function RedeemTopUpStation({
               : d.category === 'Equipment'
               ? 'Add-On'
               : 'Activity';
+          const cKey = resolveEntitlementCategoryKey({
+            name: d.label,
+            category: cat,
+            categoryKey: (matchingEnt as any)?.categoryKey,
+          });
           items.push({
             id: matchingEnt?.id || `bundled-${d.id}`,
             label: d.label,
             category: cat,
+            categoryKey: cKey,
+            iconKey: resolveItemIconKey((matchingEnt as any)?.iconKey, d.label, cKey),
+            reiconName: (matchingEnt as any)?.reiconName,
+            customIconSvg: (matchingEnt as any)?.customIconSvg,
             isRedeemed: entRedeemed || coarseRedeemed,
             redeemedAt: matchingEnt?.scannedAt,
             kind: 'entitlement',
@@ -407,6 +569,12 @@ export default function RedeemTopUpStation({
 
       existingEntitlements.forEach((e) => {
         if (matchedEntitlementIds.has(e.id)) return;
+        const cKey = resolveEntitlementCategoryKey({
+          name: e.name,
+          category: e.category,
+          checkpointCategory: e.checkpointCategory,
+          categoryKey: (e as any).categoryKey,
+        });
         items.push({
           id: e.id,
           label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
@@ -418,10 +586,26 @@ export default function RedeemTopUpStation({
               : e.category === 'Add-On' || e.category === 'Extra'
               ? 'Add-On'
               : 'Activity',
+          categoryKey: cKey,
+          iconKey: resolveItemIconKey((e as any).iconKey, e.name, cKey),
+          reiconName: (e as any).reiconName,
+          customIconSvg: (e as any).customIconSvg,
           isRedeemed: !e.active || e.status === 'inactive',
           redeemedAt: e.scannedAt,
           kind: 'entitlement',
+          source: (e as any).source === 'pos_addon' ? 'pos_addon' : 'package',
           sourceEntitlementId: e.id,
+          allocatedRevenue: Number((e as any).allocatedRevenue || (e as any).pointsPaid || 0),
+          posOrderId: (e as any).posOrderId,
+          posOrderRef: (e as any).posOrderRef,
+          productId: (e as any).productId,
+          productDocId: (e as any).productDocId,
+          unitLabel: (e as any).unitLabel,
+          pointsPaid: Number((e as any).pointsPaid || 0),
+          agentId: (e as any).agentId,
+          agentName: (e as any).agentName,
+          commissionPct: Number((e as any).commissionPct || 0),
+          allocatedCommissionIDR: Number((e as any).allocatedCommissionIDR || 0),
         });
       });
     } else {
@@ -443,6 +627,16 @@ export default function RedeemTopUpStation({
           ? entRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
           : entRedeemed;
 
+        const cKey: CategoryModuleKey =
+          isDepart || isReturn
+            ? 'boat'
+            : resolveEntitlementCategoryKey({
+                name: e.name,
+                category: e.category,
+                checkpointCategory: e.checkpointCategory,
+                categoryKey: (e as any).categoryKey,
+              });
+
         items.push({
           id: e.id,
           label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
@@ -454,6 +648,10 @@ export default function RedeemTopUpStation({
               : e.category === 'Add-On' || e.category === 'Extra'
               ? 'Add-On'
               : 'Activity',
+          categoryKey: cKey,
+          iconKey: resolveItemIconKey((e as any).iconKey, e.name, cKey),
+          reiconName: (e as any).reiconName,
+          customIconSvg: (e as any).customIconSvg,
           isRedeemed,
           redeemedAt:
             e.scannedAt ||
@@ -463,7 +661,19 @@ export default function RedeemTopUpStation({
               ? attachedBand.fastboatReturnRedeemedAt
               : undefined),
           kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
+          source: (e as any).source === 'pos_addon' ? 'pos_addon' : 'package',
           sourceEntitlementId: e.id,
+          allocatedRevenue: Number((e as any).allocatedRevenue || (e as any).pointsPaid || 0),
+          posOrderId: (e as any).posOrderId,
+          posOrderRef: (e as any).posOrderRef,
+          productId: (e as any).productId,
+          productDocId: (e as any).productDocId,
+          unitLabel: (e as any).unitLabel,
+          pointsPaid: Number((e as any).pointsPaid || 0),
+          agentId: (e as any).agentId,
+          agentName: (e as any).agentName,
+          commissionPct: Number((e as any).commissionPct || 0),
+          allocatedCommissionIDR: Number((e as any).allocatedCommissionIDR || 0),
         });
       });
     }
@@ -476,6 +686,22 @@ export default function RedeemTopUpStation({
       totalCount: items.length,
     };
   }, [attachedBand, attachedBooking]);
+
+  const roleScopedRedeem = useMemo(() => {
+    if (!roleCategoryModule) {
+      return {
+        visibleItems: resolvedPackageData.bundledItems,
+        otherCounterItems: [] as ResolvedPackageItem[],
+      };
+    }
+    const visibleItems = resolvedPackageData.bundledItems.filter(
+      (item) => item.categoryKey === roleCategoryModule.key
+    );
+    const otherCounterItems = resolvedPackageData.bundledItems.filter(
+      (item) => item.categoryKey !== roleCategoryModule.key
+    );
+    return { visibleItems, otherCounterItems };
+  }, [resolvedPackageData.bundledItems, roleCategoryModule]);
 
   // Match a scanned payload to an active wristband in Firestore
   const handleAttachByScanPayload = useCallback(
@@ -704,8 +930,29 @@ export default function RedeemTopUpStation({
             name: bItem.label,
             category: bItem.category,
             checkpointCategory: bItem.category,
+            categoryKey: bItem.categoryKey,
+            iconKey: bItem.iconKey,
+            ...(bItem.reiconName ? { reiconName: bItem.reiconName } : {}),
+            ...(bItem.customIconSvg ? { customIconSvg: bItem.customIconSvg } : {}),
             sequence: idx + 1,
             quantity: 1,
+            source: bItem.source || 'package',
+            ...(bItem.posOrderId ? { posOrderId: bItem.posOrderId } : {}),
+            ...(bItem.posOrderRef ? { posOrderRef: bItem.posOrderRef } : {}),
+            ...(bItem.productId ? { productId: bItem.productId } : {}),
+            ...(bItem.productDocId ? { productDocId: bItem.productDocId } : {}),
+            ...(bItem.unitLabel ? { unitLabel: bItem.unitLabel } : {}),
+            ...(bItem.pointsPaid ? { pointsPaid: bItem.pointsPaid } : {}),
+            ...(bItem.agentId ? { agentId: bItem.agentId } : {}),
+            ...(bItem.agentName ? { agentName: bItem.agentName } : {}),
+            ...(typeof bItem.commissionPct === 'number' && bItem.commissionPct > 0
+              ? { commissionPct: bItem.commissionPct }
+              : {}),
+            ...(typeof bItem.allocatedCommissionIDR === 'number' &&
+            bItem.allocatedCommissionIDR > 0
+              ? { allocatedCommissionIDR: bItem.allocatedCommissionIDR }
+              : {}),
+            allocatedRevenue: bItem.allocatedRevenue,
             active: !nowRedeemed,
             status: nowRedeemed ? 'inactive' : 'active',
             scannedAt: isTarget ? nowIso : bItem.redeemedAt,
@@ -714,8 +961,15 @@ export default function RedeemTopUpStation({
         }
       );
 
+      const allRedeemed =
+        updatedEntitlements.length > 0 &&
+        updatedEntitlements.every((e) => !e.active || e.status === 'inactive');
+
       const updates: Record<string, any> = {
         entitlements: updatedEntitlements,
+        redeemedEntitlements: arrayUnion(item.sourceEntitlementId || item.id),
+        hasAnyRedemption: true,
+        redeemed: allRedeemed,
         lastActionAt: nowIso,
         lastActionSummary: `Redeemed: ${item.label}`,
       };
@@ -730,46 +984,83 @@ export default function RedeemTopUpStation({
 
       await updateDoc(doc(db, 'rfid_wristbands', attachedBand.id), updates);
 
+      const bandBookingId = getBandBookingIdForDoc(attachedBand);
+      const bandCode = getBandCodeForDoc(attachedBand);
+      const isPosAddon = item.source === 'pos_addon';
+      const bookingTotal = Number(attachedBooking?.totalAmount || 0);
+      const paxCount = Math.max(
+        1,
+        Number(attachedBooking?.participants?.adults || 0) +
+          Number(attachedBooking?.participants?.children || 0)
+      );
+      const perBandValue = bookingTotal > 0 ? bookingTotal / paxCount : 0;
+      const pkgCount = Math.max(
+        1,
+        resolvedPackageData.bundledItems.filter((i) => i.source !== 'pos_addon').length
+      );
+      const allocatedRevenue = isPosAddon
+        ? Math.round(Number(item.allocatedRevenue || item.pointsPaid || 0))
+        : Math.round(Number(item.allocatedRevenue || perBandValue / pkgCount || 0));
+
       await addDoc(collection(db, 'rfid_logs'), {
         uid: attachedBand.uid,
-        bandBookingId: getBandBookingIdForDoc(attachedBand),
-        bandCode: getBandCodeForDoc(attachedBand),
+        bandBookingId,
+        bandCode,
         bookingId: attachedBand.bookingId,
         guestName: attachedBand.guestName,
-        action: `Redeemed: ${item.label}`,
+        action: `Redeemed${isPosAddon ? ' Add-On' : ''}: ${item.label}`,
         location: item.label,
         timestamp: nowIso,
-        amount: 0,
+        amount: allocatedRevenue,
         status: 'success',
-        category: item.category.toLowerCase(),
+        category: item.categoryKey,
+        source: isPosAddon ? 'pos_addon' : 'package',
+        ...(item.posOrderId ? { posOrderId: item.posOrderId } : {}),
         operatorEmail: staffEmail,
       });
 
-      // Sync atomic idempotent tap log & departmental double-entry revenue recognition journal
-      try {
-        const divCode = resolveDivisionFromCategory(`${item.category} ${item.label}`);
-        const bookingTotal = Number(attachedBooking?.totalAmount || 0);
-        const paxCount = Math.max(
-          1,
-          Number(attachedBooking?.participants?.adults || 0) +
-            Number(attachedBooking?.participants?.children || 0)
-        );
-        const perBandValue = bookingTotal > 0 ? bookingTotal / paxCount : 0;
-        const itemCount = Math.max(1, resolvedPackageData.bundledItems.length);
-        const allocatedRevenue = Math.round(perBandValue / itemCount);
-
-        await executeAtomicNfcTap({
-          idempotencyKey: `redeem_${attachedBand.id}_${item.id}`,
-          nfcUid: attachedBand.uid || getBandCodeForDoc(attachedBand),
+      const hasRealBooking =
+        Boolean(attachedBand.bookingId) && !attachedBand.bookingId.startsWith('WLK-');
+      if (!isPosAddon && hasRealBooking) {
+        await recognizeBookingRevenueOnRedeem(attachedBooking || attachedBand.bookingId, {
+          rfidUid: attachedBand.uid,
+          redeemedBy: staffEmail,
+          redeemedAt: nowIso,
+          redeemedItemName: item.label,
           bandDocId: attachedBand.id,
-          bookingId: attachedBand.bookingId,
-          divisionCode: divCode,
-          tapMode: 'REDEEM_ITEM',
+          bandBookingId,
+          bandSuffix: attachedBand.bandSuffix,
+          bandCode,
+          slotIndex: attachedBand.slotIndex,
+          slotLabel: attachedBand.slotLabel,
+          guestType: attachedBand.guestType,
+        }).catch(() => {});
+      }
+
+      try {
+        const divCode =
+          CATEGORY_MODULE_BY_KEY[item.categoryKey]?.divisionCode ||
+          resolveDivisionFromCategory(`${item.category} ${item.label}`);
+        const resolvedAgent = resolveBandAgentAttribution(attachedBand, attachedBooking, agents);
+        await recognizeItemRedemptionFinalRevenue({
+          bandDocId: attachedBand.id,
+          bandUid: attachedBand.uid || bandCode,
+          bandCode,
+          bookingId: hasRealBooking ? attachedBand.bookingId : undefined,
+          guestName: attachedBand.guestName || 'Guest',
+          entitlementId: item.sourceEntitlementId || item.id,
           itemName: item.label,
-          qty: 1,
-          amountIDR: allocatedRevenue,
-          deductBandBalanceInTransaction: false,
-          staffName: staffEmail,
+          categoryKey: item.categoryKey,
+          divisionCode: divCode,
+          allocatedRevenueIDR: allocatedRevenue,
+          source: isPosAddon ? 'pos_addon' : 'package',
+          posOrderId: item.posOrderId,
+          posOrderRef: item.posOrderRef,
+          agentId: item.agentId || (isPosAddon ? resolvedAgent?.agentId : undefined),
+          agentName: item.agentName || (isPosAddon ? resolvedAgent?.agentName : undefined),
+          commissionPct: item.commissionPct,
+          allocatedCommissionIDR: item.allocatedCommissionIDR,
+          staffEmail,
         });
       } catch {
         // Non-blocking auto-journal sync
@@ -778,7 +1069,7 @@ export default function RedeemTopUpStation({
       setActionFeedback({
         type: 'success',
         title: `Redeemed: ${item.label}`,
-        detail: `${attachedBand.guestName} (${getBandCodeForDoc(attachedBand)})`,
+        detail: `${attachedBand.guestName} (${getBandCodeForDoc(attachedBand)}) · Final Revenue Recognized`,
       });
     } catch (err: any) {
       setActionFeedback({
@@ -797,19 +1088,32 @@ export default function RedeemTopUpStation({
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     return catalogProducts.filter((p) => {
-      if (selectedCategory !== 'ALL' && p.category !== selectedCategory) return false;
+      if (roleCategoryModule && p.categoryKey !== roleCategoryModule.key) return false;
+      if (!roleCategoryModule && selectedCategory !== 'ALL' && p.category !== selectedCategory) {
+        return false;
+      }
       if (q && !p.name.toLowerCase().includes(q) && !p.category.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [catalogProducts, selectedCategory, productSearch]);
+  }, [catalogProducts, roleCategoryModule, selectedCategory, productSearch]);
 
   const productsGroupedByCategory = useMemo(() => {
+    if (roleCategoryModule) {
+      if (filteredProducts.length === 0) return [];
+      return [
+        {
+          category: roleCategoryModule.label as any,
+          label: `${roleCategoryModule.fullTitle} Catalog`,
+          items: filteredProducts,
+        },
+      ];
+    }
     const groups: Array<{
       category: NfcCatalogProduct['category'];
       label: string;
-      items: NfcCatalogProduct[];
+      items: typeof filteredProducts;
     }> = [];
     for (const cat of CATEGORY_ORDER) {
       const items = filteredProducts.filter((p) => p.category === cat);
@@ -822,7 +1126,7 @@ export default function RedeemTopUpStation({
       }
     }
     return groups;
-  }, [filteredProducts]);
+  }, [filteredProducts, roleCategoryModule]);
 
   const cartSummary = useMemo(() => {
     const lines: Array<{
@@ -893,126 +1197,49 @@ export default function RedeemTopUpStation({
 
     setProcessingPurchase(true);
     setActionFeedback(null);
-    const nowIso = new Date().toISOString();
     const itemSummary = cartSummary.lines
       .map((l) => `${l.qty}x ${l.product.name}`)
       .join(', ');
 
     try {
-      const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
-      let newPointsBalance = 0;
-
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(bandRef);
-        if (!snap.exists()) throw new Error('Wristband record not found.');
-        const data = snap.data() as StoredWristbandDoc;
-        const currPts = getBandCoinBalance(data);
-        if (currPts < cartSummary.totalPoints) {
-          throw new Error(
-            `Insufficient points: band has ${currPts} Pts, purchase requires ${cartSummary.totalPoints} Pts.`
-          );
-        }
-        newPointsBalance = currPts - cartSummary.totalPoints;
-        const newIdrBalance = pointsToIdr(newPointsBalance);
-
-        const currentEnts = Array.isArray(data.entitlements) ? [...data.entitlements] : [];
-        cartSummary.lines.forEach((line, idx) => {
-          currentEnts.push({
-            id: `pur-${Date.now()}-${idx}`,
-            name: `${line.product.name}${line.qty > 1 ? ` (×${line.qty})` : ''} [Paid ${line.subtotalPts} Pts]`,
-            category:
-              line.product.category === 'Meal'
-                ? 'Meal'
-                : line.product.category === 'Activity' || line.product.category === 'Tour'
-                ? 'Activity'
-                : 'Add-On',
-            checkpointCategory: line.product.category,
-            sequence: currentEnts.length + 1,
-            quantity: line.qty,
-            active: true,
-            status: 'active',
-          });
-        });
-
-        tx.update(bandRef, {
-          pointsBalance: newPointsBalance,
-          walletBalance: newIdrBalance,
-          balance: newIdrBalance,
-          entitlements: currentEnts,
-          lastActionAt: nowIso,
-          lastActionSummary: `Point Purchase: ${itemSummary}`,
-        });
+      const resolvedAgent = resolveBandAgentAttribution(attachedBand, attachedBooking, agents);
+      const result = await executePointsOnlyAddonCheckout({
+        attachedBand,
+        lines: cartSummary.lines.map((l) => {
+          const matchedCat = liveCategoryProducts.find((cp) => cp.id === l.product.id);
+          const categoryKey: CategoryModuleKey =
+            matchedCat?.categoryKey ||
+            resolveEntitlementCategoryKey({
+              name: l.product.name,
+              category: l.product.category,
+            });
+          return {
+            docId: l.product.id,
+            productId: matchedCat?.sku || l.product.id.slice(0, 8).toUpperCase(),
+            name: l.product.name,
+            categoryKey,
+            divisionCode:
+              matchedCat?.divisionCode ||
+              CATEGORY_MODULE_BY_KEY[categoryKey]?.divisionCode ||
+              resolveDivisionFromCategory(`${l.product.category} ${l.product.name}`),
+            unitPriceIdr: Math.round(Number(l.product.priceIdr || pointsToIdr(l.product.pointsCost))),
+            unitPointPrice: Math.round(Number(l.product.pointsCost || idrToNfcCoins(l.product.priceIdr))),
+            qty: l.qty,
+            iconKey: matchedCat?.iconKey,
+            reiconName: matchedCat?.reiconName,
+            customIconSvg: matchedCat?.customIconSvg,
+          };
+        }),
+        staffEmail: auth.currentUser?.email || 'field-staff',
+        stationLabel: 'On-Site Add-On Station',
+        agent: resolvedAgent,
       });
-
-      await addDoc(collection(db, 'nfc_transactions'), {
-        type: 'PURCHASE',
-        uid: attachedBand.uid,
-        bandBookingId: getBandBookingIdForDoc(attachedBand),
-        bandCode: getBandCodeForDoc(attachedBand),
-        bookingId: attachedBand.bookingId,
-        guestName: attachedBand.guestName,
-        pointsDelta: -cartSummary.totalPoints,
-        pointsBalanceAfter: newPointsBalance,
-        amountIdr: cartSummary.totalPublishedIdr,
-        paymentMethod: 'Band Points',
-        items: cartSummary.lines.map((l) => ({
-          id: l.product.id,
-          name: l.product.name,
-          category: l.product.category,
-          qty: l.qty,
-          publishedRateIdr: l.product.priceIdr,
-          pointsCost: l.product.pointsCost,
-          subtotalPoints: l.subtotalPts,
-        })),
-        createdAt: nowIso,
-        operatorEmail: auth.currentUser?.email || 'field-staff',
-      });
-
-      await addDoc(collection(db, 'rfid_logs'), {
-        uid: attachedBand.uid,
-        bandBookingId: getBandBookingIdForDoc(attachedBand),
-        bandCode: getBandCodeForDoc(attachedBand),
-        bookingId: attachedBand.bookingId,
-        guestName: attachedBand.guestName,
-        action: `Point Purchase: ${itemSummary} (-${cartSummary.totalPoints} Pts)`,
-        location: 'On-Site Purchase',
-        timestamp: nowIso,
-        amount: cartSummary.totalPublishedIdr,
-        points: -cartSummary.totalPoints,
-        status: 'success',
-        category: 'purchase',
-        operatorEmail: auth.currentUser?.email || 'field-staff',
-      });
-
-      // Post atomic departmental point-cut auto-journals per purchased product
-      try {
-        const batchTs = Date.now();
-        for (let i = 0; i < cartSummary.lines.length; i++) {
-          const line = cartSummary.lines[i];
-          const divCode = resolveDivisionFromCategory(`${line.product.category} ${line.product.name}`);
-          await executeAtomicNfcTap({
-            idempotencyKey: `purchase_${attachedBand.id}_${line.product.id}_${batchTs}_${i}`,
-            nfcUid: attachedBand.uid || getBandCodeForDoc(attachedBand),
-            bandDocId: attachedBand.id,
-            bookingId: attachedBand.bookingId,
-            divisionCode: divCode,
-            tapMode: 'DEDUCT_POINT',
-            itemName: line.product.name,
-            qty: line.qty,
-            amountIDR: line.subtotalIdr,
-            deductBandBalanceInTransaction: false,
-            staffName: auth.currentUser?.email || 'field-staff',
-          });
-        }
-      } catch {
-        // Non-blocking auto-journal sync
-      }
 
       setCartQty({});
       setActionFeedback({
         type: 'success',
-        title: `Purchase Completed (-${cartSummary.totalPoints.toLocaleString()} Pts)`,
-        detail: `${itemSummary} • Remaining Balance: ${newPointsBalance.toLocaleString()} Pts`,
+        title: `Add-Ons Written to Band (-${result.totalPoints.toLocaleString()} Pts)`,
+        detail: `${itemSummary} • ${result.orderRef} • Balance: ${result.remainingPoints.toLocaleString()} Pts (Ready for division staff redeem)`,
       });
     } catch (err: any) {
       setActionFeedback({
@@ -1184,7 +1411,9 @@ export default function RedeemTopUpStation({
           <div className="text-center max-w-lg mx-auto space-y-1.5">
             <div className="flex items-center justify-center gap-2">
               <h1 className="text-xl sm:text-2xl font-bold text-slate-950 tracking-tight">
-                Band Reader
+                {roleCategoryModule
+                  ? `Band Scanner · ${roleCategoryModule.counterLabel}`
+                  : 'Band Scanner'}
               </h1>
               {enforcePhysicalScanOnly && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-md">
@@ -1204,8 +1433,19 @@ export default function RedeemTopUpStation({
               )}
             </div>
             <p className="text-sm text-slate-500 font-medium">
-              Tap a guest wristband to redeem bundled items, purchase with points, or top up on counter.
+              {roleCategoryModule
+                ? `Tap a guest wristband to redeem ${roleCategoryModule.label} items, purchase ${roleCategoryModule.label} products with points, or top up on counter.`
+                : 'Tap a guest wristband to redeem bundled items, purchase with points, or top up on counter.'}
             </p>
+            <div className="pt-1 flex justify-center">
+              <Link
+                to="/redeem"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-[#F0FDFA] hover:border-[#0F766E] text-xs font-semibold text-slate-700 hover:text-[#0F766E] transition-colors"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Open Mobile Redeem &amp; POS PWA (/redeem)</span>
+              </Link>
+            </div>
           </div>
 
           {/* BIG SIMPLE HERO BUTTONS: Tap Band Here + Scan QR Pass */}
@@ -1298,7 +1538,7 @@ export default function RedeemTopUpStation({
             {!enforcePhysicalScanOnly && activeBandsList.length > 0 && (
               <div className="pt-2 text-center">
                 <p className="text-[11px] font-semibold text-slate-400 mb-2">
-                  Admin Quick Preview (Active Bands)
+                  Active Wristbands
                 </p>
                 <div className="flex flex-wrap justify-center gap-1.5">
                   {activeBandsList.map((b) => {
@@ -1468,11 +1708,20 @@ export default function RedeemTopUpStation({
               <div className="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div className="flex items-start gap-3">
                   <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0 mt-0.5">
-                    <Package className="w-5 h-5" />
+                    {roleCategoryModule ? (
+                      <ItemDomainIcon
+                        iconKey={roleCategoryModule.defaultIconKey}
+                        className="w-5 h-5"
+                      />
+                    ) : (
+                      <Package className="w-5 h-5" />
+                    )}
                   </div>
                   <div>
                     <div className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
-                      Package Booking • Bundled Items
+                      {roleCategoryModule
+                        ? `${roleCategoryModule.counterLabel} • Redeemable Items`
+                        : 'Package Booking • Bundled Items'}
                     </div>
                     <h3 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
                       {resolvedPackageData.packageTitle}
@@ -1481,86 +1730,118 @@ export default function RedeemTopUpStation({
                 </div>
 
                 <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-slate-200 text-slate-800 tabular-nums self-start sm:self-auto">
-                  {resolvedPackageData.redeemedCount} / {resolvedPackageData.totalCount} Redeemed
+                  {roleScopedRedeem.visibleItems.filter((i) => i.isRedeemed).length} /{' '}
+                  {roleScopedRedeem.visibleItems.length} Redeemed
                 </span>
               </div>
 
-              <div className="divide-y divide-slate-200">
-                {resolvedPackageData.bundledItems.map((item) => {
-                  const isProcessing = processingId === item.id;
-                  return (
-                    <div
-                      key={item.id}
-                      className={`p-4 sm:px-5 flex items-center justify-between gap-3 transition-colors ${
-                        item.isRedeemed ? 'bg-slate-50/70' : 'bg-white hover:bg-slate-50/50'
-                      }`}
-                    >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <div
-                          className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 mt-0.5 ${
-                            item.isRedeemed
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-teal-50 text-[#0F766E] border border-teal-200'
-                          }`}
-                        >
-                          {item.isRedeemed ? <Check className="w-3.5 h-3.5" /> : '•'}
-                        </div>
-                        <div className="min-w-0">
+              {roleScopedRedeem.visibleItems.length === 0 ? (
+                <div className="p-8 text-center space-y-1.5">
+                  <p className="text-sm font-semibold text-slate-800">
+                    No {roleCategoryModule?.label} items included on this wristband.
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Switch to Purchase to sell {roleCategoryModule?.label} add-ons using Band Points.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200">
+                  {roleScopedRedeem.visibleItems.map((item) => {
+                    const isProcessing = processingId === item.id;
+                    const catMeta = CATEGORY_MODULE_BY_KEY[item.categoryKey];
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-4 sm:px-5 flex items-center justify-between gap-3 transition-colors ${
+                          item.isRedeemed ? 'bg-slate-50/70' : 'bg-white hover:bg-slate-50/50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
                           <div
-                            className={`text-sm sm:text-base font-semibold ${
-                              item.isRedeemed ? 'text-slate-500 line-through' : 'text-slate-900'
+                            className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 relative ${
+                              item.isRedeemed
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : ITEM_ICON_BOX_CLASS[item.categoryKey]
                             }`}
                           >
-                            {item.label}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-500">
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium text-[11px]">
-                              {item.category}
-                            </span>
-                            {item.isRedeemed && item.redeemedAt && (
-                              <span className="text-emerald-700 font-medium tabular-nums">
-                                Redeemed at{' '}
-                                {new Date(item.redeemedAt).toLocaleTimeString([], {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
+                            <ItemDomainIcon
+                              iconKey={item.iconKey}
+                              reiconName={item.reiconName}
+                              customIconSvg={item.customIconSvg}
+                              className="w-5 h-5"
+                            />
+                            {item.isRedeemed && (
+                              <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center ring-2 ring-white">
+                                <Check className="w-2.5 h-2.5" />
                               </span>
                             )}
                           </div>
+                          <div className="min-w-0">
+                            <div
+                              className={`text-sm sm:text-base font-semibold ${
+                                item.isRedeemed ? 'text-slate-500 line-through' : 'text-slate-900'
+                              }`}
+                            >
+                              {item.label}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-500">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium text-[11px]">
+                                {catMeta.label}
+                              </span>
+                              {item.isRedeemed && item.redeemedAt && (
+                                <span className="text-emerald-700 font-medium tabular-nums">
+                                  Redeemed at{' '}
+                                  {new Date(item.redeemedAt).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0">
+                          {item.isRedeemed ? (
+                            <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Redeemed
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleRedeemBundledItem(item)}
+                              disabled={isProcessing}
+                              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isProcessing ? (
+                                <>
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  <span>Redeeming...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2 className="w-4 h-4" />
+                                  <span>Redeem</span>
+                                </>
+                              )}
+                            </button>
+                          )}
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
+              )}
 
-                      <div className="shrink-0">
-                        {item.isRedeemed ? (
-                          <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Redeemed
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleRedeemBundledItem(item)}
-                            disabled={isProcessing}
-                            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            {isProcessing ? (
-                              <>
-                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                <span>Redeeming...</span>
-                              </>
-                            ) : (
-                              <>
-                                <CheckCircle2 className="w-4 h-4" />
-                                <span>Redeem</span>
-                              </>
-                            )}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+              {roleCategoryModule && roleScopedRedeem.otherCounterItems.length > 0 && (
+                <div className="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700">Other counter items on this band: </span>
+                  {roleScopedRedeem.otherCounterItems
+                    .map((i) => `${i.label} (${CATEGORY_MODULE_BY_KEY[i.categoryKey].label})`)
+                    .join(' · ')}
+                </div>
+              )}
             </div>
           )}
 
@@ -1573,10 +1854,14 @@ export default function RedeemTopUpStation({
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                   <div>
                     <h3 className="text-base font-bold text-slate-900">
-                      Available Products (Published Rate)
+                      {roleCategoryModule
+                        ? `${roleCategoryModule.fullTitle} Products (Published Rate)`
+                        : 'Available Products (Published Rate)'}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Select products by category and process purchase using guest Band Points.
+                      {roleCategoryModule
+                        ? `Showing ${roleCategoryModule.label} products for your counter. Pay using guest Band Points.`
+                        : 'Select products by category and process purchase using guest Band Points.'}
                     </p>
                   </div>
                   <div className="relative w-full sm:w-60">
@@ -1591,33 +1876,35 @@ export default function RedeemTopUpStation({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory('ALL')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition-colors cursor-pointer ${
-                      selectedCategory === 'ALL'
-                        ? 'bg-[#0F766E] text-white'
-                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                    }`}
-                  >
-                    All Categories
-                  </button>
-                  {CATEGORY_ORDER.map((cat) => (
+                {!roleCategoryModule && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                     <button
-                      key={cat}
                       type="button"
-                      onClick={() => setSelectedCategory(cat)}
+                      onClick={() => setSelectedCategory('ALL')}
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition-colors cursor-pointer ${
-                        selectedCategory === cat
+                        selectedCategory === 'ALL'
                           ? 'bg-[#0F766E] text-white'
                           : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                       }`}
                     >
-                      {cat}
+                      All Categories
                     </button>
-                  ))}
-                </div>
+                    {CATEGORY_ORDER.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSelectedCategory(cat)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+                          selectedCategory === cat
+                            ? 'bg-[#0F766E] text-white'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {cartSummary.totalItems > 0 && (
@@ -1775,18 +2062,32 @@ export default function RedeemTopUpStation({
                                 qty > 0 ? 'bg-teal-50/40' : 'hover:bg-slate-50/60'
                               }`}
                             >
-                              <div className="min-w-0">
-                                <div className="text-xs sm:text-sm font-semibold text-slate-900">
-                                  {prod.name}
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div
+                                  className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                                    ITEM_ICON_BOX_CLASS[prod.categoryKey || 'tour']
+                                  }`}
+                                >
+                                  <ItemDomainIcon
+                                    iconKey={prod.iconKey || 'tour'}
+                                    reiconName={prod.reiconName}
+                                    customIconSvg={prod.customIconSvg}
+                                    className="w-5 h-5"
+                                  />
                                 </div>
-                                <div className="flex flex-wrap items-center gap-2 mt-1 text-xs tabular-nums">
-                                  <span className="font-bold text-slate-800">
-                                    Published Rate: Rp {publishedRateIdr.toLocaleString('id-ID')}
-                                  </span>
-                                  <span className="text-slate-300">•</span>
-                                  <span className="px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 font-bold text-[11px]">
-                                    {ptsCost.toLocaleString()} Pts
-                                  </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                                    {prod.name}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 mt-1 text-xs tabular-nums">
+                                    <span className="font-bold text-slate-800">
+                                      Published Rate: Rp {publishedRateIdr.toLocaleString('id-ID')}
+                                    </span>
+                                    <span className="text-slate-300">•</span>
+                                    <span className="px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 font-bold text-[11px]">
+                                      {ptsCost.toLocaleString()} Pts
+                                    </span>
+                                  </div>
                                 </div>
                               </div>
 

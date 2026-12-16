@@ -30,7 +30,10 @@ export default function Overview() {
 
   useEffect(() => {
     async function fetchData() {
-      if (!user) return;
+      if (!user) {
+        setLoading(false);
+        return;
+      }
       
       try {
         setLoading(true);

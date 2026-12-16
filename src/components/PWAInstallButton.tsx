@@ -7,12 +7,14 @@ interface PWAInstallButtonProps {
   className?: string;
   compact?: boolean;
   showGuideFallback?: boolean;
+  appName?: string;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   className,
   compact = false,
   showGuideFallback = false,
+  appName = 'Caspla Redeem & POS',
 }) => {
   const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
   const [showGuideModal, setShowGuideModal] = useState(false);
@@ -48,7 +50,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           type="button"
           onClick={() => setShowGuideModal(true)}
           className={cn(
-            'inline-flex items-center gap-1.5 rounded-lg border border-brand-border bg-brand-soft hover:bg-orange-100/70 text-primary-hover font-semibold transition-colors cursor-pointer shrink-0',
+            'inline-flex items-center gap-1.5 rounded-lg border border-brand-border bg-brand-soft hover:bg-[#CCFBF1] text-primary-hover font-semibold transition-colors cursor-pointer shrink-0',
             compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-xs',
             className
           )}
@@ -63,19 +65,19 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             onClick={() => setShowGuideModal(false)}
           >
             <div
-              className="w-full max-w-sm rounded-xl bg-white border border-slate-200 p-5 shadow-xl space-y-4 text-left"
+              className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 p-5 shadow-xl space-y-4 text-left text-slate-900"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <img
                     src="/pwa-192x192.png"
-                    alt="Caspla NFC"
+                    alt={appName}
                     className="h-10 w-10 rounded-lg border border-slate-200 shrink-0"
                   />
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">
-                      Install Caspla NFC Studio
+                      Install {appName}
                     </h3>
                     <p className="text-xs text-slate-500">
                       {isIOS
@@ -90,7 +92,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   type="button"
                   onClick={() => setShowGuideModal(false)}
                   aria-label="Close install guide"
-                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>

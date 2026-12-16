@@ -72,7 +72,10 @@ export default function Bookings() {
 
   useEffect(() => {
     async function fetchBookings() {
-      if (!user) return;
+      if (!user) {
+        setLoading(false);
+        return;
+      }
       
       try {
         setLoading(true);
@@ -83,42 +86,30 @@ export default function Bookings() {
           orderBy('createdAt', 'desc')
         );
         
-        // 2. Fetch by email (guest bookings with same email)
+        // 2. Fetch by email / userId with individual fallbacks
         const normalizedEmail = user.email?.toLowerCase();
         const rawEmail = user.email;
 
-        const queries = [
-          getDocs(query(collection(db, 'bookings'), where('userId', '==', user.uid))),
-          getDocs(query(collection(db, 'bookings'), where('customerData.email', '==', normalizedEmail)))
-        ];
+        const allBookingsMap = new Map<string, Booking>();
 
-        if (rawEmail && rawEmail !== normalizedEmail) {
-          queries.push(getDocs(query(collection(db, 'bookings'), where('customerData.email', '==', rawEmail))));
-        }
-
-        // Also try capitalized version (e.g. Kadek@gmail.com)
-        if (normalizedEmail && normalizedEmail.includes('@')) {
-          const parts = normalizedEmail.split('@');
-          const capitalized = parts[0].charAt(0).toUpperCase() + parts[0].slice(1) + '@' + parts[1];
-          if (capitalized !== normalizedEmail && capitalized !== rawEmail) {
-            queries.push(getDocs(query(collection(db, 'bookings'), where('customerData.email', '==', capitalized))));
+        const fetchQuery = async (q: any) => {
+          try {
+            const snap = await getDocs(q);
+            snap.docs.forEach(docSnap => {
+              allBookingsMap.set(docSnap.id, { id: docSnap.id, ...(docSnap.data() as any) } as Booking);
+            });
+          } catch (qErr) {
+            console.warn("Subquery fetch warning:", qErr);
           }
-        }
+        };
 
-        const snapshots = await Promise.all(queries);
-        
-        let allBookings: Booking[] = [];
-        snapshots.forEach(snap => {
-          const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Booking));
-          allBookings = [...allBookings, ...docs];
-        });
-        
-        // Deduplicate by ID
-        const combinedMap = new Map<string, Booking>();
-        allBookings.forEach(b => {
-          combinedMap.set(b.id, b);
-        });
-        const combined = Array.from(combinedMap.values());
+        await Promise.all([
+          fetchQuery(query(collection(db, 'bookings'), where('userId', '==', user.uid))),
+          normalizedEmail ? fetchQuery(query(collection(db, 'bookings'), where('customerData.email', '==', normalizedEmail))) : Promise.resolve(),
+          rawEmail && rawEmail !== normalizedEmail ? fetchQuery(query(collection(db, 'bookings'), where('customerData.email', '==', rawEmail))) : Promise.resolve(),
+        ]);
+
+        const combined = Array.from(allBookingsMap.values());
         
         // Sort by createdAt desc
         combined.sort((a, b) => {
@@ -131,18 +122,22 @@ export default function Bookings() {
 
         // Fetch tour details for slugs
         if (combined.length > 0) {
-          const tourIds = Array.from(new Set(combined.map(b => b.tourId)));
+          const tourIds = Array.from(new Set(combined.map(b => b.tourId).filter(Boolean)));
           const tourMap: Record<string, Tour> = {};
           
           // Fetch in chunks of 10
           for (let i = 0; i < tourIds.length; i += 10) {
             const chunk = tourIds.slice(i, i + 10);
-            const tourQ = query(collection(db, 'tours'), where(documentId(), 'in', chunk));
-            const tourSnap = await getDocs(tourQ);
-            tourSnap.docs.forEach(doc => {
-              const data = doc.data() as Tour;
-              tourMap[doc.id] = { id: doc.id, ...data };
-            });
+            try {
+              const tourQ = query(collection(db, 'tours'), where(documentId(), 'in', chunk));
+              const tourSnap = await getDocs(tourQ);
+              tourSnap.docs.forEach(doc => {
+                const data = doc.data() as Tour;
+                tourMap[doc.id] = { id: doc.id, ...data };
+              });
+            } catch (tourErr) {
+              console.error("Error fetching tour chunk:", tourErr);
+            }
           }
           setTours(tourMap);
         }
@@ -156,12 +151,14 @@ export default function Bookings() {
   }, [user]);
 
   const filteredBookings = bookings.filter(booking => {
-    const matchesSearch = booking.tourTitle.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          booking.id.toLowerCase().includes(searchTerm.toLowerCase());
+    const title = (booking.tourTitle || '').toLowerCase();
+    const idStr = (booking.id || '').toLowerCase();
+    const matchesSearch = title.includes(searchTerm.toLowerCase()) || 
+                          idStr.includes(searchTerm.toLowerCase());
     
     if (filter === 'All') return matchesSearch;
     
-    const bookingDate = new Date(booking.date);
+    const bookingDate = booking.date ? new Date(booking.date) : new Date();
     const now = new Date();
     
     if (filter === 'Upcoming') return matchesSearch && booking.status === 'confirmed' && bookingDate >= now;
@@ -172,7 +169,7 @@ export default function Bookings() {
   });
 
   const getStatusStyles = (status: string, date: string) => {
-    const bookingDate = new Date(date);
+    const bookingDate = date ? new Date(date) : new Date();
     const now = new Date();
 
     if (status === 'cancelled') return { label: 'Cancelled', icon: XCircle, className: 'bg-red-50 text-red-700 border border-red-200' };
@@ -466,11 +463,11 @@ export default function Bookings() {
           filteredBookings.map((booking) => {
             const status = getStatusStyles(booking.status, booking.date);
             const tour = tours[booking.tourId];
-            const isCompleted = new Date(booking.date) < new Date() && booking.status === 'confirmed';
+            const isCompleted = booking.date ? new Date(booking.date) < new Date() && booking.status === 'confirmed' : false;
 
             return (
               <motion.div
-                key={booking.id}
+                key={booking.id || Math.random()}
                 layout
                 initial={{ opacity: 0, scale: 0.99 }}
                 animate={{ opacity: 1, scale: 1 }}
@@ -480,7 +477,7 @@ export default function Bookings() {
                   <div className="w-full md:w-64 h-48 md:h-auto bg-slate-100 relative overflow-hidden shrink-0">
                     <img 
                       src={tour?.featuredImage || `https://images.unsplash.com/photo-1537996194471-e657df975ab4?auto=format&fit=crop&q=80&w=800`} 
-                      alt={booking.tourTitle}
+                      alt={booking.tourTitle || 'Tour'}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     />
                     <div className="absolute top-3 left-3">
@@ -495,7 +492,7 @@ export default function Bookings() {
                     <div className="flex justify-between items-start gap-4 mb-4">
                       <div>
                         <div className="flex items-center gap-2 mb-1">
-                           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider font-mono">Booking ID: {booking.id.slice(0, 8)}</span>
+                           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider font-mono">Booking ID: {(booking.id || '').slice(0, 8)}</span>
                         </div>
                         {tour ? (
                           <Link to={`/tour/${tour.slug || tour.id}`} className="block group/title">
@@ -523,14 +520,18 @@ export default function Bookings() {
                         <Calendar className="h-4 w-4 text-slate-400 shrink-0" />
                         <div>
                           <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider leading-none mb-1">Date</p>
-                          <p className="text-sm font-semibold text-slate-900 tabular-nums">{new Date(booking.date).toLocaleDateString('default', { month: 'short', day: 'numeric', year: 'numeric' })}</p>
+                          <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                            {booking.date ? new Date(booking.date).toLocaleDateString('default', { month: 'short', day: 'numeric', year: 'numeric' }) : 'TBD'}
+                          </p>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
                         <Users className="h-4 w-4 text-slate-400 shrink-0" />
                         <div>
                           <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider leading-none mb-1">Guests</p>
-                          <p className="text-sm font-semibold text-slate-900 tabular-nums">{booking.participants.adults + booking.participants.children} Persons</p>
+                          <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                            {(booking.participants?.adults || 1) + (booking.participants?.children || 0)} Persons
+                          </p>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -544,7 +545,7 @@ export default function Bookings() {
                         <DollarSign className="h-4 w-4 text-slate-400 shrink-0" />
                         <div>
                           <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider leading-none mb-1">Total</p>
-                          <p className="text-sm font-bold text-slate-900 tabular-nums">${booking.totalAmount}</p>
+                          <p className="text-sm font-bold text-slate-900 tabular-nums">${booking.totalAmount || 0}</p>
                         </div>
                       </div>
                     </div>
@@ -657,15 +658,17 @@ export default function Bookings() {
                     <div>
                       <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">Traveler Details</h4>
                       <div className="space-y-1">
-                        <p className="text-sm font-semibold text-slate-900">{selectedBooking.customerData.fullName}</p>
-                        <p className="text-sm text-slate-500">{selectedBooking.customerData.email}</p>
-                        <p className="text-sm text-slate-500">{selectedBooking.customerData.phone}</p>
+                        <p className="text-sm font-semibold text-slate-900">{selectedBooking.customerData?.fullName || 'Guest'}</p>
+                        <p className="text-sm text-slate-500">{selectedBooking.customerData?.email || 'No email provided'}</p>
+                        <p className="text-sm text-slate-500">{selectedBooking.customerData?.phone || 'No phone provided'}</p>
                       </div>
                     </div>
                     <div>
                       <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">Selection</h4>
-                      <p className="text-sm font-semibold text-slate-900">{selectedBooking.packageName}</p>
-                      <p className="text-sm text-slate-500 mt-0.5 tabular-nums">{selectedBooking.participants.adults} Adults, {selectedBooking.participants.children} Children</p>
+                      <p className="text-sm font-semibold text-slate-900">{selectedBooking.packageName || 'Standard Package'}</p>
+                      <p className="text-sm text-slate-500 mt-0.5 tabular-nums">
+                        {selectedBooking.participants?.adults || 1} Adults, {selectedBooking.participants?.children || 0} Children
+                      </p>
                       {selectedBooking.selectedTransport && (
                         <div className="mt-3 p-3 bg-brand-soft rounded-lg border border-brand-border space-y-1">
                           <span className="text-[10px] font-semibold uppercase text-primary-hover block">Transportation Chosen</span>
@@ -688,7 +691,7 @@ export default function Bookings() {
                   <div className="space-y-5">
                     <div>
                       <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">Extras & Add-ons</h4>
-                      {selectedBooking.selectedAddOns.length > 0 ? (
+                      {selectedBooking.selectedAddOns && selectedBooking.selectedAddOns.length > 0 ? (
                         <div className="space-y-2">
                           {selectedBooking.selectedAddOns.map(addon => (
                             <div key={addon.id} className="flex justify-between text-sm">

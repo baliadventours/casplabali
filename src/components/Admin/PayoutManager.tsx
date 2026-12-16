@@ -422,6 +422,14 @@ export default function PayoutManager({
       const bookingFullyPaid =
         (b as any).agentPayoutStatus === 'paid' || b.payoutStatus === 'paid';
 
+      if (
+        b.agentContractMode === 'net_rate' ||
+        b.agentCommissionStatus === 'none' ||
+        b.agentCommissionStatus === 'deducted_on_invoice'
+      ) {
+        return;
+      }
+
       slots.forEach((slot) => {
         const share = calculateBandRevenueShare(b, {
           slotIndex: slot.slotIndex,
@@ -433,7 +441,7 @@ export default function PayoutManager({
         });
 
         const commIDR = share.bandCommIDR;
-        if (commIDR <= 0 && !b.agentName) return;
+        if (commIDR <= 0) return;
 
         const rec = evaluateBandRecognition(b, slot);
         const billKey = `bill_comm_${share.bandBookingId}`;
