@@ -212,20 +212,6 @@ export function useEntityDirectory(opts: UseEntityDirectoryOptions) {
 
   const suppliers = useMemo<DirectorySupplier[]>(() => {
     const map = new Map<string, DirectorySupplier>();
-    users
-      .filter((u) => u.role === 'supplier')
-      .forEach((u) => {
-        const name = (u.companyName || u.displayName || u.email || '').trim();
-        if (!name) return;
-        map.set(name.toLowerCase(), {
-          id: u.uid,
-          name,
-          companyName: u.companyName,
-          email: u.publicEmail || u.email,
-          phone: u.phoneNumber,
-          source: 'user',
-        });
-      });
 
     tours.forEach((t) => {
       const name = String(t.supplierName || '').trim();

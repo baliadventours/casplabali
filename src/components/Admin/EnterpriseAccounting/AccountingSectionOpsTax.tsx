@@ -72,6 +72,7 @@ export interface OpsTaxSectionProps {
     nfcLiabilityIDR: number;
   };
   canDirectDelete: boolean;
+  isSuperAdmin?: boolean;
   onDeleteRecord?: (targetCollection: string, targetId: string, targetLabel: string) => void;
   onRequestDelete?: (target: DeleteRequestTarget) => void;
   currentUserProfile?: UserProfile | null;
@@ -91,6 +92,7 @@ export default function AccountingSectionOpsTax({
   settings,
   financialTotals,
   canDirectDelete,
+  isSuperAdmin = false,
   onDeleteRecord,
   onRequestDelete,
   currentUserProfile,
@@ -1325,7 +1327,7 @@ export default function AccountingSectionOpsTax({
         </form>
       )}
 
-      {setTab === 'company' && canDirectDelete && onOpenResetModal && (
+      {setTab === 'company' && isSuperAdmin && onOpenResetModal && (
         <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-6 max-w-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h4 className="text-sm font-bold text-rose-950">Clean Up All Accounting Data to Rp 0</h4>

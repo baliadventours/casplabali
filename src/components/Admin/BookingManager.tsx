@@ -105,10 +105,19 @@ export default function BookingManager({
 }: BookingManagerProps) {
   const resolvedRole: NormalizedRole =
     effectiveRole || normalizeRole(currentUserProfile?.role, currentUserProfile?.email);
-  const isFieldRedeemOnly = resolvedRole === 'field' || resolvedRole === 'tour_operation';
+  const isCategoryRedeemStaff =
+    resolvedRole === 'boat_staff' ||
+    resolvedRole === 'watersport_staff' ||
+    resolvedRole === 'fnb_staff' ||
+    resolvedRole === 'tour_staff';
   const canRedeemHere = canRedeemBand(resolvedRole);
-  const canWriteOrBook = !isFieldRedeemOnly && resolvedRole !== 'accounting' && resolvedRole !== 'counter';
-  const allowDirectDelete = canDirectDelete(resolvedRole);
+  const canWriteOrBook =
+    !isCategoryRedeemStaff &&
+    resolvedRole !== 'accounting' &&
+    resolvedRole !== 'counter' &&
+    resolvedRole !== 'agent';
+  const allowDirectDelete =
+    canDirectDelete(resolvedRole, currentUserProfile?.email) || resolvedRole === 'reservation';
 
   // Line 1 Display mode: List (default) | Card | Calendar
   const [viewMode, setViewMode] = useState<'cards' | 'list' | 'daily' | 'calendar'>(() => {
@@ -250,13 +259,10 @@ export default function BookingManager({
     return () => window.removeEventListener('site-currency-changed', onCurrChange);
   }, []);
 
-  // Guides scoped by supplier permission rules
+  // Guides list
   const guides = useMemo(() => {
-    if (currentUserProfile?.role === 'supplier') {
-      return allGuides.filter(g => g.supplierId === currentUserProfile.uid);
-    }
     return allGuides;
-  }, [allGuides, currentUserProfile]);
+  }, [allGuides]);
 
   // Dynamically compile available tours list from bookings list + prop tours list
   const tourOptions = useMemo(() => {
@@ -311,8 +317,8 @@ export default function BookingManager({
 
     return bookings
       .filter(b => {
-        if (currentUserProfile?.role === 'supplier' || resolvedRole === 'supplier') {
-          return b.supplierId === currentUserProfile?.uid;
+        if (resolvedRole === 'agent' && currentUserProfile?.uid) {
+          return b.userId === currentUserProfile.uid || b.agentId === currentUserProfile.uid;
         }
         return true;
       })
@@ -652,8 +658,8 @@ export default function BookingManager({
 
     const activeScoped = bookings.filter((b) => {
       if (b.status === 'cancelled') return false;
-      if (currentUserProfile?.role === 'supplier' || resolvedRole === 'supplier') {
-        return b.supplierId === currentUserProfile?.uid;
+      if (resolvedRole === 'agent' && currentUserProfile?.uid) {
+        return b.userId === currentUserProfile.uid || b.agentId === currentUserProfile.uid;
       }
       return true;
     });
@@ -1227,8 +1233,8 @@ export default function BookingManager({
   const targetDailyBookings = useMemo(() => {
     return bookings
       .filter(b => {
-        if (currentUserProfile?.role === 'supplier') {
-          return b.supplierId === currentUserProfile.uid;
+        if (resolvedRole === 'agent' && currentUserProfile?.uid) {
+          return b.userId === currentUserProfile.uid || b.agentId === currentUserProfile.uid;
         }
         return true;
       })
@@ -1335,8 +1341,8 @@ export default function BookingManager({
     const dayStr = format(day, "yyyy-MM-dd");
     return bookings
       .filter(b => {
-        if (currentUserProfile?.role === "supplier") {
-          return b.supplierId === currentUserProfile.uid;
+        if (currentUserProfile?.role === "agent") {
+          return b.userId === currentUserProfile.uid || b.agentId === currentUserProfile.uid;
         }
         return true;
       })

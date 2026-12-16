@@ -323,17 +323,12 @@ export default function InventoryManager({
   const currencySymbol = useMemo(() => getCurrencySymbol(), [currencyTick]);
 
   useEffect(() => {
-    const isSupplier = currentUserProfile?.role === 'supplier';
     const unsubs = [
       onSnapshot(
         collection(db, 'tours'),
         (snap) => {
           const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Tour));
-          setTours(
-            isSupplier && currentUserProfile?.uid
-              ? docs.filter((t) => t.supplierId === currentUserProfile.uid)
-              : docs
-          );
+          setTours(docs);
         },
         (err) => console.warn('[InventoryManager] tours listener warning:', err)
       ),
@@ -681,16 +676,8 @@ export default function InventoryManager({
           ? currentItem.transports
           : [];
 
-      const isSupplier = currentUserProfile?.role === 'supplier';
       const rawData: Record<string, any> = {
         ...currentItem,
-        ...(colName === 'tours' && isSupplier && currentUserProfile
-          ? {
-              supplierId: currentUserProfile.uid,
-              supplierName: currentUserProfile.companyName || currentUserProfile.displayName,
-              supplierEmail: currentUserProfile.email,
-            }
-          : {}),
         ...(colName === 'tours'
           ? {
               addOnIds: selectedAddOnIds,
@@ -1252,7 +1239,7 @@ export default function InventoryManager({
                           </select>
                         </div>
                       )}
-                      {currentUserProfile?.role !== 'supplier' && suppliers.length > 0 && (
+                      {suppliers.length > 0 && (
                         <div className="space-y-1.5">
                           <label className="text-xs font-medium text-slate-700">Assigned Supplier (Optional)</label>
                           <select

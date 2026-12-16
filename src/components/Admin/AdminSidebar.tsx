@@ -23,10 +23,12 @@ import {
   Receipt,
   ScanLine,
   Settings,
+  ShieldCheck,
   Ship,
   ShoppingCart,
   SlidersHorizontal,
   Truck,
+  Users,
   UtensilsCrossed,
   Wallet,
   Waves,
@@ -138,6 +140,7 @@ export default function AdminSidebar({
       activeMenu === 'plugin-accounting' ||
       resolvedEffectiveRole === 'accounting'
   );
+  const [userMgmtExpanded, setUserMgmtExpanded] = useState<boolean>(true);
 
   useEffect(() => {
     if (
@@ -146,6 +149,18 @@ export default function AdminSidebar({
       resolvedEffectiveRole === 'accounting'
     ) {
       setAccountingExpanded(true);
+    }
+    if (
+      [
+        'users',
+        'users-admins',
+        'users-customers',
+        'users-agents',
+        'users-suppliers',
+        'access-roles',
+      ].includes(activeMenu)
+    ) {
+      setUserMgmtExpanded(true);
     }
   }, [activeMenu, resolvedEffectiveRole]);
 
@@ -166,12 +181,11 @@ export default function AdminSidebar({
       role === 'tour_staff' ||
       role === 'watersport_staff' ||
       role === 'boat_staff' ||
-      role === 'fnb_staff' ||
-      role === 'package_staff';
+      role === 'fnb_staff';
 
     // 1. Overview (Advanced business summary)
     const overviewItem: FlatNavItem | null =
-      !isCategoryStaff && role !== 'field' && role !== 'operator' && role !== 'counter' && allow('dashboard')
+      !isCategoryStaff && role !== 'counter' && allow('dashboard')
         ? {
             id: 'dashboard',
             label: 'Overview',
@@ -180,12 +194,12 @@ export default function AdminSidebar({
           }
         : null;
 
-    // 2. Operation: Booking, Wristband, Agent
+    // 2. Operation: Booking, Wristband, Agent / Payouts
     const operationItems: FlatNavItem[] = [];
     if (allow('bookings')) {
       operationItems.push({
         id: 'bookings',
-        label: 'Booking',
+        label: role === 'agent' ? 'My Bookings' : 'Booking',
         icon: CalendarCheck,
         count: pendingBookingsCount > 0 ? pendingBookingsCount : undefined,
         matchIds: ['bookings', 'import-bookings', 'nfc-write', 'schedule', 'live-inventory'],
@@ -199,16 +213,23 @@ export default function AdminSidebar({
         matchIds: ['nfc-bands', 'nfc-activity', 'plugin-rfid'],
       });
     }
-    if ((allow('agents') || allow('payouts')) && role !== 'agent' && role !== 'supplier') {
+    if ((allow('agents') || allow('payouts')) && role !== 'agent') {
       operationItems.push({
         id: 'agents',
         label: 'Agent',
         icon: HandCoins,
         matchIds: ['agents', 'payouts', 'users-agents'],
       });
+    } else if (role === 'agent' && allow('payouts')) {
+      operationItems.push({
+        id: 'payouts',
+        label: 'Payouts',
+        icon: HandCoins,
+        matchIds: ['payouts'],
+      });
     }
 
-    // 3. Products: Package, Tour, Boat, Watersport, F&B
+    // 3. Products: Tour, Boat, Watersport, F&B (+ Restaurant Order hub for F&B)
     const allProductItems: FlatNavItem[] = [
       {
         id: 'module-package',
@@ -242,23 +263,31 @@ export default function AdminSidebar({
       },
     ];
     const productItems = allProductItems.filter((item) => allow(item.id));
+    if (role === 'fnb_staff' && allow('restaurant-fnb')) {
+      productItems.push({
+        id: 'restaurant-fnb',
+        label: 'Restaurant F&B',
+        icon: UtensilsCrossed,
+        matchIds: ['restaurant-fnb'],
+      });
+    }
 
     // 4. Accounting (10 modules)
     const showAccounting = allow('acc-dashboard') || allow('plugin-accounting');
 
     // 5. Point of Sales & Band Scanner
     const posItem: FlatNavItem | null =
-      allow('plugin-pos') && role !== 'accounting' && role !== 'band_admin'
+      allow('plugin-pos') && role !== 'accounting'
         ? {
             id: 'plugin-pos',
-            label: 'Point of Sales',
+            label: role === 'fnb_staff' ? 'Restaurant POS' : 'Point of Sales',
             icon: ShoppingCart,
             matchIds: ['plugin-pos'],
           }
         : null;
 
     const bandScannerItem: FlatNavItem | null =
-      allow('nfc-station') && role !== 'accounting' && role !== 'band_admin'
+      allow('nfc-station') && role !== 'accounting'
         ? {
             id: 'nfc-station',
             label: 'Band Scanner',
@@ -267,7 +296,26 @@ export default function AdminSidebar({
           }
         : null;
 
-    // 6. Setting (consolidated workspace for Boss/Manager)
+    // 6. User Management (User List with filter + Role Management)
+    const userManagementItems: FlatNavItem[] = [];
+    if (allow('users-admins')) {
+      userManagementItems.push({
+        id: 'users-admins',
+        label: 'User List',
+        icon: Users,
+        matchIds: ['users', 'users-admins', 'users-customers', 'users-agents', 'users-suppliers'],
+      });
+    }
+    if (allow('access-roles')) {
+      userManagementItems.push({
+        id: 'access-roles',
+        label: 'Role Management',
+        icon: ShieldCheck,
+        matchIds: ['access-roles'],
+      });
+    }
+
+    // 7. Setting (consolidated workspace for Super Admin / Manager)
     const settingItem: FlatNavItem | null = allow('general-settings')
       ? {
           id: 'general-settings',
@@ -281,8 +329,6 @@ export default function AdminSidebar({
             'plugin-marketplace',
             'enterprise-plugins',
             'backup',
-            'users-admins',
-            'access-roles',
             'system-logs',
             'blog',
             'pages',
@@ -300,6 +346,7 @@ export default function AdminSidebar({
       showAccounting,
       posItem,
       bandScannerItem,
+      userManagementItems,
       settingItem,
     };
   }, [resolvedEffectiveRole, emailForRoleCheck, pendingBookingsCount]);
@@ -653,13 +700,72 @@ export default function AdminSidebar({
             </>
           )}
 
-          {/* 6. BAND SCANNER & SETTING */}
-          {(sections.bandScannerItem || sections.settingItem) && (
+          {/* 6. BAND SCANNER */}
+          {sections.bandScannerItem && (
             <>
               {renderDivider()}
               <div className="space-y-0.5">
-                {sections.bandScannerItem && renderNavItem(sections.bandScannerItem)}
-                {sections.settingItem && renderNavItem(sections.settingItem)}
+                {renderNavItem(sections.bandScannerItem)}
+              </div>
+            </>
+          )}
+
+          {/* 7. USER MANAGEMENT (User List + Role Management) */}
+          {sections.userManagementItems.length > 0 && (
+            <>
+              {renderDivider()}
+              <div className="space-y-0.5">
+                {isSidebarOpen ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!userMgmtExpanded) {
+                          setUserMgmtExpanded(true);
+                          if (!sections.userManagementItems.some((item) => isNavItemActive(item))) {
+                            onSelectMenu(sections.userManagementItems[0].id, null);
+                          }
+                        } else {
+                          setUserMgmtExpanded(false);
+                        }
+                      }}
+                      className={cn(
+                        'w-full min-h-[36px] flex items-center justify-between px-3 py-1.5 rounded-xl text-[13px] font-bold uppercase tracking-wider transition-colors cursor-pointer',
+                        sections.userManagementItems.some((item) => isNavItemActive(item))
+                          ? 'text-[#0F766E]'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-[#EFECE6]/70'
+                      )}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Users className="h-4 w-4" />
+                        <span>User Management</span>
+                      </span>
+                      {userMgmtExpanded ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    {userMgmtExpanded && (
+                      <div className="pl-2 space-y-0.5 pt-0.5">
+                        {sections.userManagementItems.map((item) => renderNavItem(item, true))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  sections.userManagementItems.map((item) => renderNavItem(item))
+                )}
+              </div>
+            </>
+          )}
+
+          {/* 8. SETTING */}
+          {sections.settingItem && (
+            <>
+              {renderDivider()}
+              <div className="space-y-0.5">
+                {renderNavItem(sections.settingItem)}
               </div>
             </>
           )}

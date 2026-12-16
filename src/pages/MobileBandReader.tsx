@@ -238,6 +238,7 @@ export default function MobileBandReader() {
 
   const effectiveRole: NormalizedRole = normalizeRole(profile?.role, user?.email);
   const isRedeemOnly = isRedeemOnlyStaffRole(effectiveRole, user?.email);
+  const canUseTopUpTab = !isRedeemOnly && effectiveRole !== 'fnb_staff';
   const isStationAuthorized = Boolean(user && canUseRedeemPosPwa(profile?.role, user.email));
   const canSwitchCounter = !isRedeemOnly && isManagerOrBoss(effectiveRole, user?.email);
   const enforcePhysicalScanOnly = useMemo(
@@ -329,11 +330,13 @@ export default function MobileBandReader() {
       return;
     }
 
-    if (hasInitializedRoleTab) return;
-    if (effectiveRole === 'counter') {
+    if (!canUseTopUpTab && activeTab === 'topup') {
       setActiveTab('pos');
-    } else if (effectiveRole === 'field' || effectiveRole === 'operator') {
-      setActiveTab('redeem');
+    }
+
+    if (hasInitializedRoleTab) return;
+    if (effectiveRole === 'counter' || effectiveRole === 'fnb_staff') {
+      setActiveTab('pos');
     } else {
       setActiveTab('pos');
     }
@@ -341,6 +344,7 @@ export default function MobileBandReader() {
   }, [
     isStationAuthorized,
     isRedeemOnly,
+    canUseTopUpTab,
     activeTab,
     effectiveRole,
     hasInitializedRoleTab,
@@ -351,7 +355,11 @@ export default function MobileBandReader() {
   // Sync tab selection to URL query cleanly (blocked to 'redeem' for Redeem-Only staff)
   const selectTab = useCallback(
     (tab: PwaTabId) => {
-      const safeTab: PwaTabId = isRedeemOnly ? 'redeem' : tab;
+      const safeTab: PwaTabId = isRedeemOnly
+        ? 'redeem'
+        : !canUseTopUpTab && tab === 'topup'
+        ? 'pos'
+        : tab;
       setActiveTab(safeTab);
       const next = new URLSearchParams(searchParams);
       if (isRedeemOnly) {
@@ -361,7 +369,7 @@ export default function MobileBandReader() {
       }
       setSearchParams(next, { replace: true });
     },
-    [isRedeemOnly, searchParams, setSearchParams]
+    [isRedeemOnly, canUseTopUpTab, searchParams, setSearchParams]
   );
 
   // Strict counter scope from user role (e.g. watersport_staff -> watersport only, fnb_staff -> fnb only)
@@ -1871,23 +1879,27 @@ export default function MobileBandReader() {
 
                 {/* Quick Cross-Actions for this Band (Hidden for Redeem-Only Staff) */}
                 {!isRedeemOnly && (
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className={canUseTopUpTab ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}>
                     <button
                       type="button"
                       onClick={() => selectTab('pos')}
                       className="min-h-[44px] px-3 rounded-xl bg-white border border-[#E2E8F0] hover:border-[#0F766E] text-xs font-bold text-[#0F172A] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Store className="w-4 h-4 text-[#0F766E]" />
-                      <span>Buy Add-Ons (Pts)</span>
+                      <span>
+                        {effectiveRole === 'fnb_staff' ? 'Restaurant Order / POS' : 'Buy Add-Ons (Pts)'}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => selectTab('topup')}
-                      className="min-h-[44px] px-3 rounded-xl bg-white border border-[#E2E8F0] hover:border-[#0F766E] text-xs font-bold text-[#0F172A] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Wallet className="w-4 h-4 text-[#0F766E]" />
-                      <span>Top Up Points</span>
-                    </button>
+                    {canUseTopUpTab && (
+                      <button
+                        type="button"
+                        onClick={() => selectTab('topup')}
+                        className="min-h-[44px] px-3 rounded-xl bg-white border border-[#E2E8F0] hover:border-[#0F766E] text-xs font-bold text-[#0F172A] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Wallet className="w-4 h-4 text-[#0F766E]" />
+                        <span>Top Up Points</span>
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -2072,7 +2084,7 @@ export default function MobileBandReader() {
         {/* =============================================================== */}
         {/* TAB 3: WRISTBAND POINT TOP-UP & WALK-IN BAND ISSUANCE           */}
         {/* =============================================================== */}
-        {!isRedeemOnly && activeTab === 'topup' && (
+        {canUseTopUpTab && activeTab === 'topup' && (
           <RedeemTopUpTab
             attachedBand={attachedBand}
             staffEmail={user.email || ''}
@@ -2245,34 +2257,42 @@ export default function MobileBandReader() {
           aria-label="Redeem and POS Navigation"
           className="fixed bottom-3 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-40 pb-[env(safe-area-inset-bottom)]"
         >
-          <div className="bg-[#0F172A]/95 backdrop-blur-md text-white rounded-2xl shadow-xl shadow-slate-950/25 border border-white/10 p-1.5 grid grid-cols-4 gap-1">
+          <div
+            className={`bg-[#0F172A]/95 backdrop-blur-md text-white rounded-2xl shadow-xl shadow-slate-950/25 border border-white/10 p-1.5 grid gap-1 ${
+              canUseTopUpTab ? 'grid-cols-4' : 'grid-cols-3'
+            }`}
+          >
             {(
               [
                 {
-                  id: 'pos',
-                  label: 'POS',
+                  id: 'pos' as const,
+                  label: effectiveRole === 'fnb_staff' ? 'Resto POS' : 'POS',
                   icon: Store,
                   badge: cartSummary.itemCount > 0 ? String(cartSummary.itemCount) : null,
                 },
                 {
-                  id: 'redeem',
-                  label: 'Redeem',
+                  id: 'redeem' as const,
+                  label: effectiveRole === 'fnb_staff' ? 'Redeem F&B' : 'Redeem',
                   icon: ScanLine,
                   badge: attachedBand ? '✓' : null,
                 },
+                ...(canUseTopUpTab
+                  ? [
+                      {
+                        id: 'topup' as const,
+                        label: 'Top-Up',
+                        icon: Wallet,
+                        badge: null,
+                      },
+                    ]
+                  : []),
                 {
-                  id: 'topup',
-                  label: 'Top-Up',
-                  icon: Wallet,
-                  badge: null,
-                },
-                {
-                  id: 'activity',
+                  id: 'activity' as const,
                   label: 'Activity',
                   icon: Receipt,
                   badge: null,
                 },
-              ] as const
+              ]
             ).map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;

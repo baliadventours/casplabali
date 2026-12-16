@@ -22,14 +22,11 @@ import {
 export const STATION_PWA_ROLES = new Set<NormalizedRole>([
   'boss',
   'manager',
-  'field',
-  'operator',
   'counter',
   'boat_staff',
-  'tour_staff',
   'watersport_staff',
   'fnb_staff',
-  'package_staff',
+  'tour_staff',
 ]);
 
 export function canUseRedeemPosPwa(
@@ -138,24 +135,9 @@ export async function syncSignedInUserProfile(params: {
       if (preAssignedDoc) {
         migratedData = { ...(preAssignedDoc.data() as Record<string, any>) };
 
-        // Migrate any supplier/customer references in background safely
-        try {
-          if (migratedData.role === 'supplier') {
-            const toursSnap = await getDocs(
-              query(collection(db, 'tours'), where('supplierId', '==', preAssignedDoc.id))
-            );
-            for (const tDoc of toursSnap.docs) {
-              await updateDoc(doc(db, 'tours', tDoc.id), { supplierId: uid }).catch(() => {});
-            }
-            const supplierBookingsSnap = await getDocs(
-              query(collection(db, 'bookings'), where('supplierId', '==', preAssignedDoc.id))
-            );
-            for (const bDoc of supplierBookingsSnap.docs) {
-              await updateDoc(doc(db, 'bookings', bDoc.id), { supplierId: uid }).catch(() => {});
-            }
-          }
-        } catch {
-          // Non-blocking reference migration
+        // Migrate any historical bookings/tour references safely if needed
+        if (migratedData.role === 'supplier') {
+          migratedData.role = 'agent';
         }
 
         try {
@@ -249,10 +231,9 @@ export function resolveRoleDestination(params: {
   // If signing in from /redeem: keep station/POS roles on /redeem, redirect all others to their role workspace
   if (origin === 'redeem') {
     if (canUseRedeemPosPwa(norm, email)) {
-      if (norm === 'counter') return '/redeem?tab=pos';
+      if (norm === 'counter' || norm === 'fnb_staff') return '/redeem?tab=pos';
       return '/redeem';
     }
-    if (norm === 'supplier') return '/supplier';
     if (norm === 'agent') return '/agent';
     if (isStaffDashboardRole(norm, email)) {
       const defMenu = getDefaultMenuForRole(norm, email);
@@ -273,9 +254,7 @@ export function resolveRoleDestination(params: {
   }
 
   // Standard role-based landing route from /login
-  if (norm === 'counter') return '/redeem?tab=pos';
-  if (norm === 'field' || norm === 'operator') return '/redeem';
-  if (norm === 'supplier') return '/supplier';
+  if (norm === 'counter' || norm === 'fnb_staff') return '/redeem?tab=pos';
   if (norm === 'agent') return '/agent';
   if (isStaffDashboardRole(norm, email)) {
     const defMenu = getDefaultMenuForRole(norm, email);

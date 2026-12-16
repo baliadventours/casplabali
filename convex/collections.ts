@@ -157,17 +157,12 @@ export const STAFF_ROLES = new Set([
   'superadmin',
   'manager',
   'reservation',
-  'counter',
   'boat_staff',
-  'tour_staff',
   'watersport_staff',
   'fnb_staff',
-  'package_staff',
-  'field',
-  'operator',
+  'tour_staff',
   'accounting',
-  'tour_operation',
-  'band_admin',
+  'counter',
 ]);
 
 export const MANAGER_OR_BOSS_ROLES = new Set([

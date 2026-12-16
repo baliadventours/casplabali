@@ -484,23 +484,17 @@ export interface CasplaNfcTransaction {
 export type UserRole =
   | 'boss'
   | 'superadmin'
+  | 'admin'
   | 'manager'
   | 'reservation'
-  | 'accounting'
-  | 'field'
-  | 'operator'
-  | 'counter'
   | 'boat_staff'
-  | 'tour_staff'
   | 'watersport_staff'
   | 'fnb_staff'
-  | 'package_staff'
-  | 'band_admin'
-  | 'tour_operation'
-  | 'admin'
-  | 'customer'
-  | 'supplier'
-  | 'agent';
+  | 'tour_staff'
+  | 'accounting'
+  | 'counter'
+  | 'agent'
+  | 'customer';
 
 export interface SystemLogEntry {
   id: string;

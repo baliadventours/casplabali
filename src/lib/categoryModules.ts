@@ -12,7 +12,6 @@ export type CategoryMenuId =
   | 'module-fnb';
 
 export type CategoryStaffRole =
-  | 'package_staff'
   | 'tour_staff'
   | 'boat_staff'
   | 'watersport_staff'
@@ -108,8 +107,8 @@ export const CATEGORY_MODULES: CategoryModuleDefinition[] = [
   {
     key: 'package',
     menuId: 'module-package',
-    role: 'package_staff',
-    roleLabel: 'Package Staff',
+    role: 'tour_staff',
+    roleLabel: 'Tour Staff',
     label: 'Package',
     fullTitle: 'Products · Package',
     counterLabel: 'Tour Counter',
@@ -283,7 +282,6 @@ export const CATEGORY_MODULE_BY_MENU_ID: Record<CategoryMenuId, CategoryModuleDe
 };
 
 export const CATEGORY_MODULE_BY_ROLE: Partial<Record<UserRole, CategoryModuleDefinition>> = {
-  package_staff: CATEGORY_MODULES[1], // Counter scanner scopes Package staff to Tour/Package counter
   tour_staff: CATEGORY_MODULES[1],
   boat_staff: CATEGORY_MODULES[2],
   watersport_staff: CATEGORY_MODULES[3],
@@ -312,7 +310,6 @@ export function resolveCategoryMenuKey(menuId: string): CategoryModuleKey | null
 export function isCategoryStaffRole(role?: string | null): boolean {
   return (
     role === 'tour_staff' ||
-    role === 'package_staff' ||
     role === 'watersport_staff' ||
     role === 'boat_staff' ||
     role === 'fnb_staff'

@@ -39,9 +39,8 @@ interface StatsDashboardProps {
 }
 
 const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsDashboardProps) => {
-  const isSupplier = role === 'supplier';
   const isAgent = role === 'agent';
-  const isAdmin = role === 'admin';
+  const isAdmin = role === 'admin' || role === 'boss';
   const currency = getDefaultAccountingCurrency();
 
   const realBookings = useMemo(
@@ -52,7 +51,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
   // 1. Core aggregates (currency-normalized in IDR, excluding simulated & cancelled bookings)
   const totalRevenue = realBookings
     .filter((b) => (b.paymentStatus === 'paid' || b.status === 'confirmed' || b.status === 'completed') && b.status !== 'cancelled')
-    .reduce((acc, curr) => acc + toIDR(isSupplier ? curr.supplierEarnings || 0 : curr.totalAmount || 0), 0);
+    .reduce((acc, curr) => acc + toIDR(curr.totalAmount || 0), 0);
 
   const totalAgentEarnings = isAgent
     ? realBookings
@@ -67,7 +66,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
 
   const stats = [
     {
-      label: isSupplier ? 'Your Revenue' : isAgent ? 'Your Earnings' : 'Total Revenue',
+      label: isAgent ? 'Your Earnings' : 'Total Revenue',
       value: formatAccountingPrice(isAgent ? totalAgentEarnings : totalRevenue, currency),
       icon: DollarSign,
       iconBg: 'bg-brand-soft text-primary border border-brand-border',
@@ -94,19 +93,15 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
       description: 'Awaiting follow-up',
     },
     {
-      label: isSupplier ? 'Active Tours' : isAgent ? 'Gross Volume' : 'Registered Guests',
-      value: isSupplier
-        ? activeToursCount.toString()
-        : isAgent
+      label: isAgent ? 'Gross Volume' : 'Registered Guests',
+      value: isAgent
         ? formatAccountingPrice(totalRevenue, currency)
         : users.length.toString(),
-      icon: isSupplier ? Map : isAgent ? TrendingUp : Users,
+      icon: isAgent ? TrendingUp : Users,
       iconBg: 'bg-slate-100 text-slate-700 border border-slate-200',
       trend: '+5.1%',
       isUp: true,
-      description: isSupplier
-        ? 'Published in live catalog'
-        : isAgent
+      description: isAgent
         ? 'Total passenger value'
         : 'Customer & staff accounts',
     },
@@ -156,9 +151,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
       if (data[key] !== undefined) {
         if (isConfirmedOrPaid) {
           const rev = toIDR(
-            isSupplier
-              ? b.supplierEarnings || 0
-              : isAgent
+            isAgent
               ? b.agentCommissionAmount || b.agentDiscount || 0
               : b.totalAmount || 0
           );
@@ -175,7 +168,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
       revenue: val.revenue,
       bookings: val.bookingsCount,
     }));
-  }, [parsedBookings, isSupplier, isAgent]);
+  }, [parsedBookings, isAgent]);
 
   // 4. Tour Performance Leaderboard
   const leaderBoardTours = useMemo(() => {
@@ -191,9 +184,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
       }
       tourCounts[id].count += 1;
       const rev = toIDR(
-        isSupplier
-          ? b.supplierEarnings || 0
-          : isAgent
+        isAgent
           ? b.agentCommissionAmount || b.agentDiscount || 0
           : b.totalAmount || 0
       );
@@ -203,7 +194,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
     return Object.values(tourCounts)
       .sort((a, b) => b.count - a.count)
       .slice(0, 4);
-  }, [parsedBookings, isSupplier, isAgent]);
+  }, [parsedBookings, isAgent]);
 
   // 5. Booking Channel Distribution
   const channelData = useMemo(() => {
@@ -515,9 +506,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
                         <span className="text-xs font-bold text-primary">
                           {formatAccountingPrice(
                             toIDR(
-                              isSupplier
-                                ? b.supplierEarnings || 0
-                                : isAgent
+                              isAgent
                                 ? b.agentCommissionAmount || b.agentDiscount || 0
                                 : b.totalAmount || 0
                             ),

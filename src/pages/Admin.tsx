@@ -1657,6 +1657,10 @@ const BookingTimeManager = () => {
     const [resettingUid, setResettingUid] = useState<string | null>(null);
     const [updatingRoleUid, setUpdatingRoleUid] = useState<string | null>(null);
     const [directoryCategoryTab, setDirectoryCategoryTab] = useState<'all' | 'staff' | 'partners' | 'customers'>('all');
+    const [roleFilterDropdown, setRoleFilterDropdown] = useState<'all' | NormalizedRole>(() =>
+      roleFilter ? normalizeRole(roleFilter) : 'all'
+    );
+    const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'pending' | 'suspended'>('all');
     const [userNotice, setUserNotice] = useState<{
       type: 'success' | 'error' | 'info';
       text: string;
@@ -1691,10 +1695,13 @@ const BookingTimeManager = () => {
       setShowNewPassword(true);
     };
 
-    // Update newPartner role if roleFilter changes
+    // Update newPartner role and roleFilterDropdown if roleFilter prop changes
     useEffect(() => {
       if (roleFilter) {
         setNewPartner(prev => ({ ...prev, role: roleFilter === 'admin' ? 'manager' : roleFilter }));
+        if (roleFilter === 'agent') {
+          setRoleFilterDropdown('agent');
+        }
       }
     }, [roleFilter]);
 
@@ -1715,50 +1722,54 @@ const BookingTimeManager = () => {
       return unsubscribe;
     }, []);
 
+    const roleCountMap = useMemo(() => {
+      const counts: Record<string, number> = {};
+      ALL_ASSIGNABLE_ROLES.forEach(r => {
+        counts[r.value] = 0;
+      });
+      users.forEach(u => {
+        const nr = normalizeRole(u.role, u.email);
+        counts[nr] = (counts[nr] || 0) + 1;
+      });
+      return counts;
+    }, [users]);
+
     const filteredUsers = useMemo(() => {
       let base = users;
-      if (roleFilter === 'supplier' || roleFilter === 'agent') {
-        base = users.filter(u => normalizeRole(u.role, u.email) === roleFilter);
+      if (roleFilter === 'agent') {
+        base = base.filter(u => normalizeRole(u.role, u.email) === 'agent');
       } else {
         if (directoryCategoryTab === 'staff') {
-          base = users.filter(u => {
-            const nr = normalizeRole(u.role, u.email);
-            return (
-              nr === 'boss' ||
-              nr === 'manager' ||
-              nr === 'reservation' ||
-              nr === 'boat_staff' ||
-              nr === 'tour_staff' ||
-              nr === 'watersport_staff' ||
-              nr === 'fnb_staff' ||
-              nr === 'package_staff' ||
-              nr === 'field' ||
-              nr === 'operator' ||
-              nr === 'band_admin' ||
-              nr === 'accounting' ||
-              nr === 'tour_operation'
-            );
-          });
+          const staffRoleSet = new Set(STAFF_ROLES_META.map(r => r.value));
+          base = base.filter(u => staffRoleSet.has(normalizeRole(u.role, u.email)));
         } else if (directoryCategoryTab === 'partners') {
-          base = users.filter(u => {
-            const nr = normalizeRole(u.role, u.email);
-            return nr === 'supplier' || nr === 'agent';
-          });
+          base = base.filter(u => normalizeRole(u.role, u.email) === 'agent');
         } else if (directoryCategoryTab === 'customers') {
-          base = users.filter(u => normalizeRole(u.role, u.email) === 'customer');
+          base = base.filter(u => normalizeRole(u.role, u.email) === 'customer');
         }
+        if (roleFilterDropdown !== 'all') {
+          base = base.filter(u => normalizeRole(u.role, u.email) === roleFilterDropdown);
+        }
+      }
+      if (statusFilter !== 'all') {
+        base = base.filter(u => (u.status || 'active') === statusFilter);
       }
       const q = userSearch.trim().toLowerCase();
       if (!q) return base;
-      return base.filter(u =>
-        (u.displayName || '').toLowerCase().includes(q) ||
-        (u.email || '').toLowerCase().includes(q) ||
-        (u.publicEmail || '').toLowerCase().includes(q) ||
-        (u.companyName || '').toLowerCase().includes(q) ||
-        (u.phoneNumber || '').toLowerCase().includes(q) ||
-        (u.role || '').toLowerCase().includes(q)
-      );
-    }, [users, roleFilter, directoryCategoryTab, userSearch]);
+      return base.filter(u => {
+        const nr = normalizeRole(u.role, u.email);
+        const roleLabel = getRoleDisplayLabel(nr, u.email).toLowerCase();
+        return (
+          (u.displayName || '').toLowerCase().includes(q) ||
+          (u.email || '').toLowerCase().includes(q) ||
+          (u.publicEmail || '').toLowerCase().includes(q) ||
+          (u.companyName || '').toLowerCase().includes(q) ||
+          (u.phoneNumber || '').toLowerCase().includes(q) ||
+          (u.role || '').toLowerCase().includes(q) ||
+          roleLabel.includes(q)
+        );
+      });
+    }, [users, roleFilter, directoryCategoryTab, roleFilterDropdown, statusFilter, userSearch]);
 
     const handleInlineRoleAssign = async (targetUser: UserProfile, nextRole: UserProfile['role']) => {
       if (!canAssignRoles) {
@@ -1867,14 +1878,14 @@ const BookingTimeManager = () => {
           displayName: cleanName,
         });
 
-        const isPartnerRole = newPartner.role === 'supplier' || newPartner.role === 'agent';
+        const isPartnerRole = newPartner.role === 'agent';
         const partnerData: Record<string, any> = {
           uid: authUser.uid,
           email: authUser.email,
           displayName: cleanName,
           role: newPartner.role || 'reservation',
           status: 'active',
-          photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=C2410C&color=fff`,
+          photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=0F766E&color=fff`,
           createdByUid: currentUserProfile?.uid || auth.currentUser?.uid || '',
           createdByEmail: currentUserProfile?.email || auth.currentUser?.email || '',
           createdAt: serverTimestamp(),
@@ -1883,11 +1894,7 @@ const BookingTimeManager = () => {
 
         if (isPartnerRole) {
           partnerData.companyName = (newPartner.companyName || '').trim();
-          if (newPartner.role === 'supplier') {
-            partnerData.commissionRate = Number(newPartner.commissionRate || 0);
-          } else {
-            partnerData.discountRate = Number(newPartner.discountRate || 0);
-          }
+          partnerData.discountRate = Number(newPartner.discountRate || 0);
         }
 
         // 2. Write Firestore profile directly under the REAL Firebase Auth UID (never store password)
@@ -2011,44 +2018,29 @@ const BookingTimeManager = () => {
 
     if (loading) return <div className="flex justify-center p-20"><Icons.Loader2 className="animate-spin text-primary" /></div>;
 
-    const roleName = roleFilter === 'admin' ? 'Staff & Admin' : roleFilter ? roleFilter.charAt(0).toUpperCase() + roleFilter.slice(1) : 'System';
-    const isSelectedPartnerRole = newPartner.role === 'supplier' || newPartner.role === 'agent';
+    const roleName = roleFilter === 'admin' ? 'User' : roleFilter ? getRoleDisplayLabel(roleFilter) : 'User';
+    const isSelectedPartnerRole = newPartner.role === 'agent';
 
     return (
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">{roleName} Users</h2>
-            <p className="text-sm text-slate-500 mt-0.5">Manage staff accounts, roles, and password resets.</p>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+              {roleFilter === 'agent' ? 'Agent Accounts' : 'User List'}
+            </h2>
+            <p className="text-sm text-slate-500 mt-0.5">
+              Filter users by role or status, assign access roles, and send password resets.
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative w-full sm:w-64">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                placeholder={`Search ${roleName.toLowerCase()} by name, email, company...`}
-                className="w-full pl-8 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-primary outline-none transition-colors"
-              />
-              {userSearch && (
-                <button
-                  type="button"
-                  onClick={() => setUserSearch('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-              <button
-                type="button"
-                onClick={() => setActiveMenu('access-roles')}
-                className="px-4 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl font-semibold text-xs tracking-wide transition-colors flex items-center gap-2 cursor-pointer self-start sm:self-auto"
-              >
-                <Icons.ShieldCheck className="h-4 w-4 text-teal-600" />
-                <span>Configure Roles (RBAC)</span>
-              </button>
+            <button
+              type="button"
+              onClick={() => setActiveMenu('access-roles')}
+              className="px-4 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl font-semibold text-xs tracking-wide transition-colors flex items-center gap-2 cursor-pointer self-start sm:self-auto"
+            >
+              <Icons.ShieldCheck className="h-4 w-4 text-teal-600" />
+              <span>Role Management</span>
+            </button>
             {isSuperadmin ? (
               <button
                 type="button"
@@ -2061,86 +2053,156 @@ const BookingTimeManager = () => {
                 className="px-5 py-2.5 bg-primary text-white rounded-xl font-semibold text-xs tracking-wide shadow-sm hover:bg-primary-hover transition-colors flex items-center gap-2 cursor-pointer self-start sm:self-auto"
               >
                 <Icons.PlusCircle className="h-4 w-4" />
-                <span>Add New {roleFilter === 'admin' ? 'Staff / User' : (roleFilter || 'User')}</span>
+                <span>Add New {roleFilter === 'agent' ? 'Agent' : 'User'}</span>
               </button>
             ) : (
               <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-medium text-slate-600 self-start sm:self-auto">
                 <Icons.Lock className="h-3.5 w-3.5 text-slate-500" />
-                <span>Only Boss (Superadmin) can create new logins</span>
+                <span>Only Super Admin can create new logins</span>
               </div>
             )}
           </div>
         </div>
 
-        {(!roleFilter || roleFilter === 'admin') && (
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-[#EEF2F6]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { id: 'all' as const, label: 'All Accounts', count: users.length },
-                {
-                  id: 'staff' as const,
-                  label: 'Staff Roles',
-                  count: users.filter(u => {
-                    const nr = normalizeRole(u.role, u.email);
-                    return [
-                      'boss',
-                      'manager',
-                      'reservation',
-                      'counter',
-                      'boat_staff',
-                      'tour_staff',
-                      'watersport_staff',
-                      'fnb_staff',
-                      'package_staff',
-                      'field',
-                      'operator',
-                      'band_admin',
-                      'accounting',
-                      'tour_operation',
-                    ].includes(nr);
-                  }).length,
-                },
-                {
-                  id: 'partners' as const,
-                  label: 'Suppliers & Agents',
-                  count: users.filter(u => ['supplier', 'agent'].includes(normalizeRole(u.role, u.email))).length,
-                },
-                {
-                  id: 'customers' as const,
-                  label: 'Customers / Unassigned',
-                  count: users.filter(u => normalizeRole(u.role, u.email) === 'customer').length,
-                },
-              ].map(tab => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setDirectoryCategoryTab(tab.id)}
-                  className={cn(
-                    'px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5',
-                    directoryCategoryTab === tab.id
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
-                  )}
-                >
-                  <span>{tab.label}</span>
-                  <span
+        {/* User List Filter Bar: Category Tabs + Role Filter + Status Filter + Search */}
+        <div className="bg-white p-3.5 rounded-2xl border border-[#EEF2F6] space-y-3">
+          {(!roleFilter || roleFilter === 'admin') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all' as const, label: 'All Accounts', count: users.length },
+                  {
+                    id: 'staff' as const,
+                    label: 'Staff Roles',
+                    count: users.filter(u =>
+                      STAFF_ROLES_META.some(r => r.value === normalizeRole(u.role, u.email))
+                    ).length,
+                  },
+                  {
+                    id: 'partners' as const,
+                    label: 'Agents',
+                    count: roleCountMap['agent'] || 0,
+                  },
+                  {
+                    id: 'customers' as const,
+                    label: 'Customers',
+                    count: roleCountMap['customer'] || 0,
+                  },
+                ].map(tab => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setDirectoryCategoryTab(tab.id);
+                      if (tab.id !== 'all') setRoleFilterDropdown('all');
+                    }}
                     className={cn(
-                      'text-[10px] font-bold px-1.5 py-0.5 rounded-md tabular-nums',
+                      'px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5',
                       directoryCategoryTab === tab.id
-                        ? 'bg-white/20 text-white'
-                        : 'bg-slate-200/70 text-slate-600'
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
                     )}
                   >
-                    {tab.count}
-                  </span>
-                </button>
-              ))}
+                    <span>{tab.label}</span>
+                    <span
+                      className={cn(
+                        'text-[10px] font-bold px-1.5 py-0.5 rounded-md tabular-nums',
+                        directoryCategoryTab === tab.id
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/70 text-slate-600'
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                Showing <strong className="text-slate-800">{filteredUsers.length}</strong> of {users.length} users
+              </span>
             </div>
-            <p className="text-[11px] text-slate-500 font-medium px-2">
-              Tip: Pick any role in the <strong className="text-slate-800">Role (Pick to Assign)</strong> column to change a user&apos;s access immediately.
-            </p>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search by name, email, phone, company, or role..."
+                className="w-full pl-8 pr-8 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-primary outline-none transition-colors"
+              />
+              {userSearch && (
+                <button
+                  type="button"
+                  onClick={() => setUserSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {roleFilter !== 'agent' && (
+              <div className="flex items-center gap-2">
+                <label htmlFor="user-role-filter" className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider shrink-0">
+                  Role
+                </label>
+                <select
+                  id="user-role-filter"
+                  value={roleFilterDropdown}
+                  onChange={(e) => {
+                    const nextVal = e.target.value as 'all' | NormalizedRole;
+                    setRoleFilterDropdown(nextVal);
+                    if (nextVal !== 'all') setDirectoryCategoryTab('all');
+                  }}
+                  className="px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:border-primary outline-none cursor-pointer"
+                >
+                  <option value="all">All Roles ({users.length})</option>
+                  {ALL_ASSIGNABLE_ROLES.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label} ({roleCountMap[r.value] || 0})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="user-status-filter" className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider shrink-0">
+                Status
+              </label>
+              <select
+                id="user-status-filter"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'pending' | 'suspended')}
+                className="px-3 py-2 bg-[#FAFBFD] border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:border-primary outline-none cursor-pointer"
+              >
+                <option value="all">All Status</option>
+                <option value="active">Active</option>
+                <option value="pending">Pending</option>
+                <option value="suspended">Suspended</option>
+              </select>
+            </div>
+
+            {(userSearch || roleFilterDropdown !== 'all' || statusFilter !== 'all' || directoryCategoryTab !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUserSearch('');
+                  setRoleFilterDropdown('all');
+                  setStatusFilter('all');
+                  setDirectoryCategoryTab('all');
+                }}
+                className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer shrink-0"
+              >
+                Reset Filters
+              </button>
+            )}
           </div>
-        )}
+        </div>
 
         {userNotice && (
           <div
@@ -2206,11 +2268,8 @@ const BookingTimeManager = () => {
                 <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">User Profile</th>
                 <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Role (Pick to Assign)</th>
                 <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider hidden sm:table-cell">Status</th>
-                {roleFilter === 'supplier' && (
-                  <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider hidden md:table-cell">Tours</th>
-                )}
-                {(roleFilter === 'supplier' || roleFilter === 'agent') && (
-                  <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider hidden md:table-cell">Commission/Discount</th>
+                {roleFilter === 'agent' && (
+                  <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider hidden md:table-cell">Agent Discount</th>
                 )}
                 <th className="px-5 py-3.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider text-right">Actions</th>
               </tr>
@@ -2286,44 +2345,9 @@ const BookingTimeManager = () => {
                          </span>
                        </div>
                     </td>
-                    {roleFilter === 'supplier' && (
-                      <td className="px-5 py-3.5 hidden md:table-cell">
-                        <div className="flex flex-wrap gap-1 max-w-xs">
-                          {allTours.filter(t => t.supplierId === u.uid).map(t => (
-                            <button
-                              key={t.id}
-                              type="button"
-                              onClick={() => window.open(`/tours/${t.slug}`, '_blank')}
-                              className="bg-slate-100 text-[10px] font-semibold text-slate-600 px-2 py-1 rounded-md hover:bg-primary/10 hover:text-primary transition-all whitespace-nowrap cursor-pointer"
-                              title={t.title}
-                            >
-                              {t.title}
-                            </button>
-                          ))}
-                          {allTours.filter(t => t.supplierId === u.uid).length === 0 && (
-                            <div className="flex flex-col items-center justify-center p-2 bg-slate-50 rounded-xl border border-dashed border-slate-200 w-full">
-                              <span className="text-[10px] font-semibold text-slate-400">No Tours Assigned</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  resetForm();
-                                  setFormData({ ...formData, supplierId: u.uid, supplierName: u.companyName || u.displayName });
-                                  setActiveMenu('tours');
-                                }}
-                                className="text-[10px] font-semibold text-primary hover:underline mt-0.5 cursor-pointer"
-                              >
-                                + Create First Tour
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                    )}
-                    {(roleFilter === 'supplier' || roleFilter === 'agent') && (
+                    {roleFilter === 'agent' && (
                       <td className="px-5 py-3.5 text-xs font-semibold text-slate-800 tabular-nums hidden md:table-cell">
-                        {u.role === 'supplier' ? `${u.commissionRate || 0}% Fee` :
-                         u.role === 'agent' ? `${u.discountRate || 0}% Disc` :
-                         '-'}
+                        {nr === 'agent' ? `${u.discountRate || 0}% Disc` : '-'}
                       </td>
                     )}
                     <td className="px-5 py-3.5 text-right">
@@ -2367,6 +2391,13 @@ const BookingTimeManager = () => {
                   </tr>
                 );
               })}
+              {filteredUsers.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="px-5 py-12 text-center text-xs font-semibold text-slate-400">
+                    No users match the selected filters.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -2421,18 +2452,18 @@ const BookingTimeManager = () => {
                            Access Role
                          </label>
                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                            {(['boss', 'manager', 'reservation', 'accounting', 'counter', 'field', 'operator', 'tour_staff', 'watersport_staff', 'boat_staff', 'fnb_staff', 'package_staff', 'band_admin', 'tour_operation', 'supplier', 'agent', 'customer'] as UserProfile['role'][]).map(r => (
+                            {ALL_ASSIGNABLE_ROLES.map(r => (
                               <button
-                                key={r}
+                                key={r.value}
                                 type="button"
-                                onClick={() => setNewPartner({...newPartner, role: r})}
+                                onClick={() => setNewPartner({...newPartner, role: r.value})}
                                 className={cn(
                                   'px-3 py-2.5 rounded-xl border text-xs font-semibold text-left transition-colors cursor-pointer',
-                                  newPartner.role === r
+                                  newPartner.role === r.value
                                     ? 'border-primary bg-[#F0FDFA] text-primary-hover'
                                     : 'border-[#EEF2F6] bg-white text-slate-700 hover:border-slate-300'
                                 )}>
-                                 {ALL_ROLE_BADGE_MAP[r]?.label || r}
+                                 {r.label}
                               </button>
                             ))}
                          </div>
@@ -2526,14 +2557,14 @@ const BookingTimeManager = () => {
                           <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-1.5">
                               <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
-                                {newPartner.role === 'supplier' ? 'Commission Fee (%)' : 'Wholesale Discount (%)'}
+                                Wholesale Discount (%)
                               </label>
                               <input
                                 type="number"
-                                value={newPartner.role === 'supplier' ? newPartner.commissionRate : newPartner.discountRate}
+                                value={newPartner.discountRate}
                                 onChange={(e) => setNewPartner({
                                   ...newPartner,
-                                  [newPartner.role === 'supplier' ? 'commissionRate' : 'discountRate']: Number(e.target.value)
+                                  discountRate: Number(e.target.value)
                                 })}
                                 className="w-full bg-[#F4F6F8] border border-transparent focus:border-primary focus:bg-white rounded-xl py-2.5 px-3.5 text-sm font-semibold text-slate-900 outline-none tabular-nums"
                               />
@@ -2620,16 +2651,13 @@ const BookingTimeManager = () => {
                       <div className="space-y-1.5">
                         <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Access Role</label>
                         <select
-                          value={editingUser.role === 'admin' ? 'boss' : editingUser.role}
+                          value={normalizeRole(editingUser.role, editingUser.email)}
                           onChange={(e) => setEditingUser({...editingUser, role: e.target.value as any})}
                           className="w-full bg-[#F4F6F8] border border-transparent focus:border-primary focus:bg-white rounded-xl py-2.5 px-3.5 text-sm font-semibold text-slate-900 outline-none"
                         >
-                          {STAFF_ROLES_META.filter(r => isSuperadmin || r.value !== 'boss').map(r => (
+                          {ALL_ASSIGNABLE_ROLES.filter(r => isSuperadmin || r.value !== 'boss').map(r => (
                             <option key={r.value} value={r.value}>{r.label}</option>
                           ))}
-                          <option value="supplier">Supplier (Vendor)</option>
-                          <option value="agent">Agent (Wholesale)</option>
-                          <option value="customer">Customer</option>
                         </select>
                       </div>
                       <div className="space-y-1.5">
@@ -2674,190 +2702,7 @@ const BookingTimeManager = () => {
                       </button>
                     </div>
 
-                    {editingUser.role === 'supplier' && (
-                      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6 bg-purple-50/50 p-6 rounded-3xl border border-purple-100">
-                        <div className="flex items-center gap-3 mb-2">
-                          <Icons.Store className="h-5 w-5 text-purple-600" />
-                          <h4 className="text-sm font-black text-purple-900 uppercase tracking-tight">Supplier Configuration</h4>
-                        </div>
-                        <div className="grid grid-cols-2 gap-6">
-                          <div className="space-y-2">
-                            <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest px-1">Platform Commission (%)</label>
-                            <input
-                              type="number"
-                              value={editingUser.commissionRate}
-                              onChange={(e) => setEditingUser({...editingUser, commissionRate: Number(e.target.value)})}
-                              className="w-full bg-white border-none rounded-2xl py-3 px-4 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                              placeholder="e.g. 15"
-                            />
-                          </div>
-                          <div className="space-y-2">
-                            <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest px-1">Company Name</label>
-                            <input
-                              type="text"
-                              value={editingUser.companyName}
-                              onChange={(e) => setEditingUser({...editingUser, companyName: e.target.value})}
-                              className="w-full bg-white border-none rounded-2xl py-3 px-4 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                                placeholder="Legal Entity Name"
-                            />
-                          </div>
-                          <div className="space-y-2">
-                            <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest px-1">Public / Support Email</label>
-                            <input
-                              type="email"
-                              value={editingUser.publicEmail}
-                              onChange={(e) => setEditingUser({...editingUser, publicEmail: e.target.value})}
-                              className="w-full bg-white border-none rounded-2xl py-3 px-4 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                              placeholder="For guest contact"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-6">
-                           <div className="space-y-2">
-                            <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest px-1">WhatsApp / Phone</label>
-                            <input
-                              type="text"
-                              value={editingUser.phoneNumber}
-                              onChange={(e) => setEditingUser({...editingUser, phoneNumber: e.target.value})}
-                              className="w-full bg-white border-none rounded-2xl py-3 px-4 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                              placeholder="+62..."
-                            />
-                          </div>
-                          <div className="space-y-2">
-                            <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest px-1">Website</label>
-                            <input
-                              type="url"
-                              value={editingUser.website}
-                              onChange={(e) => setEditingUser({...editingUser, website: e.target.value})}
-                              className="w-full bg-white border-none rounded-2xl py-3 px-4 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                              placeholder="https://..."
-                            />
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-6">
-                           <div className="space-y-2">
-                            <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest px-1">Instagram</label>
-                            <input
-                              type="text"
-                              value={editingUser.instagramUrl}
-                              onChange={(e) => setEditingUser({...editingUser, instagramUrl: e.target.value})}
-                              className="w-full bg-white border-none rounded-2xl py-3 px-4 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                              placeholder="@handle or URL"
-                            />
-                          </div>
-                          <div className="space-y-2">
-                            <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest px-1">Facebook</label>
-                            <input
-                              type="text"
-                              value={editingUser.facebookUrl}
-                              onChange={(e) => setEditingUser({...editingUser, facebookUrl: e.target.value})}
-                              className="w-full bg-white border-none rounded-2xl py-3 px-4 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                              placeholder="URL"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="pt-4 border-t border-purple-100">
-                          <div className="flex items-center gap-3 mb-4">
-                            <Icons.Wallet className="h-4 w-4 text-purple-600" />
-                            <h5 className="text-[10px] font-black text-purple-900 uppercase tracking-widest">Payout Settings</h5>
-                          </div>
-                          
-                          <div className="space-y-4">
-                            <select
-                              value={editingUser.payoutMethod?.type || 'bank_transfer'}
-                              onChange={(e) => setEditingUser({
-                                ...editingUser, 
-                                payoutMethod: { 
-                                  ...(editingUser.payoutMethod || { type: 'bank_transfer' }), 
-                                  type: e.target.value as any 
-                                }
-                              })}
-                              className="w-full bg-white border-none rounded-2xl py-3 px-4 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                            >
-                              <option value="bank_transfer">Bank Transfer</option>
-                              <option value="paypal">PayPal</option>
-                              <option value="other">Other Method</option>
-                            </select>
-
-                            {(!editingUser.payoutMethod || editingUser.payoutMethod.type === 'bank_transfer') && (
-                              <div className="grid grid-cols-2 gap-4">
-                                <div className="space-y-1">
-                                  <label className="text-[9px] font-bold text-gray-400 uppercase ml-1">Bank Name</label>
-                                  <input 
-                                    type="text" 
-                                    value={editingUser.payoutMethod?.bankName || ''}
-                                    onChange={(e) => setEditingUser({
-                                      ...editingUser,
-                                      payoutMethod: { ...editingUser.payoutMethod!, type: 'bank_transfer', bankName: e.target.value }
-                                    })}
-                                    className="w-full bg-white border-none rounded-xl py-2 px-3 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="text-[9px] font-bold text-gray-400 uppercase ml-1">Account Number</label>
-                                  <input 
-                                    type="text" 
-                                    value={editingUser.payoutMethod?.accountNumber || ''}
-                                    onChange={(e) => setEditingUser({
-                                      ...editingUser,
-                                      payoutMethod: { ...editingUser.payoutMethod!, type: 'bank_transfer', accountNumber: e.target.value }
-                                    })}
-                                    className="w-full bg-white border-none rounded-xl py-2 px-3 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                                  />
-                                </div>
-                                <div className="space-y-1 col-span-2">
-                                  <label className="text-[9px] font-bold text-gray-400 uppercase ml-1">Account Holder</label>
-                                  <input 
-                                    type="text" 
-                                    value={editingUser.payoutMethod?.accountHolder || ''}
-                                    onChange={(e) => setEditingUser({
-                                      ...editingUser,
-                                      payoutMethod: { ...editingUser.payoutMethod!, type: 'bank_transfer', accountHolder: e.target.value }
-                                    })}
-                                    className="w-full bg-white border-none rounded-xl py-2 px-3 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                                  />
-                                </div>
-                              </div>
-                            )}
-
-                            {editingUser.payoutMethod?.type === 'paypal' && (
-                              <div className="space-y-1">
-                                <label className="text-[9px] font-bold text-gray-400 uppercase ml-1">PayPal Email</label>
-                                <input 
-                                  type="email" 
-                                  value={editingUser.payoutMethod?.paypalEmail || ''}
-                                  onChange={(e) => setEditingUser({
-                                    ...editingUser,
-                                    payoutMethod: { ...editingUser.payoutMethod!, type: 'paypal', paypalEmail: e.target.value }
-                                  })}
-                                  className="w-full bg-white border-none rounded-xl py-2 px-3 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                                />
-                              </div>
-                            )}
-
-                            {editingUser.payoutMethod?.type === 'other' && (
-                              <div className="space-y-1">
-                                <label className="text-[9px] font-bold text-gray-400 uppercase ml-1">Payout Details</label>
-                                <textarea 
-                                  rows={2}
-                                  value={editingUser.payoutMethod?.details || ''}
-                                  onChange={(e) => setEditingUser({
-                                    ...editingUser,
-                                    payoutMethod: { ...editingUser.payoutMethod!, type: 'other', details: e.target.value }
-                                  })}
-                                  className="w-full bg-white border-none rounded-xl py-2 px-3 text-sm font-bold focus:ring-2 focus:ring-purple-200"
-                                />
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </motion.div>
-                    )}
-
-                    {editingUser.role === 'agent' && (
+                    {(editingUser.role === 'agent' || (editingUser.role as string) === 'supplier') && (
                       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6 bg-blue-50/50 p-6 rounded-3xl border border-blue-100">
                         <div className="flex items-center gap-3 mb-2">
                           <Icons.BadgePercent className="h-5 w-5 text-blue-600" />
@@ -5313,7 +5158,7 @@ const PartnerListing = ({
   formData,
   setActiveMenu
 }: { 
-  type: 'supplier' | 'agent', 
+  type: 'agent', 
   users: UserProfile[], 
   onSelect: (user: UserProfile) => void,
   onDelete: (user: UserProfile) => void,
@@ -5324,16 +5169,16 @@ const PartnerListing = ({
   formData: any,
   setActiveMenu: (m: any) => void
 }) => {
-  const filteredUsers = users.filter(u => u.role === type);
+  const filteredUsers = users.filter(u => normalizeRole(u.role, u.email) === 'agent');
 
   return (
     <div className="space-y-8">
       <div>
         <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-          {type === 'supplier' ? 'Official Suppliers' : 'Travel Agents'}
+          Travel Agents
         </h2>
         <p className="text-gray-500 font-medium">
-          {type === 'supplier' ? 'Manage your product providers and their tour inventory.' : 'Manage affiliated agents and their booking performance.'}
+          Manage affiliated agents and their booking performance.
         </p>
       </div>
 
@@ -5343,11 +5188,8 @@ const PartnerListing = ({
             <tr className="bg-gray-50 border-b border-gray-100">
               <th className="px-6 py-4 text-xs font-black text-gray-400 uppercase tracking-widest">Name / Company</th>
               <th className="px-6 py-4 text-xs font-black text-gray-400 uppercase tracking-widest">Contact Info</th>
-              {type === 'supplier' && (
-                <th className="px-6 py-4 text-xs font-black text-gray-400 uppercase tracking-widest">Tours</th>
-              )}
               <th className="px-6 py-4 text-xs font-black text-gray-400 uppercase tracking-widest">
-                {type === 'supplier' ? 'Commission Rate' : 'Agent Discount'}
+                Agent Discount
               </th>
               <th className="px-6 py-4 text-xs font-black text-gray-400 uppercase tracking-widest text-right">Action</th>
             </tr>
@@ -5368,40 +5210,9 @@ const PartnerListing = ({
                   <p className="text-xs font-bold text-gray-600">{u.email}</p>
                   <p className="text-[10px] text-gray-400 font-medium">{u.phoneNumber || 'No Phone'}</p>
                 </td>
-                {type === 'supplier' && (
-                  <td className="px-6 py-4">
-                    <div className="flex flex-wrap gap-1 max-w-xs">
-                      {allTours.filter(t => t.supplierId === u.uid).map(t => (
-                        <button
-                          key={t.id}
-                          onClick={() => window.open(`/tours/${t.slug}`, '_blank')}
-                          className="bg-gray-100 text-[9px] font-black uppercase text-gray-500 px-2 py-1 rounded-md hover:bg-primary/10 hover:text-primary transition-all whitespace-nowrap"
-                          title={t.title}
-                        >
-                          {t.title}
-                        </button>
-                      ))}
-                      {allTours.filter(t => t.supplierId === u.uid).length === 0 && (
-                        <div className="flex flex-col items-center justify-center p-2 bg-gray-50 rounded-lg border border-dashed border-gray-200">
-                          <span className="text-[10px] font-black text-gray-400 uppercase tracking-tight">No Tours Assigned</span>
-                          <button 
-                            onClick={() => {
-                              resetForm();
-                              setFormData({ ...formData, supplierId: u.uid, supplierName: u.companyName || u.displayName });
-                              setActiveMenu('tours');
-                            }}
-                            className="text-[9px] font-bold text-primary hover:underline mt-1"
-                          >
-                            + Create First Tour
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </td>
-                )}
                 <td className="px-6 py-4">
-                  <span className="text-sm font-black text-primary">
-                    {type === 'supplier' ? `${u.commissionRate || 10}%` : `${u.discountRate || 0}%`}
+                  <span className="text-sm font-black text-primary tabular-nums">
+                    {u.discountRate || 0}%
                   </span>
                 </td>
                 <td className="px-6 py-4 text-right">
@@ -5412,14 +5223,6 @@ const PartnerListing = ({
                     >
                       View Details
                     </button>
-                    {type === 'supplier' && onViewTours && (
-                      <button 
-                        onClick={() => onViewTours(u)}
-                        className="bg-orange-50 text-primary hover:bg-primary hover:text-white px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all"
-                      >
-                        Tours
-                      </button>
-                    )}
                     <button 
                       onClick={() => onDelete(u)}
                       className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
@@ -5974,38 +5777,20 @@ export default function Admin() {
   );
   const canSwitchRoleView = isManagerOrBoss(currentUserProfile?.role, currentUserProfile?.email);
   const availableRoleViews: { id: NormalizedRole; label: string }[] = useMemo(() => {
-    if (isBossRole(currentUserProfile?.role, currentUserProfile?.email)) {
-      return [
-        { id: 'boss', label: 'Superadmin' },
-        { id: 'manager', label: 'Manager' },
-        { id: 'reservation', label: 'Reservation' },
-        { id: 'accounting', label: 'Accounting' },
-        { id: 'field', label: 'Field' },
-        { id: 'operator', label: 'Operator' },
-        { id: 'counter', label: 'Counter (POS)' },
-        { id: 'tour_staff', label: 'Tour / Package Staff' },
-        { id: 'watersport_staff', label: 'Water Sport Staff' },
-        { id: 'boat_staff', label: 'Boat Staff' },
-        { id: 'fnb_staff', label: 'F&B Staff' },
-        { id: 'band_admin', label: 'Band Admin' },
-      ];
-    }
-    if (canSwitchRoleView) {
-      return [
-        { id: 'manager', label: 'Manager' },
-        { id: 'reservation', label: 'Reservation' },
-        { id: 'accounting', label: 'Accounting' },
-        { id: 'field', label: 'Field' },
-        { id: 'operator', label: 'Operator' },
-        { id: 'counter', label: 'Counter (POS)' },
-        { id: 'tour_staff', label: 'Tour / Package Staff' },
-        { id: 'watersport_staff', label: 'Water Sport Staff' },
-        { id: 'boat_staff', label: 'Boat Staff' },
-        { id: 'fnb_staff', label: 'F&B Staff' },
-        { id: 'band_admin', label: 'Band Admin' },
-      ];
-    }
-    return [];
+    const isBoss = isBossRole(currentUserProfile?.role, currentUserProfile?.email);
+    if (!isBoss && !canSwitchRoleView) return [];
+    const baseViews: { id: NormalizedRole; label: string }[] = [
+      { id: 'manager', label: 'Manager' },
+      { id: 'reservation', label: 'Reservation' },
+      { id: 'boat_staff', label: 'Boat' },
+      { id: 'watersport_staff', label: 'Watersport' },
+      { id: 'fnb_staff', label: 'F&B' },
+      { id: 'tour_staff', label: 'Tour' },
+      { id: 'accounting', label: 'Accounting' },
+      { id: 'counter', label: 'Counter' },
+      { id: 'agent', label: 'Agents' },
+    ];
+    return isBoss ? [{ id: 'boss', label: 'Super Admin' }, ...baseViews] : baseViews;
   }, [currentUserProfile?.role, currentUserProfile?.email, canSwitchRoleView]);
 
   const effectiveRole: NormalizedRole = useMemo(() => {
@@ -6506,18 +6291,12 @@ export default function Admin() {
   useEffect(() => {
     if (isAuthorized !== true || !currentUserProfile) return;
     
-    const isSupplier = currentUserProfile.role === 'supplier';
-    const isAgent = currentUserProfile.role === 'agent';
+    const isAgent = normalizeRole(currentUserProfile.role, currentUserProfile.email) === 'agent';
 
     // Tours Query (avoid orderBy on global staff query so tours without createdAt are never silently omitted)
-    let toursQuery;
-    if (isSupplier) {
-      toursQuery = query(collection(db, 'tours'), where('supplierId', '==', currentUserProfile.uid));
-    } else if (isAgent) {
-      toursQuery = query(collection(db, 'tours'), where('status', 'in', ['published', 'active']));
-    } else {
-      toursQuery = collection(db, 'tours');
-    }
+    const toursQuery = isAgent
+      ? query(collection(db, 'tours'), where('status', 'in', ['published', 'active']))
+      : collection(db, 'tours');
     
     let unsubToursFallback: (() => void) | null = null;
     let unsubBookingsFallback: (() => void) | null = null;
@@ -6537,12 +6316,7 @@ export default function Admin() {
       if (error.code === 'permission-denied') {
         handleFirestoreError(error, OperationType.LIST, 'tours');
       }
-      if (isSupplier) {
-        if (unsubToursFallback) unsubToursFallback();
-        unsubToursFallback = onSnapshot(query(collection(db, 'tours'), where('supplierId', '==', currentUserProfile.uid)), (snap) => {
-          setTours(sortToursDesc(snap.docs.map(d => ({ id: d.id, ...d.data() } as Tour))));
-        }, (err) => handleFirestoreError(err, OperationType.LIST, 'tours-fallback'));
-      } else if (isAgent) {
+      if (isAgent) {
         if (unsubToursFallback) unsubToursFallback();
         unsubToursFallback = onSnapshot(query(collection(db, 'tours'), where('status', 'in', ['published', 'active'])), (snap) => {
           setTours(sortToursDesc(snap.docs.map(d => ({ id: d.id, ...d.data() } as Tour))));
@@ -6550,21 +6324,12 @@ export default function Admin() {
       }
     });
 
-    // Bookings Query (avoid orderBy on global staff query so bookings without date are never silently omitted)
-    let bookingsQuery;
-    if (isSupplier) {
-      bookingsQuery = query(collection(db, 'bookings'), where('supplierId', '==', currentUserProfile.uid));
-    } else if (isAgent) {
-      bookingsQuery = query(collection(db, 'bookings'), where('userId', '==', currentUserProfile.uid));
-    } else {
-      bookingsQuery = collection(db, 'bookings');
-    }
-
-    const unsubscribeBookings = onSnapshot(bookingsQuery, (snapshot) => {
-      const simNames = ['lucas dubois', 'oliver bennett', 'hannah müller', 'hannah mueller', 'mia anderson', 'alex rivera'];
-      const simEmails = new Set(['oliver.bennett@ukmail.co.uk', 'hannah.mueller@berlin.de', 'lucas.dubois@paris.fr', 'mia.anderson@sydney.au', 'alex.rivera@traveler.io']);
+    // Bookings Query — Agents merge userId and agentId queries so both created & assigned bookings appear
+    const simNames = ['lucas dubois', 'oliver bennett', 'hannah müller', 'hannah mueller', 'mia anderson', 'alex rivera'];
+    const simEmails = new Set(['oliver.bennett@ukmail.co.uk', 'hannah.mueller@berlin.de', 'lucas.dubois@paris.fr', 'mia.anderson@sydney.au', 'alex.rivera@traveler.io']);
+    const processBookingSnapshot = (snapshot: any): Booking[] => {
       const validBookingsList: Booking[] = [];
-      snapshot.docs.forEach((d) => {
+      snapshot.docs.forEach((d: any) => {
         const b = { ...(d.data() as Omit<Booking, 'id'>), id: d.id } as Booking;
         const em = String(b.customerData?.email || '').trim().toLowerCase();
         const nm = String(b.customerData?.fullName || '').trim().toLowerCase();
@@ -6581,42 +6346,71 @@ export default function Admin() {
           validBookingsList.push(b);
         }
       });
-      validBookingsList.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
-      setBookings(validBookingsList);
+      return validBookingsList.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    };
 
-      if (isInitialBookingsLoaded.current) {
-        snapshot.docChanges().forEach((change) => {
-          if (change.type === 'added') {
-            const booking = change.doc.data() as Booking;
-            const tourTitle = booking.tourTitle || "Selected Tour Activity";
-            const customerName = booking.customerData?.fullName || "A Customer";
-            triggerPWSNotification(
-              "New Booking Received!",
-              `${customerName} just booked "${tourTitle}". Click to view details.`,
-              '/admin'
-            );
-          }
-        });
-      } else {
-        isInitialBookingsLoaded.current = true;
-      }
-    }, (error) => {
-       console.warn("Bookings snapshot error:", error);
-       if (error.code === 'permission-denied') {
-         handleFirestoreError(error, OperationType.LIST, 'bookings');
-       }
-       if (isSupplier) {
-         if (unsubBookingsFallback) unsubBookingsFallback();
-         unsubBookingsFallback = onSnapshot(query(collection(db, 'bookings'), where('supplierId', '==', currentUserProfile.uid)), (snap) => {
-            setBookings(snap.docs.map(d => ({ id: d.id, ...d.data() } as Booking)));
-         }, (err) => handleFirestoreError(err, OperationType.LIST, 'bookings-fallback'));
-       } else if (isAgent) {
-         if (unsubBookingsFallback) unsubBookingsFallback();
-         unsubBookingsFallback = onSnapshot(query(collection(db, 'bookings'), where('userId', '==', currentUserProfile.uid)), (snap) => {
-            setBookings(snap.docs.map(d => ({ id: d.id, ...d.data() } as Booking)));
-         }, (err) => handleFirestoreError(err, OperationType.LIST, 'bookings-fallback'));
-       }
-    });
+    let unsubscribeBookings = () => {};
+    if (isAgent) {
+      const bookingsByUserMap = new Map<string, Booking>();
+      const bookingsByAgentMap = new Map<string, Booking>();
+      const syncAgentBookings = () => {
+        const merged = new Map<string, Booking>();
+        bookingsByUserMap.forEach((b, id) => merged.set(id, b));
+        bookingsByAgentMap.forEach((b, id) => merged.set(id, b));
+        const sorted = Array.from(merged.values()).sort((a, b) =>
+          String(a.date || '').localeCompare(String(b.date || ''))
+        );
+        setBookings(sorted);
+      };
+      const unsubUserBookings = onSnapshot(
+        query(collection(db, 'bookings'), where('userId', '==', currentUserProfile.uid)),
+        (snapshot) => {
+          bookingsByUserMap.clear();
+          processBookingSnapshot(snapshot).forEach((b) => bookingsByUserMap.set(b.id, b));
+          syncAgentBookings();
+        },
+        (error) => console.warn('Agent userId bookings snapshot error:', error)
+      );
+      const unsubAssignedBookings = onSnapshot(
+        query(collection(db, 'bookings'), where('agentId', '==', currentUserProfile.uid)),
+        (snapshot) => {
+          bookingsByAgentMap.clear();
+          processBookingSnapshot(snapshot).forEach((b) => bookingsByAgentMap.set(b.id, b));
+          syncAgentBookings();
+        },
+        (error) => console.warn('Agent agentId bookings snapshot error:', error)
+      );
+      unsubscribeBookings = () => {
+        unsubUserBookings();
+        unsubAssignedBookings();
+      };
+    } else {
+      unsubscribeBookings = onSnapshot(collection(db, 'bookings'), (snapshot) => {
+        setBookings(processBookingSnapshot(snapshot));
+
+        if (isInitialBookingsLoaded.current) {
+          snapshot.docChanges().forEach((change) => {
+            if (change.type === 'added') {
+              const booking = change.doc.data() as Booking;
+              const tourTitle = booking.tourTitle || "Selected Tour Activity";
+              const customerName = booking.customerData?.fullName || "A Customer";
+              triggerPWSNotification(
+                "New Booking Received!",
+                `${customerName} just booked "${tourTitle}". Click to view details.`,
+                '/admin'
+              );
+            }
+          });
+        } else {
+          isInitialBookingsLoaded.current = true;
+        }
+      }, (error) => {
+        console.warn("Bookings snapshot error:", error);
+        if (error.code === 'permission-denied') {
+          handleFirestoreError(error, OperationType.LIST, 'bookings');
+        }
+      });
+    }
 
     const unsubscribeCategories = onSnapshot(collection(db, 'categories'), (snapshot) => {
       setCategories(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Category)));
@@ -6650,7 +6444,7 @@ export default function Admin() {
 
     let unsubscribeUsers = () => {};
     let unsubscribeWristbands = () => {};
-    if (!isSupplier && !isAgent) {
+    if (!isAgent) {
       unsubscribeUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
           setUsers(snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile)));
       }, (error) => handleFirestoreError(error, OperationType.LIST, 'users'));
@@ -6684,29 +6478,16 @@ export default function Admin() {
       setUrgencyPoints(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as UrgencyPoint)));
     }, (error) => handleFirestoreError(error, OperationType.LIST, 'urgencyPoints'));
 
-    // Filter guides based on supplierId if the user is a supplier
-    let guidesQuery;
-    if (isSupplier) {
-      guidesQuery = query(collection(db, 'guides'), where('supplierId', '==', currentUserProfile.uid), orderBy('name', 'asc'));
-    } else {
-      guidesQuery = query(collection(db, 'guides'), orderBy('name', 'asc'));
-    }
-    
+    const guidesQuery = query(collection(db, 'guides'), orderBy('name', 'asc'));
+
     const unsubscribeGuides = onSnapshot(
-      guidesQuery, 
+      guidesQuery,
       (snapshot) => {
         setAllGuides(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Guide)));
       },
       (error) => {
         console.warn("Guides global snapshot error:", error);
         handleFirestoreError(error, OperationType.LIST, 'guides');
-        // Fallback for missing indices
-        if (isSupplier) {
-          if (unsubGuidesFallback) unsubGuidesFallback();
-          unsubGuidesFallback = onSnapshot(query(collection(db, 'guides'), where('supplierId', '==', currentUserProfile.uid)), (snap) => {
-             setAllGuides(snap.docs.map(d => ({ id: d.id, ...d.data() } as Guide)));
-          });
-        }
       }
     );
 
@@ -6766,7 +6547,7 @@ export default function Admin() {
 
   const menuItems = useMemo(() => {
     const isAgent = effectiveRole === 'agent';
-    const isField = effectiveRole === 'field' || effectiveRole === 'operator' || effectiveRole === 'tour_operation';
+    const isField = effectiveRole === 'counter' || effectiveRole === 'fnb_staff';
     const targetForMenuCheck =
       viewAsRole && viewAsRole !== realRole
         ? effectiveRole
@@ -6882,11 +6663,8 @@ export default function Admin() {
         label: 'User Management',
         icon: Users,
         children: [
-          { id: 'users-admins', label: 'Staff & Access Directory', hidden: !allow('users-admins') },
-          { id: 'users-customers', label: 'Customer Database', hidden: !allow('users-customers') },
-          { id: 'guides', label: 'Guides, Crew & Drivers', hidden: !allow('guides') },
-          { id: 'access-roles', label: 'Access Roles & Permissions', hidden: !allow('access-roles') },
-          { id: 'company-profile', label: 'My Company Profile', hidden: !allow('company-profile') },
+          { id: 'users-admins', label: 'User List', hidden: !allow('users-admins') },
+          { id: 'access-roles', label: 'Role Management', hidden: !allow('access-roles') },
         ].filter(c => !c.hidden),
       },
       {
@@ -6970,19 +6748,11 @@ export default function Admin() {
     if (['blog', 'pages', 'popups-manager', 'reviews', 'ai-hub'].includes(activeMenu)) {
       return 'Website & CMS';
     }
-    if (
-      [
-        'users',
-        'users-admins',
-        'users-suppliers',
-        'users-agents',
-        'suppliers',
-        'guides',
-        'access-roles',
-        'company-profile',
-      ].includes(activeMenu)
-    ) {
-      return 'Team & Roles';
+    if (['users', 'users-admins', 'users-agents', 'access-roles'].includes(activeMenu)) {
+      return 'User Management';
+    }
+    if (['guides', 'company-profile'].includes(activeMenu)) {
+      return 'Team & Profile';
     }
     if (activeMenu === 'system-logs') return 'Audit & Approvals';
     if (
@@ -6999,8 +6769,7 @@ export default function Admin() {
     }
     if (
       activeMenu === 'dashboard' &&
-      currentUserProfile?.role !== 'supplier' &&
-      currentUserProfile?.role !== 'agent'
+      normalizeRole(currentUserProfile?.role, currentUserProfile?.email) !== 'agent'
     ) {
       return 'Overview';
     }
@@ -7008,7 +6777,7 @@ export default function Admin() {
     if (top) return top.label;
     const child = menuItems.flatMap(m => m.children || []).find(c => c.id === activeMenu);
     return child?.label || 'Overview';
-  }, [menuItems, activeMenu, currentUserProfile?.role, effectiveRole, showClassicDashboard]);
+  }, [menuItems, activeMenu, currentUserProfile?.role, currentUserProfile?.email, effectiveRole, showClassicDashboard]);
 
   if (isAuthorized === null) {
     return (
@@ -7026,10 +6795,6 @@ export default function Admin() {
   }
 
   const handleAssignToGuide = async (booking: Booking, guide: Guide) => {
-    if (currentUserProfile?.role === 'supplier' && guide.supplierId !== currentUserProfile.uid) {
-        alert("Action restricted: You can only assign guides you have created.");
-        return;
-    }
     if (!booking) return;
 
     setLoadingStates(prev => ({ ...prev, assigningGuide: true }));
@@ -7842,14 +7607,8 @@ export default function Admin() {
       const selectedAddOnObjects = globalAddOns.filter(a => formData.addOnIds?.includes(a.id));
       const selectedTransportObjects = globalTransports.filter(t => formData.transportIds?.includes(t.id));
 
-      const isSupplier = currentUserProfile?.role === 'supplier';
       const dataToSave = {
         ...formData,
-        ...(isSupplier && {
-          supplierId: currentUserProfile.uid,
-          supplierName: currentUserProfile.companyName || currentUserProfile.displayName,
-          status: editingId ? (formData.status || 'draft') : 'draft'
-        }),
         addOns: selectedAddOnObjects, // Full objects for frontend
         transports: selectedTransportObjects, // Full objects for frontend
         highlights: highlightsText.split('\n').filter(line => line.trim() !== ''),
@@ -8783,14 +8542,7 @@ export default function Admin() {
 
     useEffect(() => {
       if (!currentUserProfile) return;
-      const isSupplier = currentUserProfile.role === 'supplier';
-      
-      let q;
-      if (isSupplier) {
-        q = query(collection(db, 'guides'), where('supplierId', '==', currentUserProfile.uid), orderBy('name', 'asc'));
-      } else {
-        q = query(collection(db, 'guides'), orderBy('name', 'asc'));
-      }
+      const q = query(collection(db, 'guides'), orderBy('name', 'asc'));
 
       const unsubscribe = onSnapshot(q, 
         (snapshot) => {
@@ -8799,12 +8551,6 @@ export default function Admin() {
         },
         (error) => {
           console.error("Guide fetch error:", error);
-          // Fallback if index missing
-          if (isSupplier) {
-            onSnapshot(query(collection(db, 'guides'), where('supplierId', '==', currentUserProfile.uid)), (snap) => {
-               setGuides(snap.docs.map(d => ({ id: d.id, ...d.data() } as Guide)));
-            });
-          }
           setLoading(false);
         }
       );
@@ -8827,7 +8573,7 @@ export default function Admin() {
             name,
             whatsapp,
             isActive: true,
-            supplierId: currentUserProfile.role === 'supplier' ? currentUserProfile.uid : null,
+            supplierId: null,
             createdByAdmin: isManagerOrBoss(currentUserProfile.role, currentUserProfile.email)
           });
         }
@@ -10093,20 +9839,23 @@ export default function Admin() {
                 match: [
                   'users',
                   'users-admins',
-                  'users-suppliers',
                   'users-agents',
-                  'suppliers',
+                  'access-roles',
+                ],
+                tabs: [
+                  { id: 'users-admins', label: 'User List' },
+                  { id: 'access-roles', label: 'Role Management' },
+                ],
+              },
+              {
+                match: [
                   'agents',
                   'guides',
-                  'access-roles',
                   'company-profile',
                 ],
                 tabs: [
-                  { id: 'users-admins', label: 'Staff & Accounts' },
-                  { id: 'guides', label: 'Guides & Crew' },
-                  { id: 'suppliers', label: 'Suppliers' },
                   { id: 'agents', label: 'Travel Agents' },
-                  { id: 'access-roles', label: 'Access Roles (RBAC)' },
+                  { id: 'guides', label: 'Guides & Crew' },
                   { id: 'company-profile', label: 'Company Profile' },
                 ],
               },
@@ -10126,7 +9875,9 @@ export default function Admin() {
                   { id: 'payment-settings', label: 'Payment Gateways' },
                   { id: 'communication', label: 'Email & WhatsApp' },
                   { id: 'plugin-marketplace', label: 'Modules' },
-                  { id: 'backup', label: 'Backup & Reset' },
+                  ...(effectiveRole === 'boss' && isBossRole(currentUserProfile?.role, currentUserProfile?.email)
+                    ? [{ id: 'backup' as MenuId, label: 'Backup & Reset' }]
+                    : []),
                 ],
               },
             ];
@@ -10225,8 +9976,7 @@ export default function Admin() {
 
           {/* Operational Dashboard View ("Today") */}
           {activeMenu === 'dashboard' &&
-            currentUserProfile?.role !== 'supplier' &&
-            currentUserProfile?.role !== 'agent' && (
+            effectiveRole !== 'agent' && (
               showClassicDashboard ? (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
@@ -10297,7 +10047,7 @@ export default function Admin() {
 
           {activeMenu === 'field-addons' && (
             <RoleHomeWorkspaces
-              effectiveRole="field"
+              effectiveRole="counter"
               realRole={realRole}
               fieldSection="addons"
               bookings={bookings}
@@ -10312,13 +10062,12 @@ export default function Admin() {
             />
           )}
 
-          {activeMenu === 'dashboard' &&
-            (currentUserProfile?.role === 'supplier' || currentUserProfile?.role === 'agent') && (
+          {activeMenu === 'dashboard' && effectiveRole === 'agent' && (
             <div className="space-y-6 md:space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-                    {currentUserProfile?.role === 'supplier' ? 'Supplier Dashboard' : 'Agent Portal'}
+                    Agent Portal
                   </h1>
                   <p className="text-sm text-slate-500 mt-0.5">Daily performance & operations briefing across Caspla Bali Group.</p>
                 </div>
@@ -10330,10 +10079,10 @@ export default function Admin() {
                 </div>
               </div>
 
-              <StatsDashboard bookings={bookings} tours={tours} users={users} inquiries={inquiries} role={currentUserProfile?.role} />
+              <StatsDashboard bookings={bookings} tours={tours} users={users} inquiries={inquiries} role="agent" />
 
               {/* Quick Actions and Profile Preview */}
-              {(currentUserProfile?.role === 'supplier' || currentUserProfile?.role === 'agent') && (
+              {effectiveRole === 'agent' && (
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                   <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
                     <h3 className="font-bold tracking-tight text-slate-900 mb-4 flex items-center gap-2 text-sm sm:text-base">
@@ -10360,38 +10109,7 @@ export default function Admin() {
                            </button>
                          </div>
                        )}
-                       {currentUserProfile.role === 'supplier' && (
-                         <>
-                           <button
-                             onClick={() => setActiveMenu('tours')}
-                             className="p-5 rounded-xl border border-slate-200 bg-slate-50/70 text-slate-800 flex flex-col items-center justify-center gap-2.5 hover:bg-brand-soft hover:border-brand-border hover:text-primary-hover transition-colors font-semibold text-xs group cursor-pointer"
-                           >
-                             <div className="p-2.5 bg-white rounded-lg border border-slate-200 text-primary">
-                              <Icons.Map className="h-5 w-5" />
-                             </div>
-                             Add New Tour
-                           </button>
-                           <button
-                             onClick={() => setActiveMenu('bookings')}
-                             className="p-5 rounded-xl border border-slate-200 bg-slate-50/70 text-slate-800 flex flex-col items-center justify-center text-center gap-2.5 hover:bg-brand-soft hover:border-brand-border hover:text-primary-hover transition-colors font-semibold text-xs group cursor-pointer"
-                           >
-                             <div className="p-2.5 bg-white rounded-lg border border-slate-200 text-brand-amber shrink-0">
-                               <Briefcase className="h-5 w-5" />
-                             </div>
-                             Manage Bookings
-                           </button>
-                           <button
-                             onClick={() => setActiveMenu('company-profile')}
-                             className="p-5 rounded-xl border border-slate-200 bg-slate-50/70 text-slate-800 flex flex-col items-center justify-center text-center gap-2.5 hover:bg-brand-soft hover:border-brand-border hover:text-primary-hover transition-colors font-semibold text-xs group cursor-pointer"
-                           >
-                             <div className="p-2.5 bg-white rounded-lg border border-slate-200 text-slate-700 shrink-0">
-                               <Icons.Settings className="h-5 w-5" />
-                             </div>
-                             Edit Profile
-                           </button>
-                         </>
-                       )}
-                       {currentUserProfile.role === 'agent' && (
+                       {effectiveRole === 'agent' && (
                          <>
                            <button
                              onClick={() => navigate('/')}
@@ -10409,16 +10127,16 @@ export default function Admin() {
                              <div className="p-2.5 bg-white rounded-lg border border-slate-200 text-brand-amber shrink-0">
                                <CalendarIcon className="h-5 w-5" />
                              </div>
-                             My Bookings
+                             My Bookings & Invoices
                            </button>
                            <button
-                             onClick={() => setActiveMenu('company-profile')}
+                             onClick={() => setActiveMenu('payouts')}
                              className="p-5 rounded-xl border border-slate-200 bg-slate-50/70 text-slate-800 flex flex-col items-center justify-center text-center gap-2.5 hover:bg-brand-soft hover:border-brand-border hover:text-primary-hover transition-colors font-semibold text-xs group cursor-pointer"
                            >
                              <div className="p-2.5 bg-white rounded-lg border border-slate-200 text-slate-700 shrink-0">
-                               <Icons.User className="h-5 w-5" />
+                               <Icons.HandCoins className="h-5 w-5" />
                              </div>
-                             Edit Profile
+                             My Payouts
                            </button>
                          </>
                        )}
@@ -10772,7 +10490,6 @@ export default function Admin() {
                  currentUserProfile={currentUserProfile}
                  roleFilter={
                    activeMenu === 'users-admins' ? 'admin' :
-                   activeMenu === 'users-suppliers' ? 'supplier' :
                    activeMenu === 'users-agents' ? 'agent' :
                    undefined
                  }
@@ -10845,11 +10562,8 @@ export default function Admin() {
             'ota-settings',
             'payment-settings',
             'communication',
-            'users-admins',
-            'access-roles',
             'system-logs',
             'backup',
-            'blog',
             'plugin-marketplace',
           ].includes(activeMenu) && (
             <div className="mb-5 flex flex-wrap items-center gap-1.5 bg-white border border-[#EBE9E2] rounded-2xl p-1.5">
@@ -10858,14 +10572,11 @@ export default function Admin() {
                 { id: 'ota-settings' as MenuId, label: 'OTA Channels' },
                 { id: 'payment-settings' as MenuId, label: 'Payments' },
                 { id: 'communication' as MenuId, label: 'Email & WhatsApp' },
-                { id: 'users-admins' as MenuId, label: 'Team & Users' },
-                { id: 'access-roles' as MenuId, label: 'Access Roles (RBAC)' },
                 { id: 'system-logs' as MenuId, label: 'Audit & Approvals' },
-                { id: 'blog' as MenuId, label: 'Website & CMS' },
                 { id: 'backup' as MenuId, label: 'Backup & Reset', superadminOnly: true },
               ]
                 .filter((tab) => {
-                  if (tab.superadminOnly && effectiveRole !== 'boss') return false;
+                  if (tab.superadminOnly && (effectiveRole !== 'boss' || !isBossRole(currentUserProfile?.role, currentUserProfile?.email))) return false;
                   const isPreview = Boolean(viewAsRole && viewAsRole !== realRole);
                   return canAccessMenu(
                     tab.id,
@@ -10900,7 +10611,7 @@ export default function Admin() {
                 <OtaChannelsSettingsCard />
              </div>
           )}
-          {activeMenu === 'backup' && (
+          {activeMenu === 'backup' && effectiveRole === 'boss' && isBossRole(currentUserProfile?.role, currentUserProfile?.email) && (
              <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
                 <DatabaseBackupResetManager currentUserProfile={currentUserProfile} />
              </div>
@@ -11117,7 +10828,7 @@ export default function Admin() {
               labels={labels}
               globalAddOns={globalAddOns}
               globalTransports={globalTransports}
-              suppliers={users.filter((u) => u.role === 'supplier')}
+              suppliers={users.filter((u) => (u.role as string) === 'supplier')}
               initialTab={
                 activeMenu === 'inventory-meals'
                   ? 'meals'
@@ -11166,9 +10877,9 @@ export default function Admin() {
                        <h3 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">{selectedPartner.displayName}</h3>
                        <span className={cn(
                          "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest",
-                         selectedPartner.role === 'supplier' ? "bg-amber-100 text-amber-700" : "bg-blue-100 text-blue-700"
+                         "bg-blue-100 text-blue-700"
                        )}>
-                         {selectedPartner.role}
+                         {getRoleDisplayLabel(selectedPartner.role, selectedPartner.email)}
                        </span>
                     </div>
                     <p className="text-gray-500 font-medium tracking-tight">Joined {selectedPartner.createdAt?.toDate ? format(selectedPartner.createdAt.toDate(), 'MMMM d, yyyy') : 'Unknown'}</p>
@@ -11209,44 +10920,22 @@ export default function Admin() {
                     ) : (
                        <div className="relative grid md:grid-cols-2 gap-10">
                         <div className="space-y-10">
-                           {selectedPartner.role === 'supplier' ? (
-                             <div className="space-y-6">
-                                <h4 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
-                                  <Icons.Map className="h-5 w-5 text-primary" /> Owned Tours ({tours.filter(t => t.supplierId === selectedPartner.uid).length})
-                                </h4>
-                                <div className="space-y-3">
-                                   {tours.filter(t => t.supplierId === selectedPartner.uid).slice(0, 5).map(tour => (
-                                     <div key={tour.id} className="p-4 bg-gray-50 rounded-[10px] border border-gray-100 flex items-center justify-between hover:border-primary transition-all group">
-                                        <div className="flex items-center gap-3">
-                                           <img src={tour.gallery[0] || ''} className="h-10 w-10 rounded-[10px] object-cover shadow-sm" />
-                                           <div>
-                                              <p className="text-sm font-black text-gray-900 group-hover:text-primary transition-colors">{tour.title}</p>
-                                              <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">{tour.location}</p>
-                                           </div>
-                                        </div>
-                                        <Icons.ArrowRight className="h-4 w-4 text-gray-300" />
-                                     </div>
-                                   ))}
-                                </div>
-                             </div>
-                           ) : (
-                             <div className="space-y-6">
-                                <h4 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
-                                  <Icons.Briefcase className="h-5 w-5 text-primary" /> Agent Bookings ({bookings.filter(b => b.userId === selectedPartner.uid).length})
-                                </h4>
-                                <div className="space-y-3">
-                                   {bookings.filter(b => b.userId === selectedPartner.uid).slice(0, 5).map(booking => (
-                                     <div key={booking.id} className="p-4 bg-gray-50 rounded-[10px] border border-gray-100 flex items-center justify-between hover:border-primary transition-all group">
-                                        <div>
-                                           <p className="text-sm font-black text-gray-900 group-hover:text-primary transition-colors">{booking.tourTitle}</p>
-                                           <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">{booking.date} • {booking.participants.adults} Pax</p>
-                                        </div>
-                                        <span className="text-[10px] font-black uppercase text-primary bg-orange-50 px-2 py-0.5 rounded-md">{booking.status}</span>
-                                     </div>
-                                   ))}
-                                </div>
-                             </div>
-                           )}
+                           <div className="space-y-6">
+                              <h4 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
+                                <Icons.Briefcase className="h-5 w-5 text-primary" /> Agent Bookings ({bookings.filter(b => b.userId === selectedPartner.uid || b.agentId === selectedPartner.uid).length})
+                              </h4>
+                              <div className="space-y-3">
+                                 {bookings.filter(b => b.userId === selectedPartner.uid || b.agentId === selectedPartner.uid).slice(0, 5).map(booking => (
+                                   <div key={booking.id} className="p-4 bg-gray-50 rounded-[10px] border border-gray-100 flex items-center justify-between hover:border-primary transition-all group">
+                                      <div>
+                                         <p className="text-sm font-black text-gray-900 group-hover:text-primary transition-colors">{booking.tourTitle}</p>
+                                         <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">{booking.date} • {booking.participants.adults} Pax</p>
+                                      </div>
+                                      <span className="text-[10px] font-black uppercase text-primary bg-orange-50 px-2 py-0.5 rounded-md">{booking.status}</span>
+                                   </div>
+                                 ))}
+                              </div>
+                           </div>
 
                            <div className="space-y-6">
                               <h4 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
@@ -11255,16 +10944,14 @@ export default function Admin() {
                               <div className="grid grid-cols-2 gap-4">
                                 <div className="p-6 bg-orange-50 rounded-[10px] border border-orange-100">
                                    <p className="text-xs font-bold text-primary uppercase tracking-widest mb-1">Total Value</p>
-                                   <p className="text-2xl font-black text-orange-900">
-                                     {formatPrice(bookings.filter(b => (selectedPartner.role === 'supplier' ? b.supplierId : b.userId) === selectedPartner.uid && b.status === 'confirmed').reduce((acc, b) => acc + b.totalAmount, 0))}
+                                   <p className="text-2xl font-black text-orange-900 tabular-nums">
+                                     {formatPrice(bookings.filter(b => (b.userId === selectedPartner.uid || b.agentId === selectedPartner.uid) && b.status === 'confirmed').reduce((acc, b) => acc + b.totalAmount, 0))}
                                    </p>
                                 </div>
                                 <div className="p-6 bg-blue-50 rounded-[10px] border border-blue-100">
                                    <p className="text-xs font-bold text-blue-600 uppercase tracking-widest mb-1">Share Value</p>
-                                   <p className="text-2xl font-black text-blue-900">
-                                     {selectedPartner.role === 'supplier' 
-                                       ? formatPrice(bookings.filter(b => b.supplierId === selectedPartner.uid && b.status === 'confirmed').reduce((acc, b) => acc + (b.supplierEarnings || 0), 0))
-                                       : formatPrice(bookings.filter(b => b.userId === selectedPartner.uid && b.status === 'confirmed').reduce((acc, b) => acc + (b.agentDiscount || 0), 0))}
+                                   <p className="text-2xl font-black text-blue-900 tabular-nums">
+                                     {formatPrice(bookings.filter(b => (b.userId === selectedPartner.uid || b.agentId === selectedPartner.uid) && b.status === 'confirmed').reduce((acc, b) => acc + (b.agentDiscount || 0), 0))}
                                    </p>
                                 </div>
                               </div>
@@ -11278,11 +10965,11 @@ export default function Admin() {
                            </div>
                            <div className="space-y-6">
                               <div className="flex items-center justify-between p-4 bg-white rounded-[10px] border border-gray-100">
-                                 <span className="text-sm font-medium text-gray-500">{selectedPartner.role === 'supplier' ? 'Commission Rate' : 'Discount Rate'}</span>
-                                 <span className="text-lg font-black text-gray-900">{selectedPartner.role === 'supplier' ? selectedPartner.commissionRate : selectedPartner.discountRate}%</span>
+                                 <span className="text-sm font-medium text-gray-500">Discount Rate</span>
+                                 <span className="text-lg font-black text-gray-900 tabular-nums">{selectedPartner.discountRate || 0}%</span>
                               </div>
                               <button 
-                                onClick={() => setActiveMenu('users')}
+                                onClick={() => setActiveMenu('users-admins')}
                                 className="w-full py-4 bg-white border border-gray-200 rounded-2xl text-xs font-black uppercase tracking-widest hover:border-primary transition-all text-gray-600 shadow-sm"
                               >
                                 Update Financial Terms
@@ -11326,7 +11013,7 @@ export default function Admin() {
             </div>
           ) : (
             <PartnerListing 
-              type={activeMenu === 'suppliers' ? 'supplier' : 'agent'} 
+              type="agent" 
               users={users} 
               onSelect={setSelectedPartner} 
               onDelete={handleDeleteUser}

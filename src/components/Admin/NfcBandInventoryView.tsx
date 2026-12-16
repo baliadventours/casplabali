@@ -34,6 +34,7 @@ import { Booking, UserProfile } from '../../types';
 import { cn, formatPrice } from '../../lib/utils';
 import {
   canDirectDelete,
+  canManageBandLifecycle,
   canRedeemBand,
   canRegisterPhysicalBand,
   NormalizedRole,
@@ -135,6 +136,10 @@ export default function NfcBandInventoryView({
     effectiveRole ? undefined : currentUserProfile?.email
   );
   const canOpenReader = canRedeemBand(
+    effectiveRole || currentUserProfile?.role,
+    effectiveRole ? undefined : currentUserProfile?.email
+  );
+  const canManageLifecycle = canManageBandLifecycle(
     effectiveRole || currentUserProfile?.role,
     effectiveRole ? undefined : currentUserProfile?.email
   );
@@ -1444,117 +1449,133 @@ export default function NfcBandInventoryView({
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                             {lifecycle === 'in_use' && activeDoc ? (
                               <>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    setCompleteNextState('pending_sanitation');
-                                    setCompleteRefundMethod('Cash Refund');
-                                    setCompleteTarget(row);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Completed
-                                </button>
+                                {canManageLifecycle && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setCompleteNextState('pending_sanitation');
+                                      setCompleteRefundMethod('Cash Refund');
+                                      setCompleteTarget(row);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                  >
+                                    Completed
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => setBalanceTarget(row)}
                                   className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
                                 >
-                                  Check Point/Balance
+                                  Band Details / Balance
                                 </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    setReturnTarget({ band, activeDoc, scanVerified: false })
-                                  }
-                                  className="px-2.5 py-1.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] hover:bg-teal-100/70 text-[#0F766E] text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Clearing
-                                </button>
+                                {canManageLifecycle && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      setReturnTarget({ band, activeDoc, scanVerified: false })
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] hover:bg-teal-100/70 text-[#0F766E] text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                  >
+                                    Clearing
+                                  </button>
+                                )}
                               </>
                             ) : lifecycle === 'available' ? (
-                              <>
-                                {onAssignBandToWrite && (
+                              canManageLifecycle ? (
+                                <>
+                                  {onAssignBandToWrite && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => {
+                                        setAssignBookingSearch('');
+                                        setSelectedAssignBookingId('');
+                                        setAssignTarget(row);
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                    >
+                                      Assign to a Booking
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDialog({ kind: 'mark_lost', row })}
+                                    className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                  >
+                                    Mark Lost
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDialog({ kind: 'mark_damaged', row })}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                  >
+                                    Mark Damaged
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDialog({ kind: 'delete', row })}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 hover:border-rose-200 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                  >
+                                    Delete
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="text-[11px] font-medium text-slate-400">
+                                  Ready in Stock
+                                </span>
+                              )
+                            ) : lifecycle === 'pending_sanitation' ? (
+                              canManageLifecycle ? (
+                                <>
                                   <button
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => {
-                                      setAssignBookingSearch('');
-                                      setSelectedAssignBookingId('');
-                                      setAssignTarget(row);
+                                      setClearScanVerifyInput('');
+                                      setConfirmDialog({ kind: 'clear_sanitation', row });
                                     }}
-                                    className="px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
                                   >
-                                    Assign to a Booking
+                                    Clearing
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDialog({ kind: 'mark_lost', row })}
-                                  className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Mark Lost
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDialog({ kind: 'mark_damaged', row })}
-                                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Mark Damaged
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDialog({ kind: 'delete', row })}
-                                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 hover:border-rose-200 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Delete
-                                </button>
-                              </>
-                            ) : lifecycle === 'pending_sanitation' ? (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    setClearScanVerifyInput('');
-                                    setConfirmDialog({ kind: 'clear_sanitation', row });
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Clearing
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDialog({ kind: 'mark_lost', row })}
-                                  className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Mark Lost
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDialog({ kind: 'mark_damaged', row })}
-                                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Mark Damaged
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDialog({ kind: 'delete', row })}
-                                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 hover:border-rose-200 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                                >
-                                  Delete
-                                </button>
-                              </>
-                            ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDialog({ kind: 'mark_lost', row })}
+                                    className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                  >
+                                    Mark Lost
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDialog({ kind: 'mark_damaged', row })}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                  >
+                                    Mark Damaged
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDialog({ kind: 'delete', row })}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 hover:border-rose-200 text-[11px] font-semibold cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                                  >
+                                    Delete
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="text-[11px] font-medium text-amber-700">
+                                  Awaiting Clear
+                                </span>
+                              )
+                            ) : canManageLifecycle ? (
                               <>
                                 <button
                                   type="button"
@@ -1573,6 +1594,10 @@ export default function NfcBandInventoryView({
                                   Delete
                                 </button>
                               </>
+                            ) : (
+                              <span className="text-[11px] font-medium text-slate-400">
+                                {getStatusLabel(lifecycle)}
+                              </span>
                             )}
                           </div>
                         </td>
@@ -1642,109 +1667,125 @@ export default function NfcBandInventoryView({
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       {lifecycle === 'in_use' && activeDoc ? (
                         <>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => {
-                              setCompleteNextState('pending_sanitation');
-                              setCompleteRefundMethod('Cash Refund');
-                              setCompleteTarget(row);
-                            }}
-                            className="px-3 py-2 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold cursor-pointer"
-                          >
-                            Completed
-                          </button>
+                          {canManageLifecycle && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setCompleteNextState('pending_sanitation');
+                                setCompleteRefundMethod('Cash Refund');
+                                setCompleteTarget(row);
+                              }}
+                              className="px-3 py-2 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Completed
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => setBalanceTarget(row)}
                             className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 text-[11px] font-semibold cursor-pointer"
                           >
-                            Check Point/Balance
+                            Band Details / Balance
                           </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              setReturnTarget({ band, activeDoc, scanVerified: false })
-                            }
-                            className="px-3 py-2 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] text-[11px] font-semibold cursor-pointer"
-                          >
-                            Clearing
-                          </button>
+                          {canManageLifecycle && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                setReturnTarget({ band, activeDoc, scanVerified: false })
+                              }
+                              className="px-3 py-2 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] text-[11px] font-semibold cursor-pointer"
+                            >
+                              Clearing
+                            </button>
+                          )}
                         </>
                       ) : lifecycle === 'available' ? (
-                        <>
-                          {onAssignBandToWrite && (
+                        canManageLifecycle ? (
+                          <>
+                            {onAssignBandToWrite && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAssignBookingSearch('');
+                                  setSelectedAssignBookingId('');
+                                  setAssignTarget(row);
+                                }}
+                                className="px-3 py-2 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                Assign to a Booking
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDialog({ kind: 'mark_lost', row })}
+                              className="px-2.5 py-2 rounded-lg border border-rose-200 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Mark Lost
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDialog({ kind: 'mark_damaged', row })}
+                              className="px-2.5 py-2 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Mark Damaged
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDialog({ kind: 'delete', row })}
+                              className="px-2.5 py-2 rounded-lg border border-slate-200 text-slate-500 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] font-medium text-slate-400">
+                            Ready in Stock
+                          </span>
+                        )
+                      ) : lifecycle === 'pending_sanitation' ? (
+                        canManageLifecycle ? (
+                          <>
                             <button
                               type="button"
                               onClick={() => {
-                                setAssignBookingSearch('');
-                                setSelectedAssignBookingId('');
-                                setAssignTarget(row);
+                                setClearScanVerifyInput('');
+                                setConfirmDialog({ kind: 'clear_sanitation', row });
                               }}
-                              className="px-3 py-2 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold cursor-pointer"
+                              className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
                             >
-                              Assign to a Booking
+                              Clearing
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDialog({ kind: 'mark_lost', row })}
-                            className="px-2.5 py-2 rounded-lg border border-rose-200 text-rose-700 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Mark Lost
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDialog({ kind: 'mark_damaged', row })}
-                            className="px-2.5 py-2 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Mark Damaged
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDialog({ kind: 'delete', row })}
-                            className="px-2.5 py-2 rounded-lg border border-slate-200 text-slate-500 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Delete
-                          </button>
-                        </>
-                      ) : lifecycle === 'pending_sanitation' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setClearScanVerifyInput('');
-                              setConfirmDialog({ kind: 'clear_sanitation', row });
-                            }}
-                            className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
-                          >
-                            Clearing
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDialog({ kind: 'mark_lost', row })}
-                            className="px-2.5 py-2 rounded-lg border border-rose-200 text-rose-700 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Mark Lost
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDialog({ kind: 'mark_damaged', row })}
-                            className="px-2.5 py-2 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Mark Damaged
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDialog({ kind: 'delete', row })}
-                            className="px-2.5 py-2 rounded-lg border border-slate-200 text-slate-500 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Delete
-                          </button>
-                        </>
-                      ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDialog({ kind: 'mark_lost', row })}
+                              className="px-2.5 py-2 rounded-lg border border-rose-200 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Mark Lost
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDialog({ kind: 'mark_damaged', row })}
+                              className="px-2.5 py-2 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Mark Damaged
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDialog({ kind: 'delete', row })}
+                              className="px-2.5 py-2 rounded-lg border border-slate-200 text-slate-500 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] font-medium text-amber-700">
+                            Awaiting Clear
+                          </span>
+                        )
+                      ) : canManageLifecycle ? (
                         <>
                           <button
                             type="button"
@@ -1761,6 +1802,10 @@ export default function NfcBandInventoryView({
                             Delete
                           </button>
                         </>
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">
+                          {getStatusLabel(lifecycle)}
+                        </span>
                       )}
                     </div>
                   </div>

@@ -50,7 +50,7 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
     const isRoleAdmin = decodedToken?.role === 'admin' || decodedToken?.admin === true;
 
     let isAdmin = decodedToken && (userEmail === rawAdminEmail || userEmail === 'admin@tripbone.com' || userEmail === 'kuotabox@gmail.com' || isRoleAdmin);
-    let isSupplier = booking && decodedToken && (decodedToken.uid === booking.supplierId || decodedToken.email === booking.supplierEmail) && decodedToken.role === 'supplier';
+    let isSupplier = false;
 
     // Fallback lookups in database
     if (decodedToken) {
@@ -67,13 +67,9 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
         }
 
         if (userData) {
-          if (!isAdmin && userData.role === 'admin') {
+          if (!isAdmin && (userData.role === 'admin' || userData.role === 'boss' || userData.role === 'superadmin')) {
             isAdmin = true;
             console.log(`[Email Handler] Verified admin role from Firestore for UID: ${decodedToken.uid}`);
-          }
-          if (!isSupplier && userData.role === 'supplier') {
-            isSupplier = true;
-            console.log(`[Email Handler] Verified supplier role from Firestore for UID: ${decodedToken.uid}`);
           }
         }
       } catch (err: any) {

@@ -292,8 +292,16 @@ export default function RedeemTopUpStation({
     [effectiveRole]
   );
 
-  // Active Reader Tab: ONLY Redeem | Purchase | Top Up
+  const canUseTopUp = effectiveRole !== 'fnb_staff';
+
+  // Active Reader Tab: Redeem | Purchase | Top Up (Top Up hidden for F&B staff)
   const [activeTab, setActiveTab] = useState<ReaderTabMode>('redeem');
+
+  useEffect(() => {
+    if (!canUseTopUp && activeTab === 'topup') {
+      setActiveTab('redeem');
+    }
+  }, [canUseTopUp, activeTab]);
 
   // Scanner state
   const [scanInput, setScanInput] = useState('');
@@ -1614,8 +1622,8 @@ export default function RedeemTopUpStation({
               </div>
             </div>
 
-            {/* Big 3-Button Mode Bar: Redeem | Purchase | Top Up */}
-            <div className="grid grid-cols-3 gap-2.5">
+            {/* Mode Bar: Redeem | Purchase | (Top Up when authorized) */}
+            <div className={`grid gap-2.5 ${canUseTopUp ? 'grid-cols-3' : 'grid-cols-2'}`}>
               <button
                 type="button"
                 onClick={() => setActiveTab('redeem')}
@@ -1653,18 +1661,20 @@ export default function RedeemTopUpStation({
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('topup')}
-                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 py-3.5 px-3 rounded-xl border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                  activeTab === 'topup'
-                    ? 'bg-[#0F766E] border-[#0F766E] text-white shadow-xs'
-                    : 'bg-white border-slate-200 text-slate-800 hover:border-slate-400'
-                }`}
-              >
-                <Coins className="w-5 h-5 shrink-0" />
-                <span>Top Up</span>
-              </button>
+              {canUseTopUp && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('topup')}
+                  className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 py-3.5 px-3 rounded-xl border-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                    activeTab === 'topup'
+                      ? 'bg-[#0F766E] border-[#0F766E] text-white shadow-xs'
+                      : 'bg-white border-slate-200 text-slate-800 hover:border-slate-400'
+                  }`}
+                >
+                  <Coins className="w-5 h-5 shrink-0" />
+                  <span>Top Up</span>
+                </button>
+              )}
             </div>
           </div>
 

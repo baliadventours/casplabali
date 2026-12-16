@@ -702,9 +702,9 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
     // 5. User & Catalog summaries
     const customerCount = users.filter((u) => u.role === 'customer').length;
     const agentCount = users.filter((u) => u.role === 'agent').length;
-    const supplierCount = users.filter((u) => u.role === 'supplier').length;
+    const supplierCount = 0;
     const staffCount = users.filter(
-      (u) => !['customer', 'agent', 'supplier'].includes(u.role)
+      (u) => !['customer', 'agent'].includes(u.role)
     ).length;
     const publishedToursCount = tours.filter((t) => t.status === 'published').length;
 

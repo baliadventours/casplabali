@@ -1079,9 +1079,17 @@ export default function RoleHomeWorkspaces({
   const resolveRef = useRef(resolveAndSelectBand);
   resolveRef.current = resolveAndSelectBand;
 
-  // Global USB / Bluetooth RFID Keyboard Wedge Listener on Field Home
+  // Global USB / Bluetooth RFID Keyboard Wedge Listener on Station / Counter Home
   useEffect(() => {
-    if (effectiveRole !== 'field' && effectiveRole !== 'tour_operation') return;
+    if (
+      effectiveRole !== 'counter' &&
+      effectiveRole !== 'fnb_staff' &&
+      effectiveRole !== 'boat_staff' &&
+      effectiveRole !== 'watersport_staff' &&
+      effectiveRole !== 'tour_staff'
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -1945,9 +1953,21 @@ export default function RoleHomeWorkspaces({
   );
 
   // =========================================================================
-  // 1. FIELD OPERATION HOME (REDEEM · ADD ONS · TOP-UP POINTS)
+  // 1. STATION / COUNTER HOME (REDEEM · RESTAURANT POS · PURCHASE · TOP-UP)
   // =========================================================================
-  if (effectiveRole === 'field' || effectiveRole === 'operator' || effectiveRole === 'tour_operation') {
+  if (
+    effectiveRole === 'counter' ||
+    effectiveRole === 'fnb_staff' ||
+    effectiveRole === 'boat_staff' ||
+    effectiveRole === 'watersport_staff' ||
+    effectiveRole === 'tour_staff'
+  ) {
+    const isRedeemOnlyDivision =
+      effectiveRole === 'boat_staff' ||
+      effectiveRole === 'watersport_staff' ||
+      effectiveRole === 'tour_staff';
+    const canUseHomeAddons = !isRedeemOnlyDivision;
+    const canUseHomeTopUp = effectiveRole === 'counter';
     const bandCoins = activeFieldBand ? getBandCoinBalance(activeFieldBand) : 0;
     const bandIdr = bandCoins * NFC_COIN_VALUE_IDR;
     const bandEntitlements = Array.isArray(activeFieldBand?.entitlements)
@@ -1957,7 +1977,7 @@ export default function RoleHomeWorkspaces({
       (e: any) => !(e.active === false || e.status === 'inactive' || e.status === 'redeemed')
     ).length;
 
-    const isAddOnsFocus = fieldSection === 'addons';
+    const isAddOnsFocus = canUseHomeAddons && fieldSection === 'addons';
     const activeInsideCount = projectedActiveBands.length;
 
     return (
@@ -2314,8 +2334,17 @@ export default function RoleHomeWorkspaces({
               )}
             </div>
 
-            {/* Clean Field Action Switcher: Redeem · Add Ons · Top-Up Points · Cut Points */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* Clean Field Action Switcher scoped to role permissions */}
+            <div
+              className={cn(
+                'grid gap-3',
+                isRedeemOnlyDivision
+                  ? 'grid-cols-1'
+                  : canUseHomeTopUp
+                  ? 'grid-cols-2 lg:grid-cols-4'
+                  : 'grid-cols-1 sm:grid-cols-3'
+              )}
+            >
               <button
                 type="button"
                 onClick={() => setFieldMode('redeem')}
@@ -2328,7 +2357,9 @@ export default function RoleHomeWorkspaces({
               >
                 <Ticket className="h-5 w-5 shrink-0" />
                 <div>
-                  <div className="text-sm font-bold">Redeem Band</div>
+                  <div className="text-sm font-bold">
+                    {effectiveRole === 'counter' ? 'Band Status & Redeem' : 'Redeem Band'}
+                  </div>
                   <div
                     className={cn(
                       'text-xs font-medium mt-0.5',
@@ -2340,80 +2371,88 @@ export default function RoleHomeWorkspaces({
                 </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setFieldMode('addons')}
-                className={cn(
-                  'min-h-[78px] p-4 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-2',
-                  fieldMode === 'addons'
-                    ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                    : 'bg-white border-slate-200 text-slate-950 hover:border-slate-400'
-                )}
-              >
-                <Sparkles className="h-5 w-5 shrink-0" />
-                <div>
-                  <div className="text-sm font-bold">Add Ons &amp; Extra</div>
-                  <div
-                    className={cn(
-                      'text-xs font-medium mt-0.5',
-                      fieldMode === 'addons' ? 'text-white/85' : 'text-slate-500'
-                    )}
-                  >
-                    Spot catalog &amp; rentals
+              {canUseHomeAddons && (
+                <button
+                  type="button"
+                  onClick={() => setFieldMode('addons')}
+                  className={cn(
+                    'min-h-[78px] p-4 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-2',
+                    fieldMode === 'addons'
+                      ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                      : 'bg-white border-slate-200 text-slate-950 hover:border-slate-400'
+                  )}
+                >
+                  <Sparkles className="h-5 w-5 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold">
+                      {effectiveRole === 'fnb_staff' ? 'Restaurant Order / POS' : 'Add Ons & Purchase'}
+                    </div>
+                    <div
+                      className={cn(
+                        'text-xs font-medium mt-0.5',
+                        fieldMode === 'addons' ? 'text-white/85' : 'text-slate-500'
+                      )}
+                    >
+                      {effectiveRole === 'fnb_staff' ? 'F&B menu & points order' : 'Spot catalog & extras'}
+                    </div>
                   </div>
-                </div>
-              </button>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setFieldMode('topup')}
-                className={cn(
-                  'min-h-[78px] p-4 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-2',
-                  fieldMode === 'topup'
-                    ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                    : 'bg-white border-slate-200 text-slate-950 hover:border-slate-400'
-                )}
-              >
-                <Coins className="h-5 w-5 shrink-0" />
-                <div>
-                  <div className="text-sm font-bold">Top-Up Points</div>
-                  <div
-                    className={cn(
-                      'text-xs font-medium mt-0.5',
-                      fieldMode === 'topup' ? 'text-white/85' : 'text-slate-500'
-                    )}
-                  >
-                    +50 · +100 · +250
+              {canUseHomeTopUp && (
+                <button
+                  type="button"
+                  onClick={() => setFieldMode('topup')}
+                  className={cn(
+                    'min-h-[78px] p-4 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-2',
+                    fieldMode === 'topup'
+                      ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                      : 'bg-white border-slate-200 text-slate-950 hover:border-slate-400'
+                  )}
+                >
+                  <Coins className="h-5 w-5 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold">Top-Up Points</div>
+                    <div
+                      className={cn(
+                        'text-xs font-medium mt-0.5',
+                        fieldMode === 'topup' ? 'text-white/85' : 'text-slate-500'
+                      )}
+                    >
+                      +50 · +100 · +250
+                    </div>
                   </div>
-                </div>
-              </button>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setFieldMode('cut_points')}
-                className={cn(
-                  'min-h-[78px] p-4 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-2',
-                  fieldMode === 'cut_points'
-                    ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                    : 'bg-white border-slate-200 text-slate-950 hover:border-slate-400'
-                )}
-              >
-                <Gift className="h-5 w-5 shrink-0" />
-                <div>
-                  <div className="text-sm font-bold">Cut Points</div>
-                  <div
-                    className={cn(
-                      'text-xs font-medium mt-0.5',
-                      fieldMode === 'cut_points' ? 'text-white/85' : 'text-slate-500'
-                    )}
-                  >
-                    Deduct reward points
+              {canUseHomeAddons && (
+                <button
+                  type="button"
+                  onClick={() => setFieldMode('cut_points')}
+                  className={cn(
+                    'min-h-[78px] p-4 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-2',
+                    fieldMode === 'cut_points'
+                      ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                      : 'bg-white border-slate-200 text-slate-950 hover:border-slate-400'
+                  )}
+                >
+                  <Gift className="h-5 w-5 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold">Cut Points</div>
+                    <div
+                      className={cn(
+                        'text-xs font-medium mt-0.5',
+                        fieldMode === 'cut_points' ? 'text-white/85' : 'text-slate-500'
+                      )}
+                    >
+                      Deduct reward points
+                    </div>
                   </div>
-                </div>
-              </button>
+                </button>
+              )}
             </div>
 
-            {fieldMode === 'redeem' ? (
+            {fieldMode === 'redeem' || isRedeemOnlyDivision ? (
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
                   <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
@@ -2886,9 +2925,9 @@ export default function RoleHomeWorkspaces({
   }
 
   // =========================================================================
-  // 1B. BAND ADMIN WORKSPACE (ADD · COLLECT · CLEAR · RETURN LIFECYCLE)
+  // 1B. LEGACY BAND ADMIN FALLBACK (now handled by Reservation)
   // =========================================================================
-  if (effectiveRole === 'band_admin') {
+  if ((effectiveRole as string) === 'band_admin') {
     const q = bandAdminQuery.trim().toLowerCase();
     const filteredCleaning = pendingSanitationBands.filter((b) => {
       if (!q) return true;

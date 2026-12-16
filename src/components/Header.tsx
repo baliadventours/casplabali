@@ -699,9 +699,7 @@ export default function Header() {
                 <div className="p-1.5 space-y-0.5">
                   <Link 
                     to={
-                      profile?.role === 'supplier'
-                        ? '/supplier'
-                        : profile?.role === 'agent'
+                      profile?.role === 'agent'
                         ? '/agent'
                         : isStaffDashboardRole(profile?.role, user?.email)
                         ? '/admin'

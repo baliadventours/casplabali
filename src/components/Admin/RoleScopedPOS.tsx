@@ -351,10 +351,14 @@ export default function RoleScopedPOS({
               : 'Closed-Loop Wristband Points · Published Rate'}
           </p>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            Point of Sales (Add-Ons)
+            {effectiveRole === 'fnb_staff'
+              ? 'Restaurant Order / POS'
+              : 'Point of Sales (Add-Ons)'}
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Guests purchase points first, then spend points for Tour, F&amp;B, Water Sport, and Boat add-ons. Items write straight to the band database for field redemption.
+            {effectiveRole === 'fnb_staff'
+              ? 'Take Beach Club & Restaurant food and beverage orders paid via guest Wristband Points. Orders post straight to the F&B redeem queue.'
+              : 'Guests purchase points first, then spend points for Tour, F&B, Water Sport, and Boat add-ons. Items write straight to the band database for field redemption.'}
           </p>
         </div>
 

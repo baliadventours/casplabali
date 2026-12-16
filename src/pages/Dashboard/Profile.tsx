@@ -68,7 +68,7 @@ export default function Profile() {
         dateOfBirth: profile.dateOfBirth || '',
         bio: profile.bio || ''
       });
-      if (profile.role === 'supplier') {
+      if (profile.role === 'agent') {
         setPayoutData({
           type: profile.payoutMethod?.type || 'bank_transfer',
           bankName: profile.payoutMethod?.bankName || '',
@@ -129,7 +129,7 @@ export default function Profile() {
 
   const tabs = [
     { id: 'personal', label: 'Personal Info', icon: User },
-    ...(profile?.role === 'supplier' ? [{ id: 'payout', label: 'Payout Method', icon: Wallet }] : []),
+    ...(profile?.role === 'agent' ? [{ id: 'payout', label: 'Payout Method', icon: Wallet }] : []),
     { id: 'security', label: 'Security', icon: Shield },
     { id: 'notifications', label: 'Notifications', icon: Bell },
   ];
@@ -316,7 +316,7 @@ export default function Profile() {
               </motion.div>
             )}
 
-            {activeTab === 'payout' && profile?.role === 'supplier' && (
+            {activeTab === 'payout' && profile?.role === 'agent' && (
               <motion.div
                 key="payout"
                 initial={{ opacity: 0, x: 12 }}

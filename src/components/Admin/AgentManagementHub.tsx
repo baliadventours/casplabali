@@ -26,7 +26,7 @@ import {
 import { db } from '../../lib/firebase';
 import { Booking, UserProfile } from '../../types';
 import { cn } from '../../lib/utils';
-import { canDirectDelete, NormalizedRole } from '../../lib/rbac';
+import { canAccessMenu, canDirectDelete, NormalizedRole } from '../../lib/rbac';
 import { resolveInvoiceAmounts } from '../../lib/bookingPayment';
 import PayoutManager from './PayoutManager';
 import AgentDetailDrawer, {
@@ -57,6 +57,8 @@ export default function AgentManagementHub({
   currentUserProfile,
 }: AgentManagementHubProps) {
   const allowDirectDelete = canDirectDelete(effectiveRole, currentUserProfile?.email);
+  const canDeleteAgents = allowDirectDelete || effectiveRole === 'reservation';
+  const canManagePayouts = canAccessMenu('payouts', effectiveRole, currentUserProfile?.email);
 
   const [viewMode, setViewMode] = useState<'directory' | 'payouts'>('directory');
   const [search, setSearch] = useState('');
@@ -513,7 +515,7 @@ export default function AgentManagementHub({
   };
 
   const handleDeleteAgent = async (ag: AgentDirectoryRecord) => {
-    if (!allowDirectDelete || ag.source !== 'agents') return;
+    if (!canDeleteAgents || ag.source !== 'agents') return;
     try {
       await deleteDoc(doc(db, 'agents', ag.id));
       if (detailAgentId === ag.id) setDetailAgentId(null);
@@ -605,19 +607,21 @@ export default function AgentManagementHub({
                 <Users className="h-3.5 w-3.5" />
                 <span>Agents ({allAgents.length})</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('payouts')}
-                className={cn(
-                  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
-                  viewMode === 'payouts'
-                    ? 'bg-white text-slate-950 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-950'
-                )}
-              >
-                <HandCoins className="h-3.5 w-3.5" />
-                <span>Payout Queue</span>
-              </button>
+              {canManagePayouts && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('payouts')}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                    viewMode === 'payouts'
+                      ? 'bg-white text-slate-950 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-950'
+                  )}
+                >
+                  <HandCoins className="h-3.5 w-3.5" />
+                  <span>Payout Queue</span>
+                </button>
+              )}
             </div>
 
             {viewMode === 'directory' && (
@@ -666,7 +670,7 @@ export default function AgentManagementHub({
           </div>
         </div>
 
-        {viewMode === 'payouts' ? (
+        {canManagePayouts && viewMode === 'payouts' ? (
           <div className="p-4">
             <PayoutManager
               currentUserProfile={currentUserProfile || null}
@@ -820,7 +824,7 @@ export default function AgentManagementHub({
                           <span>Details</span>
                           <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                         </button>
-                        {allowDirectDelete && ag.source === 'agents' && (
+                        {canDeleteAgents && ag.source === 'agents' && (
                           <button
                             type="button"
                             onClick={() => handleDeleteAgent(ag)}

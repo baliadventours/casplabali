@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, Loader2, RotateCcw, X } from 'lucide-react
 import { db } from '../../../lib/firebase';
 import { Booking, UserProfile } from '../../../types';
 import { cn } from '../../../lib/utils';
-import { canDirectDelete, NormalizedRole } from '../../../lib/rbac';
+import { canDirectDelete, isBossRole, NormalizedRole } from '../../../lib/rbac';
 import { logSystemEvent } from '../../../lib/systemLogger';
 import type { DeleteRequestTarget } from '../DeleteRequestModal';
 import { getBandCoinBalance, NFC_COIN_VALUE_IDR, StoredWristbandDoc } from '../nfcHubHelpers';
@@ -54,6 +54,7 @@ export default function EnterpriseAccountingHub({
   onRequestDelete,
 }: EnterpriseAccountingHubProps) {
   const allowDirectDelete = canDirectDelete(effectiveRole);
+  const isSuperAdmin = isBossRole(effectiveRole, currentUserProfile?.email);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [customCoa, setCustomCoa] = useState<CoaAccountDoc[]>([]);
@@ -113,7 +114,7 @@ export default function EnterpriseAccountingHub({
   };
 
   const handleConfirmResetToZero = async () => {
-    if (!allowDirectDelete || resettingToZero) return;
+    if (!isSuperAdmin || resettingToZero) return;
     setResettingToZero(true);
     try {
       const res = await executeAccountingResetToZero(currentUserProfile);
@@ -487,11 +488,12 @@ export default function EnterpriseAccountingHub({
           settings={settings}
           financialTotals={financialTotals}
           canDirectDelete={allowDirectDelete}
+          isSuperAdmin={isSuperAdmin}
           onDeleteRecord={handleDeleteRecord}
           onRequestDelete={onRequestDelete}
           currentUserProfile={currentUserProfile}
           onNotify={handleNotify}
-          onOpenResetModal={allowDirectDelete ? () => setShowResetModal(true) : undefined}
+          onOpenResetModal={isSuperAdmin ? () => setShowResetModal(true) : undefined}
         />
       )}
 

@@ -65,7 +65,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [assignEmail, setAssignEmail] = useState<string>('');
   const [assignName, setAssignName] = useState<string>('');
-  const [assignRole, setAssignRole] = useState<UserRole>('field');
+  const [assignRole, setAssignRole] = useState<UserRole>('reservation');
   const [isAssigning, setIsAssigning] = useState(false);
 
   // User list filter & search
