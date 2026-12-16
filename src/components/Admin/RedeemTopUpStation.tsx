@@ -1356,9 +1356,9 @@ export default function RedeemTopUpStation({
       await addDoc(collection(db, 'accounting_entries'), {
         date: nowIso.slice(0, 10),
         createdAt: nowIso,
-        type: 'INCOME',
-        category: 'NFC Counter Top-Up',
-        description: `Band Top-Up +${parsedTopUpPoints} Pts (${getBandCodeForDoc(attachedBand)} - ${attachedBand.guestName}) via ${counterPaymentMethod}`,
+        type: 'LIABILITY',
+        category: 'NFC Wristband Deposit (Prepaid)',
+        description: `Band Top-Up Deposit +${parsedTopUpPoints} Pts (${getBandCodeForDoc(attachedBand)} - ${attachedBand.guestName}) via ${counterPaymentMethod}`,
         amount: topUpAmountIdr,
         paymentMethod: counterPaymentMethod,
         bookingId: attachedBand.bookingId,

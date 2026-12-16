@@ -318,6 +318,13 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
     includedMenuIds: ['bookings', 'nfc-write', 'import-bookings', 'plugin-kiosk', 'plugin-ota'],
   },
   {
+    id: 'transactions',
+    label: 'Transactions',
+    section: 'operational',
+    description: 'Unified ledger for Bookings, POS Purchases & Wristband Top-Up Deposits',
+    includedMenuIds: ['transactions'],
+  },
+  {
     id: 'nfc-station',
     label: 'POS & Band Scanner',
     section: 'operational',
@@ -560,6 +567,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     modules: [
       'dashboard',
       'bookings',
+      'transactions',
       'module-package',
       'module-tour',
       'module-boat',
@@ -593,6 +601,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     modules: [
       'dashboard',
       'bookings',
+      'transactions',
       'nfc-bands',
       'agents',
       'schedule',
@@ -631,7 +640,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     },
   },
   fnb_staff: {
-    modules: ['nfc-station'],
+    modules: ['transactions', 'nfc-station'],
     capabilities: {
       canRedeemBand: true,
       requiresPhysicalScanToRedeem: true,
@@ -656,6 +665,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     modules: [
       'dashboard',
       'bookings',
+      'transactions',
       'analytics',
       'plugin-accounting',
       'agents',
@@ -671,7 +681,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     },
   },
   counter: {
-    modules: ['nfc-station', 'nfc-bands'],
+    modules: ['transactions', 'nfc-station', 'nfc-bands'],
     capabilities: {
       canRedeemBand: true,
       requiresPhysicalScanToRedeem: true,
@@ -682,7 +692,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     },
   },
   agent: {
-    modules: ['dashboard', 'bookings', 'payouts'],
+    modules: ['dashboard', 'bookings', 'transactions', 'payouts'],
     capabilities: {
       canRedeemBand: false,
       requiresPhysicalScanToRedeem: true,
@@ -694,7 +704,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   },
 };
 
-const RBAC_STORAGE_KEY = 'caspla_rbac_matrix_v10';
+const RBAC_STORAGE_KEY = 'caspla_rbac_matrix_v11';
 
 let activeRbacMatrix: RbacMatrixConfig = loadCachedRbacMatrix();
 
@@ -713,12 +723,22 @@ function loadCachedRbacMatrix(): RbacMatrixConfig {
 export function mergeWithDefaultRbacMatrix(partial?: Partial<RbacMatrixConfig> | null): RbacMatrixConfig {
   if (!partial || typeof partial !== 'object') return DEFAULT_RBAC_MATRIX;
   const out: RbacMatrixConfig = { ...DEFAULT_RBAC_MATRIX };
+  const hasAnyTransactionsConfig = Object.values(partial).some(
+    (entry: any) => Array.isArray(entry?.modules) && entry.modules.includes('transactions')
+  );
   (Object.keys(DEFAULT_RBAC_MATRIX) as ConfigurableRole[]).forEach((role) => {
     const incoming = (partial as any)[role];
     if (incoming && typeof incoming === 'object') {
       const cleanedModules = Array.isArray(incoming.modules)
         ? incoming.modules.filter((m: string) => m !== 'backup')
-        : DEFAULT_RBAC_MATRIX[role].modules;
+        : [...DEFAULT_RBAC_MATRIX[role].modules];
+      if (
+        !hasAnyTransactionsConfig &&
+        DEFAULT_RBAC_MATRIX[role].modules.includes('transactions') &&
+        !cleanedModules.includes('transactions')
+      ) {
+        cleanedModules.push('transactions');
+      }
       out[role] = {
         modules: cleanedModules,
         capabilities: {

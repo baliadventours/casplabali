@@ -1,0 +1,1203 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import {
+  ArrowUpRight,
+  CalendarCheck,
+  Check,
+  Coins,
+  Copy,
+  Download,
+  ExternalLink,
+  ReceiptText,
+  Search,
+  ShoppingCart,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { db } from '../../lib/firebase';
+import { Booking, UserProfile } from '../../types';
+import { NormalizedRole } from '../../lib/rbac';
+
+type TxKind = 'booking' | 'pos' | 'topup';
+type TypeFilter = 'all' | TxKind;
+type DatePreset = 'all' | 'today' | '7d' | 'month' | 'custom';
+type AccountingClass = 'revenue' | 'deposit' | 'excluded';
+
+interface PosOrderLineItem {
+  name: string;
+  categoryKey?: string;
+  qty: number;
+  unitPrice: number;
+  unitPoints?: number;
+  subtotal: number;
+}
+
+interface UnifiedTransaction {
+  id: string;
+  sourceId: string;
+  kind: TxKind;
+  accountingClass: AccountingClass;
+  reference: string;
+  guestName: string;
+  guestEmail?: string;
+  guestPhone?: string;
+  summary: string;
+  bandCode?: string;
+  paymentMethod: string;
+  statusLabel: string;
+  statusTone: 'success' | 'warning' | 'neutral' | 'danger';
+  amountIdr: number;
+  pointsDelta?: number;
+  balanceAfter?: number;
+  dateIso: string; // YYYY-MM-DD for filtering
+  timestampMs: number;
+  displayDateTime: string;
+  operatorOrAgent?: string;
+  stationLabel?: string;
+  // Booking-specific details
+  bookingObj?: Booking;
+  scheduledDate?: string;
+  paxLabel?: string;
+  bundledInclusions?: string[];
+  // POS-specific details
+  posItems?: PosOrderLineItem[];
+  totalUnits?: number;
+  redeemedUnits?: number;
+  recognizedRevenueIdr?: number;
+  // Top-up-specific details
+  receiptNote?: string;
+}
+
+interface TransactionsHubProps {
+  bookings: Booking[];
+  effectiveRole: NormalizedRole;
+  currentUserProfile?: UserProfile | null;
+  onOpenBooking?: (booking: Booking) => void;
+  onNavigateMenu?: (menuId: string) => void;
+  canAccessPos?: boolean;
+  canAccessBookings?: boolean;
+}
+
+const formatIDR = (val: number) =>
+  `Rp ${Math.round(Number(val || 0)).toLocaleString('id-ID')}`;
+
+function toDateMs(raw: any): number {
+  if (!raw) return 0;
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof raw?.toDate === 'function') {
+    return raw.toDate().getTime();
+  }
+  if (typeof raw?.seconds === 'number') {
+    return raw.seconds * 1000;
+  }
+  return 0;
+}
+
+function formatDateTime(ms: number, fallbackDate?: string): { dateIso: string; display: string } {
+  if (!ms && fallbackDate) {
+    return { dateIso: fallbackDate.slice(0, 10), display: fallbackDate.slice(0, 10) };
+  }
+  const d = new Date(ms || Date.now());
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const dateIso = `${y}-${m}-${day}`;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const display = `${day} ${months[d.getMonth()]} ${y}, ${hh}:${mm}`;
+  return { dateIso, display };
+}
+
+function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function isTopUpRecord(raw: any): boolean {
+  const typeStr = String(raw?.type || '').toUpperCase();
+  const catStr = String(raw?.category || '').toUpperCase();
+  const actionStr = String(raw?.action || raw?.description || '').toUpperCase();
+  if (typeStr.includes('REFUND') || catStr.includes('REFUND') || typeStr.includes('DEDUCT') || typeStr.includes('REDEEM') || typeStr.includes('PURCHASE')) {
+    return false;
+  }
+  return (
+    typeStr === 'TOPUP' ||
+    typeStr === 'TOP_UP' ||
+    typeStr === 'POINTS_TOPUP' ||
+    catStr === 'MANUAL_TOPUP' ||
+    catStr === 'GT_CODE_TOPUP' ||
+    catStr === 'TOPUP' ||
+    actionStr.includes('TOP-UP') ||
+    actionStr.includes('TOPUP')
+  );
+}
+
+export default function TransactionsHub({
+  bookings,
+  effectiveRole,
+  currentUserProfile,
+  onOpenBooking,
+  onNavigateMenu,
+  canAccessPos = false,
+  canAccessBookings = false,
+}: TransactionsHubProps) {
+  const isAgent = effectiveRole === 'agent';
+
+  const [posOrdersRaw, setPosOrdersRaw] = useState<any[]>([]);
+  const [topUpsRaw, setTopUpsRaw] = useState<any[]>([]);
+  const [loadingPos, setLoadingPos] = useState(true);
+  const [loadingTopUps, setLoadingTopUps] = useState(!isAgent);
+
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [datePreset, setDatePreset] = useState<DatePreset>('all');
+  const [customDate, setCustomDate] = useState<string>(getTodayIso());
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTx, setSelectedTx] = useState<UnifiedTransaction | null>(null);
+  const [copiedRef, setCopiedRef] = useState<string | null>(null);
+
+  // Subscribe to POS Orders
+  useEffect(() => {
+    const q = query(collection(db, 'pos_orders'), limit(350));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+        setPosOrdersRaw(rows);
+        setLoadingPos(false);
+      },
+      () => {
+        setLoadingPos(false);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  // Subscribe to NFC Top-Up Deposits (hidden for Agent role)
+  useEffect(() => {
+    if (isAgent) {
+      setTopUpsRaw([]);
+      setLoadingTopUps(false);
+      return;
+    }
+    const q = query(collection(db, 'nfc_transactions'), limit(350));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const rows = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter(isTopUpRecord);
+        setTopUpsRaw(rows);
+        setLoadingTopUps(false);
+      },
+      () => {
+        setLoadingTopUps(false);
+      }
+    );
+    return () => unsub();
+  }, [isAgent]);
+
+  // Close drawer on Escape
+  useEffect(() => {
+    if (!selectedTx) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedTx(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedTx]);
+
+  // Normalize all records into one unified, sorted list
+  const allTransactions = useMemo<UnifiedTransaction[]>(() => {
+    const unified: UnifiedTransaction[] = [];
+
+    // 1. Bookings
+    for (const b of bookings) {
+      const bAny = b as any;
+      const ms = toDateMs(bAny.createdAt) || toDateMs(b.date);
+      const { dateIso, display } = formatDateTime(ms, b.date);
+      const statusRaw = String(b.status || 'pending').toLowerCase();
+      const payStatusRaw = String(bAny.paymentStatus || '').toLowerCase();
+      const isCancelled = statusRaw === 'cancelled' || statusRaw === 'canceled' || statusRaw === 'refunded';
+
+      let statusLabel = 'Pending';
+      let statusTone: UnifiedTransaction['statusTone'] = 'warning';
+      if (isCancelled) {
+        statusLabel = statusRaw === 'refunded' ? 'Refunded' : 'Cancelled';
+        statusTone = 'danger';
+      } else if (statusRaw === 'completed' || payStatusRaw === 'paid') {
+        statusLabel = payStatusRaw === 'paid' ? 'Paid' : 'Completed';
+        statusTone = 'success';
+      } else if (statusRaw === 'confirmed') {
+        statusLabel = 'Confirmed';
+        statusTone = 'success';
+      } else if (payStatusRaw === 'partial') {
+        statusLabel = 'Partial Paid';
+        statusTone = 'warning';
+      }
+
+      const adults = Number(b.participants?.adults || 0);
+      const children = Number(b.participants?.children || 0);
+      const paxLabel = `${adults} Adult${adults === 1 ? '' : 's'}${children > 0 ? `, ${children} Child` : ''}`;
+
+      const inclusions: string[] = Array.isArray(bAny.redeemableItems)
+        ? bAny.redeemableItems
+            .map((item: any) => String(item?.name || item?.title || '').trim())
+            .filter(Boolean)
+        : [];
+
+      const refCode =
+        String(bAny.bookingRef || bAny.reference || '').trim() ||
+        `BK-${String(b.id || '').slice(-8).toUpperCase()}`;
+
+      unified.push({
+        id: `booking:${b.id}`,
+        sourceId: b.id,
+        kind: 'booking',
+        accountingClass: isCancelled ? 'excluded' : 'revenue',
+        reference: refCode,
+        guestName: b.customerData?.fullName || bAny.customerName || 'Guest',
+        guestEmail: b.customerData?.email,
+        guestPhone: b.customerData?.phone,
+        summary: b.tourTitle || bAny.packageName || 'Tour / Package Booking',
+        bandCode: bAny.bandCode || bAny.rfidTag || undefined,
+        paymentMethod: bAny.paymentMethod || (bAny.agentName ? 'Agent Invoice' : 'Direct Booking'),
+        statusLabel,
+        statusTone,
+        amountIdr: Number(b.totalAmount || 0),
+        dateIso,
+        timestampMs: ms,
+        displayDateTime: display,
+        operatorOrAgent: bAny.agentName || bAny.createdByEmail || undefined,
+        bookingObj: b,
+        scheduledDate: b.date,
+        paxLabel,
+        bundledInclusions: inclusions,
+      });
+    }
+
+    // 2. POS Purchases
+    const agentUid = currentUserProfile?.uid;
+    const agentEmail = (currentUserProfile?.email || '').toLowerCase();
+
+    for (const o of posOrdersRaw) {
+      if (isAgent) {
+        const matchesAgent =
+          (agentUid && o.agentId === agentUid) ||
+          (agentEmail && String(o.agentEmail || '').toLowerCase() === agentEmail);
+        if (!matchesAgent) continue;
+      }
+
+      const ms = toDateMs(o.createdAt) || toDateMs(o.serverCreatedAt);
+      const { dateIso, display } = formatDateTime(ms);
+      const items: PosOrderLineItem[] = Array.isArray(o.items)
+        ? o.items.map((it: any) => ({
+            name: String(it.name || 'Item'),
+            categoryKey: it.categoryKey,
+            qty: Number(it.qty || 1),
+            unitPrice: Number(it.unitPrice || 0),
+            unitPoints: Number(it.unitPoints || 0),
+            subtotal: Number(it.subtotal || Number(it.unitPrice || 0) * Number(it.qty || 1)),
+          }))
+        : [];
+
+      const totalUnits = Number(o.totalUnits || o.totalItems || items.reduce((s, i) => s + i.qty, 0));
+      const redeemedUnits = Number(o.redeemedUnits || 0);
+      const isCancelled = String(o.status || '').toLowerCase() === 'cancelled' || String(o.status || '').toLowerCase() === 'void';
+      const isFullyRedeemed =
+        String(o.revenueStatus || '').toLowerCase() === 'earned' ||
+        String(o.status || '').toLowerCase() === 'completed' ||
+        (totalUnits > 0 && redeemedUnits >= totalUnits);
+
+      let statusLabel = 'Pending Redeem';
+      let statusTone: UnifiedTransaction['statusTone'] = 'warning';
+      if (isCancelled) {
+        statusLabel = 'Voided';
+        statusTone = 'danger';
+      } else if (isFullyRedeemed) {
+        statusLabel = 'Redeemed';
+        statusTone = 'success';
+      } else if (redeemedUnits > 0) {
+        statusLabel = `Redeemed ${redeemedUnits}/${totalUnits}`;
+        statusTone = 'warning';
+      }
+
+      const summary =
+        items.length > 0
+          ? items.map((i) => (i.qty > 1 ? `${i.qty}x ${i.name}` : i.name)).join(', ')
+          : o.stationLabel || 'POS Purchase';
+
+      unified.push({
+        id: `pos:${o.id}`,
+        sourceId: o.id,
+        kind: 'pos',
+        accountingClass: isCancelled ? 'excluded' : 'revenue',
+        reference: String(o.orderRef || `POS-${String(o.id).slice(-6).toUpperCase()}`),
+        guestName: String(o.customerName || 'Walk-In Guest'),
+        summary,
+        bandCode: o.bandCode || undefined,
+        paymentMethod: String(o.paymentMethod || 'Band Points'),
+        statusLabel,
+        statusTone,
+        amountIdr: Number(o.totalAmount || 0),
+        pointsDelta: o.totalPoints ? -Math.abs(Number(o.totalPoints)) : undefined,
+        dateIso,
+        timestampMs: ms,
+        displayDateTime: display,
+        operatorOrAgent: o.agentName || o.cashierEmail || undefined,
+        stationLabel: o.stationLabel || 'Point of Sales',
+        posItems: items,
+        totalUnits,
+        redeemedUnits,
+        recognizedRevenueIdr: Number(o.recognizedRevenueIDR || 0),
+      });
+    }
+
+    // 3. Wristband Top-Ups (Strictly Prepaid Deposit / Liability — NOT Revenue)
+    if (!isAgent) {
+      for (const t of topUpsRaw) {
+        const ms = toDateMs(t.createdAt) || toDateMs(t.dateTime) || toDateMs(t.serverCreatedAt);
+        const { dateIso, display } = formatDateTime(ms);
+        const pts = Math.abs(Number(t.pointsDelta ?? t.points ?? t.amountPoints ?? 0));
+        const amountIdr = Math.abs(
+          Number(t.amountIdr ?? t.amountIDR ?? t.amount ?? (pts > 0 ? pts * 1000 : 0))
+        );
+        if (amountIdr <= 0 && pts <= 0) continue;
+
+        const refCode =
+          String(t.refCode || t.gtRefNumber || '').trim() ||
+          `TOP-${String(t.id).slice(-6).toUpperCase()}`;
+
+        unified.push({
+          id: `topup:${t.id}`,
+          sourceId: t.id,
+          kind: 'topup',
+          accountingClass: 'deposit',
+          reference: refCode,
+          guestName: String(t.guestName || t.customerName || 'Wristband Guest'),
+          summary: `Wristband Top-Up${pts > 0 ? ` (+${pts.toLocaleString('id-ID')} Pts)` : ''}`,
+          bandCode: t.bandCode || t.bandBookingId || undefined,
+          paymentMethod: String(t.paymentMethod || 'Cash (IDR)'),
+          statusLabel: 'Deposit Recorded',
+          statusTone: 'neutral',
+          amountIdr,
+          pointsDelta: pts,
+          balanceAfter:
+            typeof t.pointsBalanceAfter === 'number'
+              ? t.pointsBalanceAfter
+              : typeof t.balanceAfter === 'number'
+              ? t.balanceAfter
+              : undefined,
+          dateIso,
+          timestampMs: ms,
+          displayDateTime: display,
+          operatorOrAgent: t.operatorEmail || t.staffName || undefined,
+          receiptNote: t.receiptNote || t.note || undefined,
+        });
+      }
+    }
+
+    return unified.sort((a, b) => b.timestampMs - a.timestampMs);
+  }, [bookings, posOrdersRaw, topUpsRaw, isAgent, currentUserProfile?.uid, currentUserProfile?.email]);
+
+  // Apply date preset + search + status filters first (so KPI cards reflect date/search period)
+  const periodFiltered = useMemo(() => {
+    const todayIso = getTodayIso();
+    const nowMs = Date.now();
+    const sevenDaysAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+    const thisMonthPrefix = todayIso.slice(0, 7);
+    const q = searchQuery.trim().toLowerCase();
+
+    return allTransactions.filter((tx) => {
+      if (datePreset === 'today' && tx.dateIso !== todayIso) return false;
+      if (datePreset === '7d' && tx.timestampMs < sevenDaysAgoMs) return false;
+      if (datePreset === 'month' && !tx.dateIso.startsWith(thisMonthPrefix)) return false;
+      if (datePreset === 'custom' && customDate && tx.dateIso !== customDate) return false;
+
+      if (statusFilter !== 'all') {
+        const s = tx.statusLabel.toLowerCase();
+        if (statusFilter === 'paid_confirmed' && tx.statusTone !== 'success') return false;
+        if (statusFilter === 'pending' && tx.statusTone !== 'warning') return false;
+        if (statusFilter === 'deposit' && tx.accountingClass !== 'deposit') return false;
+        if (statusFilter === 'cancelled' && tx.statusTone !== 'danger' && !s.includes('cancel') && !s.includes('void')) return false;
+      }
+
+      if (q) {
+        const haystack = [
+          tx.reference,
+          tx.guestName,
+          tx.summary,
+          tx.bandCode || '',
+          tx.paymentMethod,
+          tx.operatorOrAgent || '',
+          tx.statusLabel,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [allTransactions, datePreset, customDate, statusFilter, searchQuery]);
+
+  // Final list after Type tab filter
+  const visibleTransactions = useMemo(() => {
+    if (typeFilter === 'all') return periodFiltered;
+    return periodFiltered.filter((tx) => tx.kind === typeFilter);
+  }, [periodFiltered, typeFilter]);
+
+  // KPI Totals — strictly separating Revenue (Bookings + POS) from Prepaid Deposits (Top-Ups)
+  const metrics = useMemo(() => {
+    let bookingRevenue = 0;
+    let bookingCount = 0;
+    let bookingPaidCount = 0;
+
+    let posRevenue = 0;
+    let posCount = 0;
+    let posRedeemedCount = 0;
+
+    let topUpDeposit = 0;
+    let topUpCount = 0;
+
+    for (const tx of periodFiltered) {
+      if (tx.kind === 'booking') {
+        bookingCount += 1;
+        if (tx.accountingClass === 'revenue') {
+          bookingRevenue += tx.amountIdr;
+          if (tx.statusTone === 'success') bookingPaidCount += 1;
+        }
+      } else if (tx.kind === 'pos') {
+        posCount += 1;
+        if (tx.accountingClass === 'revenue') {
+          posRevenue += tx.amountIdr;
+          if (tx.statusTone === 'success') posRedeemedCount += 1;
+        }
+      } else if (tx.kind === 'topup') {
+        topUpCount += 1;
+        topUpDeposit += tx.amountIdr;
+      }
+    }
+
+    return {
+      totalRevenue: bookingRevenue + posRevenue,
+      bookingRevenue,
+      bookingCount,
+      bookingPaidCount,
+      posRevenue,
+      posCount,
+      posRedeemedCount,
+      topUpDeposit,
+      topUpCount,
+      totalRecords: periodFiltered.length,
+    };
+  }, [periodFiltered]);
+
+  const handleCopyRef = (ref: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(ref).catch(() => {});
+    }
+    setCopiedRef(ref);
+    setTimeout(() => setCopiedRef(null), 1600);
+  };
+
+  const handleExportCsv = () => {
+    const headers = [
+      'Reference',
+      'Date',
+      'Type',
+      'Accounting Classification',
+      'Guest',
+      'Band Code',
+      'Description',
+      'Payment Method',
+      'Status',
+      'Amount (IDR)',
+      'Operator / Agent',
+    ];
+    const escape = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = visibleTransactions.map((tx) => [
+      tx.reference,
+      tx.displayDateTime,
+      tx.kind === 'booking' ? 'Booking' : tx.kind === 'pos' ? 'POS Purchase' : 'Wristband Top-Up',
+      tx.accountingClass === 'revenue'
+        ? 'Revenue'
+        : tx.accountingClass === 'deposit'
+        ? 'Prepaid Deposit (Liability - Not Revenue)'
+        : 'Excluded (Cancelled/Void)',
+      tx.guestName,
+      tx.bandCode || '',
+      tx.summary,
+      tx.paymentMethod,
+      tx.statusLabel,
+      Math.round(tx.amountIdr),
+      tx.operatorOrAgent || '',
+    ]);
+    const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `caspla-transactions-${getTodayIso()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const isLoading = loadingPos || loadingTopUps;
+
+  const statusTextClass = (tone: UnifiedTransaction['statusTone']) => {
+    if (tone === 'success') return 'text-emerald-700';
+    if (tone === 'warning') return 'text-amber-700';
+    if (tone === 'danger') return 'text-rose-700';
+    return 'text-slate-600';
+  };
+
+  const typeLabel = (kind: TxKind) => {
+    if (kind === 'booking') return 'Booking';
+    if (kind === 'pos') return 'POS Purchase';
+    return 'Top-Up · Deposit';
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Transactions
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            {isAgent
+              ? 'All your bookings and attributed POS add-on purchases in one ledger.'
+              : 'Unified sales ledger for bookings and POS purchases, with wristband deposits tracked separately.'}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          {canAccessPos && onNavigateMenu && (
+            <button
+              type="button"
+              onClick={() => onNavigateMenu('plugin-pos')}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-teal-700"
+            >
+              <ShoppingCart className="w-4 h-4 text-slate-500" />
+              Open POS
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={visibleTransactions.length === 0}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-teal-700"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Summary Strip — Strict Separation Between Revenue and Prepaid Deposits */}
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${isAgent ? 'xl:grid-cols-3' : 'xl:grid-cols-4'} gap-4`}>
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Total Revenue</span>
+            <ReceiptText className="w-4 h-4 text-teal-700" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight text-teal-700 tabular-nums">
+            {formatIDR(metrics.totalRevenue)}
+          </div>
+          <p className="mt-1.5 text-xs text-slate-500">
+            Bookings + POS sales · Excludes deposits
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Booking Sales</span>
+            <CalendarCheck className="w-4 h-4 text-slate-500" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+            {formatIDR(metrics.bookingRevenue)}
+          </div>
+          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+            {metrics.bookingCount} bookings · {metrics.bookingPaidCount} confirmed/paid
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">POS Purchases</span>
+            <ShoppingCart className="w-4 h-4 text-slate-500" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+            {formatIDR(metrics.posRevenue)}
+          </div>
+          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+            {metrics.posCount} orders · {metrics.posRedeemedCount} redeemed
+          </p>
+        </div>
+
+        {!isAgent && (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-600">Wristband Top-Ups</span>
+              <Wallet className="w-4 h-4 text-slate-500" />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight text-slate-800 tabular-nums">
+              {formatIDR(metrics.topUpDeposit)}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+              {metrics.topUpCount} top-ups · Prepaid deposit (Not revenue)
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Main Ledger Surface */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {/* Filter Bar */}
+        <div className="p-4 border-b border-slate-200 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            {/* Segmented Type Filter Tabs */}
+            <div
+              role="tablist"
+              aria-label="Transaction type filter"
+              className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All', count: metrics.totalRecords },
+                  { id: 'booking', label: 'Bookings', count: metrics.bookingCount },
+                  { id: 'pos', label: 'POS Purchases', count: metrics.posCount },
+                  ...(!isAgent
+                    ? [{ id: 'topup', label: 'Top-Ups (Deposit)', count: metrics.topUpCount }]
+                    : []),
+                ] as Array<{ id: TypeFilter; label: string; count: number }>
+              ).map((tab) => {
+                const active = typeFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    aria-selected={active}
+                    type="button"
+                    onClick={() => setTypeFilter(tab.id)}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-2 focus-visible:outline-teal-700 ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label} ({tab.count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Search + Date + Status Controls */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 sm:flex-initial sm:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search ref, guest, band, item..."
+                  className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-teal-700 focus:outline-none transition-colors"
+                />
+              </div>
+
+              <select
+                aria-label="Date range filter"
+                value={datePreset}
+                onChange={(e) => setDatePreset(e.target.value as DatePreset)}
+                className="px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:bg-white focus:border-teal-700 focus:outline-none cursor-pointer"
+              >
+                <option value="all">All Dates</option>
+                <option value="today">Today</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="month">This Month</option>
+                <option value="custom">Specific Date</option>
+              </select>
+
+              {datePreset === 'custom' && (
+                <input
+                  type="date"
+                  aria-label="Choose date"
+                  value={customDate}
+                  onChange={(e) => setCustomDate(e.target.value)}
+                  className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 tabular-nums focus:border-teal-700 focus:outline-none"
+                />
+              )}
+
+              <select
+                aria-label="Status filter"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:bg-white focus:border-teal-700 focus:outline-none cursor-pointer"
+              >
+                <option value="all">All Status</option>
+                <option value="paid_confirmed">Paid / Redeemed</option>
+                <option value="pending">Pending</option>
+                {!isAgent && <option value="deposit">Deposits Only</option>}
+                <option value="cancelled">Cancelled / Void</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Zero-Horizontal-Scroll Table */}
+        <div className="w-full">
+          {isLoading ? (
+            <div className="divide-y divide-slate-100">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="px-5 py-4 flex items-center justify-between gap-4 animate-pulse"
+                >
+                  <div className="space-y-2 w-1/4">
+                    <div className="h-3.5 bg-slate-200 rounded w-24" />
+                    <div className="h-3 bg-slate-100 rounded w-32" />
+                  </div>
+                  <div className="space-y-2 w-1/3">
+                    <div className="h-3.5 bg-slate-200 rounded w-40" />
+                    <div className="h-3 bg-slate-100 rounded w-48" />
+                  </div>
+                  <div className="h-4 bg-slate-200 rounded w-24" />
+                </div>
+              ))}
+            </div>
+          ) : visibleTransactions.length === 0 ? (
+            <div className="py-16 px-6 text-center">
+              <ReceiptText className="w-9 h-9 text-slate-300 mx-auto" />
+              <h3 className="mt-3 text-base font-semibold text-slate-900">
+                No transactions match your filters
+              </h3>
+              <p className="mt-1 text-sm text-slate-500 max-w-md mx-auto">
+                Bookings, POS add-on purchases, and wristband top-ups appear here automatically as
+                soon as they are created.
+              </p>
+              <div className="mt-5 flex items-center justify-center gap-2.5">
+                {(searchQuery || typeFilter !== 'all' || datePreset !== 'all' || statusFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setTypeFilter('all');
+                      setDatePreset('all');
+                      setStatusFilter('all');
+                    }}
+                    className="px-4 py-2 rounded-lg border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+                {canAccessBookings && onNavigateMenu && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateMenu('bookings')}
+                    className="px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 transition-colors cursor-pointer"
+                  >
+                    Go to Bookings
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <table className="w-full table-fixed border-collapse text-left">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                  <th className="py-3 pl-5 pr-3 w-[22%] sm:w-[20%]">Reference</th>
+                  <th className="py-3 px-3 w-[18%] hidden md:table-cell">Type</th>
+                  <th className="py-3 px-3 w-[38%] sm:w-[34%]">Guest &amp; Summary</th>
+                  <th className="py-3 px-3 w-[16%] hidden sm:table-cell">Status</th>
+                  <th className="py-3 pl-3 pr-5 w-[24%] sm:w-[20%] text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {visibleTransactions.map((tx) => (
+                  <tr
+                    key={tx.id}
+                    onClick={() => setSelectedTx(tx)}
+                    className="hover:bg-slate-50/80 transition-colors cursor-pointer group"
+                  >
+                    {/* Reference & Date */}
+                    <td className="py-3.5 pl-5 pr-3 align-top">
+                      <div className="font-semibold text-slate-900 tabular-nums truncate group-hover:text-teal-700 transition-colors">
+                        {tx.reference}
+                      </div>
+                      <div className="text-xs text-slate-500 tabular-nums mt-0.5 truncate">
+                        {tx.displayDateTime}
+                      </div>
+                    </td>
+
+                    {/* Type & Payment */}
+                    <td className="py-3.5 px-3 align-top hidden md:table-cell">
+                      <div
+                        className={`text-xs font-semibold ${
+                          tx.kind === 'topup'
+                            ? 'text-slate-600'
+                            : tx.kind === 'pos'
+                            ? 'text-teal-700'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {typeLabel(tx.kind)}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5 truncate">
+                        {tx.paymentMethod}
+                      </div>
+                    </td>
+
+                    {/* Guest & Summary */}
+                    <td className="py-3.5 px-3 align-top">
+                      <div className="font-medium text-slate-900 truncate">
+                        {tx.guestName}
+                        {tx.bandCode && (
+                          <span className="text-xs font-normal text-slate-500 tabular-nums">
+                            {' '}
+                            · {tx.bandCode}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5 truncate">
+                        {tx.summary}
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5 md:hidden truncate">
+                        {typeLabel(tx.kind)} · {tx.statusLabel}
+                      </div>
+                    </td>
+
+                    {/* Status */}
+                    <td className="py-3.5 px-3 align-top hidden sm:table-cell">
+                      <span className={`text-xs font-semibold ${statusTextClass(tx.statusTone)}`}>
+                        {tx.statusLabel}
+                      </span>
+                      {tx.operatorOrAgent && (
+                        <div className="text-xs text-slate-400 mt-0.5 truncate">
+                          {tx.operatorOrAgent}
+                        </div>
+                      )}
+                    </td>
+
+                    {/* Amount & Accounting Classification */}
+                    <td className="py-3.5 pl-3 pr-5 align-top text-right">
+                      <div
+                        className={`font-semibold tabular-nums ${
+                          tx.accountingClass === 'excluded'
+                            ? 'text-slate-400 line-through'
+                            : tx.accountingClass === 'deposit'
+                            ? 'text-slate-700'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {formatIDR(tx.amountIdr)}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {tx.accountingClass === 'deposit'
+                          ? 'Deposit'
+                          : tx.accountingClass === 'excluded'
+                          ? 'Excluded'
+                          : 'Revenue'}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Footer Count */}
+        {!isLoading && visibleTransactions.length > 0 && (
+          <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between text-xs text-slate-500 tabular-nums">
+            <span>
+              Showing {visibleTransactions.length} transaction
+              {visibleTransactions.length === 1 ? '' : 's'}
+            </span>
+            <span>Click any row to inspect receipt &amp; accounting details</span>
+          </div>
+        )}
+      </div>
+
+      {/* Progressive Disclosure Details Drawer */}
+      {selectedTx && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+          onClick={() => setSelectedTx(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Transaction details ${selectedTx.reference}`}
+            className="w-full max-w-lg bg-white h-full border-l border-slate-200 shadow-xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drawer Header */}
+            <div className="px-6 py-5 border-b border-slate-200 flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <span>{typeLabel(selectedTx.kind)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{selectedTx.displayDateTime}</span>
+                </div>
+                <div className="mt-1 flex items-center gap-2">
+                  <h2 className="text-lg font-bold text-slate-900 tabular-nums truncate">
+                    {selectedTx.reference}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyRef(selectedTx.reference)}
+                    title="Copy reference"
+                    className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    {copiedRef === selectedTx.reference ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedTx(null)}
+                aria-label="Close details drawer"
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Drawer Body */}
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+              {/* Amount & Accounting Classification Summary */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-xs font-medium text-slate-500">Total Amount</span>
+                  <span className={`text-xs font-semibold ${statusTextClass(selectedTx.statusTone)}`}>
+                    {selectedTx.statusLabel}
+                  </span>
+                </div>
+                <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                  {formatIDR(selectedTx.amountIdr)}
+                </div>
+                <div className="mt-2 pt-2 border-t border-slate-200/80 text-xs text-slate-600">
+                  {selectedTx.accountingClass === 'deposit' ? (
+                    <span>
+                      <strong className="text-slate-900">Accounting treatment:</strong> Recorded as
+                      Guest Wristband Deposit (Liability 2-00-02). Not counted as Revenue until
+                      points are spent.
+                    </span>
+                  ) : selectedTx.accountingClass === 'excluded' ? (
+                    <span>
+                      <strong className="text-slate-900">Accounting treatment:</strong> Excluded
+                      from Revenue totals (cancelled or voided).
+                    </span>
+                  ) : selectedTx.kind === 'booking' ? (
+                    <span>
+                      <strong className="text-slate-900">Accounting treatment:</strong> Recorded as
+                      single bundled Booking / Package Revenue.
+                    </span>
+                  ) : (
+                    <span>
+                      <strong className="text-slate-900">Accounting treatment:</strong> POS Add-On
+                      sale (deducts guest deposit liability and recognizes revenue on redemption).
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Key Metadata Grid */}
+              <div className="grid grid-cols-2 gap-4 text-sm">
+                <div>
+                  <div className="text-xs text-slate-500">Guest</div>
+                  <div className="font-medium text-slate-900 mt-0.5">{selectedTx.guestName}</div>
+                  {selectedTx.guestPhone && (
+                    <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                      {selectedTx.guestPhone}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Payment Method</div>
+                  <div className="font-medium text-slate-900 mt-0.5">{selectedTx.paymentMethod}</div>
+                </div>
+                {selectedTx.bandCode && (
+                  <div>
+                    <div className="text-xs text-slate-500">Wristband</div>
+                    <div className="font-medium text-slate-900 tabular-nums mt-0.5">
+                      {selectedTx.bandCode}
+                    </div>
+                  </div>
+                )}
+                {selectedTx.operatorOrAgent && (
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      {selectedTx.kind === 'booking' ? 'Agent / Source' : 'Staff / Operator'}
+                    </div>
+                    <div className="font-medium text-slate-900 mt-0.5 truncate">
+                      {selectedTx.operatorOrAgent}
+                    </div>
+                  </div>
+                )}
+                {selectedTx.scheduledDate && (
+                  <div>
+                    <div className="text-xs text-slate-500">Scheduled Date</div>
+                    <div className="font-medium text-slate-900 tabular-nums mt-0.5">
+                      {selectedTx.scheduledDate}
+                    </div>
+                  </div>
+                )}
+                {selectedTx.paxLabel && (
+                  <div>
+                    <div className="text-xs text-slate-500">Participants</div>
+                    <div className="font-medium text-slate-900 tabular-nums mt-0.5">
+                      {selectedTx.paxLabel}
+                    </div>
+                  </div>
+                )}
+                {selectedTx.kind === 'topup' && selectedTx.pointsDelta !== undefined && (
+                  <div>
+                    <div className="text-xs text-slate-500">Points Added</div>
+                    <div className="font-semibold text-teal-700 tabular-nums mt-0.5 inline-flex items-center gap-1">
+                      <Coins className="w-3.5 h-3.5" />+
+                      {selectedTx.pointsDelta.toLocaleString('id-ID')} Pts
+                    </div>
+                  </div>
+                )}
+                {selectedTx.kind === 'topup' && selectedTx.balanceAfter !== undefined && (
+                  <div>
+                    <div className="text-xs text-slate-500">Balance After Top-Up</div>
+                    <div className="font-medium text-slate-900 tabular-nums mt-0.5">
+                      {selectedTx.balanceAfter.toLocaleString('id-ID')} Pts
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Booking Details & Bundled Inclusions (No per-item prices for bundled packages) */}
+              {selectedTx.kind === 'booking' && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <h3 className="text-xs font-semibold text-slate-500">Package / Tour</h3>
+                  <div className="text-sm font-semibold text-slate-900">{selectedTx.summary}</div>
+                  {selectedTx.bundledInclusions && selectedTx.bundledInclusions.length > 0 && (
+                    <div className="pt-2">
+                      <div className="text-xs text-slate-500 mb-1.5">
+                        Included in package bundle (single package rate)
+                      </div>
+                      <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                        {selectedTx.bundledInclusions.map((inc, i) => (
+                          <li
+                            key={i}
+                            className="px-3.5 py-2 text-sm text-slate-700 flex items-center justify-between"
+                          >
+                            <span>{inc}</span>
+                            <span className="text-xs text-slate-400">Included</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* POS Line Items Breakdown */}
+              {selectedTx.kind === 'pos' && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-slate-500">Purchased Items</h3>
+                    {typeof selectedTx.totalUnits === 'number' && selectedTx.totalUnits > 0 && (
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        Redeemed {selectedTx.redeemedUnits || 0} of {selectedTx.totalUnits} units
+                      </span>
+                    )}
+                  </div>
+                  {selectedTx.posItems && selectedTx.posItems.length > 0 ? (
+                    <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                      {selectedTx.posItems.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                            <div className="text-xs text-slate-500 tabular-nums">
+                              {item.qty} x {formatIDR(item.unitPrice)}
+                              {item.categoryKey ? ` · ${item.categoryKey}` : ''}
+                            </div>
+                          </div>
+                          <div className="font-semibold text-slate-900 tabular-nums shrink-0">
+                            {formatIDR(item.subtotal)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-slate-500">{selectedTx.summary}</p>
+                  )}
+                </div>
+              )}
+
+              {/* Top-Up Receipt Note */}
+              {selectedTx.kind === 'topup' && selectedTx.receiptNote && (
+                <div className="pt-2 border-t border-slate-100">
+                  <div className="text-xs text-slate-500">Counter Note</div>
+                  <p className="text-sm text-slate-700 mt-1">{selectedTx.receiptNote}</p>
+                </div>
+              )}
+            </div>
+
+            {/* Drawer Footer Actions */}
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setSelectedTx(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+
+              {selectedTx.kind === 'booking' && selectedTx.bookingObj && onOpenBooking && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const b = selectedTx.bookingObj!;
+                    setSelectedTx(null);
+                    onOpenBooking(b);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 transition-colors cursor-pointer"
+                >
+                  Open Booking Record
+                  <ArrowUpRight className="w-4 h-4" />
+                </button>
+              )}
+
+              {selectedTx.kind === 'pos' && canAccessPos && onNavigateMenu && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedTx(null);
+                    onNavigateMenu('plugin-pos');
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 transition-colors cursor-pointer"
+                >
+                  Go to Point of Sales
+                  <ExternalLink className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

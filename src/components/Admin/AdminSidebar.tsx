@@ -205,6 +205,14 @@ export default function AdminSidebar({
         matchIds: ['bookings', 'import-bookings', 'nfc-write', 'schedule', 'live-inventory'],
       });
     }
+    if (allow('transactions')) {
+      operationItems.push({
+        id: 'transactions',
+        label: 'Transactions',
+        icon: Receipt,
+        matchIds: ['transactions'],
+      });
+    }
     if (allow('nfc-bands')) {
       operationItems.push({
         id: 'nfc-bands',

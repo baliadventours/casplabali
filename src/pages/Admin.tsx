@@ -228,6 +228,7 @@ import SystemLogsView from '../components/Admin/SystemLogsView';
 import DatabaseBackupResetManager from '../components/Admin/DatabaseBackupResetManager';
 import AgentManagementHub from '../components/Admin/AgentManagementHub';
 import RoleScopedPOS from '../components/Admin/RoleScopedPOS';
+import TransactionsHub from '../components/Admin/TransactionsHub';
 import EnterpriseAccountingHub from '../components/Admin/EnterpriseAccounting/EnterpriseAccountingHub';
 import {
   ACCOUNTING_NAV_SECTIONS,
@@ -235,7 +236,7 @@ import {
   isAccountingSectionId,
 } from '../components/Admin/EnterpriseAccounting/accountingSchema';
 
-type MenuId = 'dashboard' | 'module-boat' | 'module-tour' | 'module-watersport' | 'module-fnb' | 'module-package' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'ota-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise' | AccountingSectionId;
+type MenuId = 'dashboard' | 'transactions' | 'module-boat' | 'module-tour' | 'module-watersport' | 'module-fnb' | 'module-package' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'ota-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise' | AccountingSectionId;
 type Tab = 'basic' | 'content' | 'inclusions' | 'pricing' | 'itinerary' | 'addOns' | 'transports' | 'faq' | 'info' | 'seo';
 
 const MetaManager = ({
@@ -6586,6 +6587,7 @@ export default function Admin() {
             label: isAgent ? 'My Bookings' : isField ? 'Booking List' : 'Booking & Pair',
             hidden: !allow('bookings'),
           },
+          { id: 'transactions', label: 'Transactions', hidden: !allow('transactions') },
           { id: 'schedule', label: 'Departure & Calendar', hidden: !allow('schedule') },
           { id: 'plugin-pos', label: 'Beach Club & Pier POS', hidden: !allow('plugin-pos') || !isPluginEnabled('pos') },
           { id: 'plugin-kiosk', label: 'Self-Service Kiosk', hidden: !allow('plugin-kiosk') || !isPluginEnabled('kiosk') },
@@ -6706,6 +6708,7 @@ export default function Admin() {
       if (effectiveRole === 'agent') return 'My Bookings';
       return 'Booking';
     }
+    if (activeMenu === 'transactions') return 'Transactions';
     if (activeMenu === 'plugin-pos') return 'Point of Sales';
     if (activeMenu === 'nfc-station' || activeMenu === 'nfc-read') {
       return 'Band Scanner';
@@ -10376,6 +10379,23 @@ export default function Admin() {
                 wristbands={wristbands}
                 tours={tours}
                 commSettings={commSettings}
+              />
+            </div>
+          )}
+          {activeMenu === 'transactions' && (
+            <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
+              <TransactionsHub
+                bookings={bookings}
+                effectiveRole={effectiveRole}
+                currentUserProfile={currentUserProfile}
+                canAccessPos={canAccessMenu('plugin-pos', effectiveRole, currentUserProfile?.email)}
+                canAccessBookings={canAccessMenu('bookings', effectiveRole, currentUserProfile?.email)}
+                onOpenBooking={(b) => {
+                  setGlobalSelectedBooking(b);
+                  setOriginalBooking(b);
+                  setIsBookingDetailOpen(true);
+                }}
+                onNavigateMenu={(menuId) => setActiveMenu(menuId as MenuId)}
               />
             </div>
           )}
