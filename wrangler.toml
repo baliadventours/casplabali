@@ -16,6 +16,8 @@ not_found_handling = "single-page-application"
 run_worker_first = ["/api/*", "/sitemap.xml", "/robots.txt"]
 
 [vars]
+CONVEX_URL = "https://next-falcon-268.convex.cloud"
+CONVEX_SITE_URL = "https://next-falcon-268.convex.site"
 ADMIN_EMAIL = "baliadventours@gmail.com"
 SENDER_NAME = "Caspla Bali Group"
 SENDER_EMAIL = "noreply@casplabaligroup.com"
@@ -25,8 +27,6 @@ WABA_VERIFY_TOKEN = "baliadventours"
 
 # ------------------------------------------------------------------------------
 # Set the following in Cloudflare Dashboard or via CLI (`npx wrangler secret put`):
-#   npx wrangler secret put CONVEX_SITE_URL        # e.g. https://your-app.convex.site
-#   npx wrangler secret put CONVEX_URL             # e.g. https://your-app.convex.cloud
 #   npx wrangler secret put CONVEX_WORKER_SECRET   # Must match Convex env CONVEX_WORKER_SECRET
 #   npx wrangler secret put GEMINI_API_KEY
 #   npx wrangler secret put RESEND_API_KEY

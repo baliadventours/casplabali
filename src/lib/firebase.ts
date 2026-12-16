@@ -9,8 +9,7 @@ import {
   inMemoryPersistence,
   onAuthStateChanged,
 } from 'firebase/auth';
-import { getFirestore, initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
+import { getFirestore, initializeFirestore } from 'firebase/firestore';
 import { getConvexReactClient, isConvexConfigured } from './convexClient';
 
 declare const __FIREBASE_WEB_CONFIG__: {
@@ -78,7 +77,6 @@ try {
 }
 export const db = firestoreDb;
 export const auth = getAuth(app);
-export const storage = getStorage(app);
 
 let convexAuthBound = false;
 export function bindConvexAuthToken() {
@@ -153,18 +151,5 @@ export async function sendUserPasswordReset(email: string): Promise<void> {
   }
   await sendPasswordResetEmail(auth, cleanEmail);
 }
-
-// Test connection
-async function testConnection() {
-  try {
-    // Attempting to get a dummy doc to test responsiveness
-    await getDocFromServer(doc(db, '_connection_test', 'test'));
-  } catch (error: any) {
-    if (error?.message?.includes('the client is offline')) {
-      console.warn("[Firebase] Client is offline or database initializing:", error.message);
-    }
-  }
-}
-testConnection();
 
 export * from './firestore-utils';

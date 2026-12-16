@@ -285,7 +285,28 @@ export async function createServer() {
   const PORT = resolveListenPort();
 
   app.get("/api/health", (_req, res) => {
-    res.status(200).json({ status: "ok", port: PORT, uptime: Math.round(process.uptime()) });
+    const convexUrl = (process.env.CONVEX_URL || process.env.VITE_CONVEX_URL || "https://next-falcon-268.convex.cloud").trim();
+    const convexSiteUrl = (process.env.CONVEX_SITE_URL || convexUrl.replace(/\.convex\.cloud$/, ".convex.site")).trim();
+    res.status(200).json({
+      status: "ok",
+      database: "convex",
+      convexUrl,
+      convexSiteUrl,
+      port: PORT,
+      uptime: Math.round(process.uptime()),
+    });
+  });
+
+  app.get("/api/runtime-config", (_req, res) => {
+    const convexUrl = (process.env.CONVEX_URL || process.env.VITE_CONVEX_URL || "https://next-falcon-268.convex.cloud").trim();
+    const convexSiteUrl = (process.env.CONVEX_SITE_URL || convexUrl.replace(/\.convex\.cloud$/, ".convex.site")).trim();
+    res.status(200).json({
+      runtime: "node-express",
+      database: "convex",
+      convexUrl,
+      convexSiteUrl,
+      adminEmail: process.env.ADMIN_EMAIL || "baliadventours@gmail.com",
+    });
   });
 
   // --- REICON.DEV CATALOG SEARCH & ICON SVG API (READS FROM INSTALLED reicon-react) ---

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HelmetProvider } from 'react-helmet-async';
-import { OptionalConvexProvider, ensureRuntimeConvexConfig, getConvexUrl } from './lib/convexClient.ts';
+import { OptionalConvexProvider, ensureRuntimeConvexConfig } from './lib/convexClient.ts';
 import './index.css';
 
 import { registerSW } from 'virtual:pwa-register';
@@ -22,7 +22,7 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 }
 
 async function mountApp() {
-  if (!getConvexUrl() && import.meta.env.VITE_DB_BACKEND === 'convex') {
+  if (!(import.meta.env.VITE_CONVEX_URL as string | undefined)?.trim()) {
     await ensureRuntimeConvexConfig();
   }
   const [{ default: App }, { bindConvexAuthToken }] = await Promise.all([

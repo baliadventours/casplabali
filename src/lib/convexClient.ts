@@ -3,14 +3,19 @@ import { ConvexHttpClient } from 'convex/browser';
 import { ConvexProvider, ConvexReactClient } from 'convex/react';
 import { makeFunctionReference } from 'convex/server';
 
+const DEFAULT_CONVEX_URL = 'https://next-falcon-268.convex.cloud';
+
 export function getConvexUrl(): string {
+  if ((import.meta.env.VITE_DB_BACKEND as string | undefined)?.trim().toLowerCase() === 'firestore') {
+    return '';
+  }
   const buildUrl = (import.meta.env.VITE_CONVEX_URL as string | undefined)?.trim() || '';
   if (buildUrl) return buildUrl;
   if (typeof window !== 'undefined') {
     const runtimeUrl = String((window as any).__CASPLA_RUNTIME__?.convexUrl || '').trim();
     if (runtimeUrl) return runtimeUrl;
   }
-  return '';
+  return DEFAULT_CONVEX_URL;
 }
 
 let cachedReactClient: ConvexReactClient | null = null;
@@ -21,24 +26,24 @@ export function isConvexConfigured(): boolean {
 }
 
 export async function ensureRuntimeConvexConfig(): Promise<string> {
-  const existing = getConvexUrl();
-  if (existing) return existing;
-  if (import.meta.env.VITE_DB_BACKEND !== 'convex' || typeof window === 'undefined') {
+  if ((import.meta.env.VITE_DB_BACKEND as string | undefined)?.trim().toLowerCase() === 'firestore') {
     return '';
   }
-  try {
-    const res = await fetch('/api/runtime-config', { cache: 'no-store' });
-    if (res.ok) {
-      const cfg = (await res.json()) as { convexUrl?: string; adminEmail?: string };
-      if (cfg?.convexUrl) {
-        (window as any).__CASPLA_RUNTIME__ = cfg;
-        return String(cfg.convexUrl).trim();
+  if (typeof window !== 'undefined') {
+    try {
+      const res = await fetch('/api/runtime-config', { cache: 'no-store' });
+      if (res.ok) {
+        const cfg = (await res.json()) as { convexUrl?: string; adminEmail?: string };
+        if (cfg?.convexUrl) {
+          (window as any).__CASPLA_RUNTIME__ = cfg;
+          return String(cfg.convexUrl).trim();
+        }
       }
+    } catch (err) {
+      console.warn('[Convex] Failed to fetch /api/runtime-config:', err);
     }
-  } catch (err) {
-    console.warn('[Convex] Failed to fetch /api/runtime-config:', err);
   }
-  return '';
+  return getConvexUrl();
 }
 
 export function getConvexReactClient(): ConvexReactClient | null {

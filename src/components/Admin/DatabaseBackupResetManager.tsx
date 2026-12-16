@@ -698,7 +698,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
     setBannerError(null);
     setReport(null);
     setProgress({
-      label: labelPrefix || 'Creating Firestore snapshot...',
+      label: labelPrefix || 'Creating Convex snapshot...',
       current: 0,
       total: targetCols.length,
     });
@@ -1529,7 +1529,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
               Backup, Restore & Database Reset is restricted to Boss (Superadmin)
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Your current role does not have permission to export full Firestore snapshots, restore
+              Your current role does not have permission to export full Convex snapshots, restore
               database archives, or execute a database reset. Please contact a Boss (Superadmin)
               account if you need a scheduled backup or environment reset.
             </p>
@@ -1578,7 +1578,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
                 Boss Only
               </span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
-                Direct Firestore Engine v3.0
+                Convex Database Engine v3.0
               </span>
               {lastBackupSavedAt && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200 text-[11px] font-semibold">
@@ -1591,7 +1591,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
               Database Backup, Restore & Reset
             </h1>
             <p className="text-sm text-slate-600 max-w-2xl">
-              Export full or selective Firestore JSON snapshots, restore archives with schema
+              Export full or selective Convex JSON snapshots, restore archives with schema
               validation, or safely reset operational datasets. Every action is recorded in the
               immutable System Audit Log.
             </p>
@@ -1854,10 +1854,10 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Firestore JSON Snapshot
+                    Convex JSON Snapshot
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Preserves exact document IDs, nested arrays, and Firestore Timestamps for
+                    Preserves exact document IDs, nested arrays, and Timestamps for
                     lossless restoration.
                   </p>
                 </div>
@@ -2103,7 +2103,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>Reads directly from live Firestore using your Boss session credentials.</span>
+                    <span>Reads directly from live Convex using your Boss session credentials.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
@@ -2183,7 +2183,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
                 Drop a backup JSON file here, or click to browse
               </div>
               <p className="text-xs text-slate-500 mt-1">
-                Supports v2 &amp; v3 JSON snapshots up to 50 MB. Only allowlisted Firestore
+                Supports v2 &amp; v3 JSON snapshots up to 50 MB. Only allowlisted Convex
                 collections are accepted.
               </p>
             </div>
@@ -2411,7 +2411,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
                   </span>
                 </div>
                 <p className="text-xs text-rose-900/80 leading-relaxed max-w-2xl">
-                  Wiping collections permanently removes documents from live Firestore. Your Boss
+                  Wiping collections permanently removes documents from live Convex. Your Boss
                   (Superadmin) accounts in <span className="font-mono">users</span> and all{' '}
                   <span className="font-mono">system_logs</span> audit records are always protected
                   and cannot be erased.
@@ -2445,7 +2445,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
               </h3>
               <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
                 Removes previously seeded starter products, starter F&amp;B menus, starter assets,
-                starter bundles, and simulated guest records from Firestore while keeping your real
+                starter bundles, and simulated guest records from Convex while keeping your real
                 bookings and custom catalog intact.
               </p>
             </div>
@@ -2691,7 +2691,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
                   </span>{' '}
                   documents into{' '}
                   <span className="font-bold text-slate-900">{restoreSelected.length}</span>{' '}
-                  Firestore collections from <span className="font-mono">{restoreFile?.name}</span>.
+                  Convex collections from <span className="font-mono">{restoreFile?.name}</span>.
                 </p>
               </div>
             </div>
@@ -2768,7 +2768,7 @@ export const DatabaseBackupResetManager: React.FC<DatabaseBackupResetManagerProp
                   <span className="font-bold text-rose-700 tabular-nums">
                     {estimatedResetDocs.toLocaleString()}
                   </span>{' '}
-                  documents will be permanently deleted from Firestore. This cannot be undone unless
+                  documents will be permanently deleted from Convex. This cannot be undone unless
                   you have a backup JSON file.
                 </p>
               </div>
