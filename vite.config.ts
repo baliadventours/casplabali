@@ -30,7 +30,9 @@ export default defineConfig(({ mode }) => {
   const publicFirebaseWebConfig = loadPublicFirebaseWebConfig();
   const env = loadEnv(mode, __dirname, '');
   const convexUrl = (process.env.VITE_CONVEX_URL || env.VITE_CONVEX_URL || '').trim();
-  const useConvexDb = convexUrl.length > 0;
+  const useConvexDb =
+    convexUrl.length > 0 ||
+    (process.env.VITE_DB_BACKEND || env.VITE_DB_BACKEND || '').trim() === 'convex';
   return {
     plugins: [
       react(),

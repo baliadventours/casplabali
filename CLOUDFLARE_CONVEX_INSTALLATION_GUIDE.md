@@ -177,14 +177,20 @@ When setting up **Workers & Pages -> Create -> Connect to Git (`baliadventours/c
 
 ---
 
-## 4. Custom Domain & Post-Deploy Checklist
+## 4. Custom Domain, Auth & Connection Verification Checklist
 
-1. **Attach Custom Domain in Cloudflare**:  
-   Cloudflare Dashboard -> **Workers & Pages** -> **caspla-bali-ops** -> **Settings** -> **Domains & Routes** -> **Add Custom Domain** (e.g., `app.casplabaligroup.com`).
-2. **Update Webhook URLs**:
-   - **Meta WABA / OpenWA Webhook**: Point to `https://app.casplabaligroup.com/api/whatsapp/webhook`.
-   - **Auth Authorized Domains** *(if retaining Google/Firebase Login)*: Add your `.workers.dev` and custom domain in Google Cloud / Auth provider console.
-3. **Verify Boss Backup Endpoint**:
+1. **Allow Your `.workers.dev` / Custom Domain in Firebase Auth** *(Required for Google/Email login)*:  
+   Firebase Console -> **Authentication -> Settings -> Authorized domains** -> Add:
+   - `casplabali.<your-subdomain>.workers.dev`
+   - Your custom domain (e.g., `app.casplabaligroup.com`)
+2. **Attach Custom Domain in Cloudflare**:  
+   Cloudflare Dashboard -> **Workers & Pages** -> **casplabali** -> **Settings** -> **Domains & Routes** -> **Add Custom Domain**.
+3. **Update Webhook URLs**:
+   - **Meta WABA / OpenWA Webhook**: Point to `https://<your-domain>/api/whatsapp/webhook`.
+4. **Verify Connection Endpoints**:
+   - Visit `https://<your-worker-url>/api/health` -> should show `"database": "convex"` and `"convexStatus": "connected"`.
+   - Visit `https://<your-worker-url>/api/runtime-config` -> verify `"convexUrl"` is populated (if blank, add `CONVEX_URL` or `VITE_CONVEX_URL` in Cloudflare Worker **Settings -> Variables and Secrets**).
+5. **Verify Boss Backup Endpoint**:
    Log in as Boss (`baliadventours@gmail.com`) and test `/api/admin/backup` or the Admin Settings backup console.
 
 ---

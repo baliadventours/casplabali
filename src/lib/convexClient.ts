@@ -3,31 +3,58 @@ import { ConvexHttpClient } from 'convex/browser';
 import { ConvexProvider, ConvexReactClient } from 'convex/react';
 import { makeFunctionReference } from 'convex/server';
 
-const CONVEX_URL = (import.meta.env.VITE_CONVEX_URL as string | undefined)?.trim() || '';
+export function getConvexUrl(): string {
+  const buildUrl = (import.meta.env.VITE_CONVEX_URL as string | undefined)?.trim() || '';
+  if (buildUrl) return buildUrl;
+  if (typeof window !== 'undefined') {
+    const runtimeUrl = String((window as any).__CASPLA_RUNTIME__?.convexUrl || '').trim();
+    if (runtimeUrl) return runtimeUrl;
+  }
+  return '';
+}
 
 let cachedReactClient: ConvexReactClient | null = null;
 let cachedHttpClient: ConvexHttpClient | null = null;
 
 export function isConvexConfigured(): boolean {
-  return CONVEX_URL.length > 0;
+  return getConvexUrl().length > 0;
 }
 
-export function getConvexUrl(): string {
-  return CONVEX_URL;
+export async function ensureRuntimeConvexConfig(): Promise<string> {
+  const existing = getConvexUrl();
+  if (existing) return existing;
+  if (import.meta.env.VITE_DB_BACKEND !== 'convex' || typeof window === 'undefined') {
+    return '';
+  }
+  try {
+    const res = await fetch('/api/runtime-config', { cache: 'no-store' });
+    if (res.ok) {
+      const cfg = (await res.json()) as { convexUrl?: string; adminEmail?: string };
+      if (cfg?.convexUrl) {
+        (window as any).__CASPLA_RUNTIME__ = cfg;
+        return String(cfg.convexUrl).trim();
+      }
+    }
+  } catch (err) {
+    console.warn('[Convex] Failed to fetch /api/runtime-config:', err);
+  }
+  return '';
 }
 
 export function getConvexReactClient(): ConvexReactClient | null {
-  if (!CONVEX_URL) return null;
+  const url = getConvexUrl();
+  if (!url) return null;
   if (!cachedReactClient) {
-    cachedReactClient = new ConvexReactClient(CONVEX_URL);
+    cachedReactClient = new ConvexReactClient(url);
   }
   return cachedReactClient;
 }
 
 export function getConvexHttpClient(): ConvexHttpClient | null {
-  if (!CONVEX_URL) return null;
+  const url = getConvexUrl();
+  if (!url) return null;
   if (!cachedHttpClient) {
-    cachedHttpClient = new ConvexHttpClient(CONVEX_URL);
+    cachedHttpClient = new ConvexHttpClient(url);
   }
   return cachedHttpClient;
 }

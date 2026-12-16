@@ -6,6 +6,7 @@ export interface Env {
   // Convex Edge Connection (Required in production)
   CONVEX_SITE_URL?: string;
   CONVEX_URL?: string;
+  VITE_CONVEX_URL?: string;
   CONVEX_WORKER_SECRET?: string;
 
   // Governance & Auth
@@ -94,10 +95,14 @@ function corsHeaders(request: Request): Record<string, string> {
   };
 }
 
+function getConvexCloudUrl(env: Env): string {
+  return (env.CONVEX_URL || env.VITE_CONVEX_URL || '').trim().replace(/\/+$/, '');
+}
+
 function getConvexSiteUrl(env: Env): string {
   const raw = (env.CONVEX_SITE_URL || '').trim().replace(/\/+$/, '');
   if (raw) return raw;
-  const cloudUrl = (env.CONVEX_URL || '').trim().replace(/\/+$/, '');
+  const cloudUrl = getConvexCloudUrl(env);
   if (cloudUrl.endsWith('.convex.cloud')) {
     return cloudUrl.replace(/\.convex\.cloud$/, '.convex.site');
   }
@@ -1350,6 +1355,16 @@ export default {
         return json({ error: 'Dynamic icon SVG bundle handled client-side via reicon-react.' }, 404);
       }
 
+      if (pathname === '/api/runtime-config' && request.method === 'GET') {
+        return json({
+          runtime: 'cloudflare-workers',
+          database: 'convex',
+          convexUrl: getConvexCloudUrl(env),
+          convexSiteUrl: getConvexSiteUrl(env),
+          adminEmail: env.ADMIN_EMAIL || '',
+        });
+      }
+
       if (pathname.startsWith('/api/')) {
         return json({ error: `API route not found: ${pathname}` }, 404);
       }
@@ -1357,7 +1372,30 @@ export default {
       // -----------------------------------------------------------------------
       // 8. Static Assets & Single Page Application Fallback
       // -----------------------------------------------------------------------
-      return await env.ASSETS.fetch(request as any) as unknown as Response;
+      const assetResponse = (await env.ASSETS.fetch(request as any)) as unknown as Response;
+      const contentType = assetResponse.headers.get('content-type') || '';
+      const runtimeConvexUrl = getConvexCloudUrl(env);
+
+      if (runtimeConvexUrl && contentType.includes('text/html')) {
+        const html = await assetResponse.text();
+        const runtimePayload = JSON.stringify({
+          convexUrl: runtimeConvexUrl,
+          adminEmail: env.ADMIN_EMAIL || '',
+        }).replace(/</g, '\\u003c');
+        const injectedHtml = html.replace(
+          '</head>',
+          `<script>window.__CASPLA_RUNTIME__=${runtimePayload};</script></head>`
+        );
+        const headers = new Headers(assetResponse.headers);
+        headers.delete('content-length');
+        return new Response(injectedHtml, {
+          status: assetResponse.status,
+          statusText: assetResponse.statusText,
+          headers,
+        });
+      }
+
+      return assetResponse;
     } catch (error: any) {
       console.error('[Cloudflare Worker Error]:', error?.message || error);
       return json({ error: error?.message || 'Internal Worker Error' }, 500);

@@ -80,28 +80,32 @@ export const db = firestoreDb;
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
-if (isConvexConfigured()) {
+let convexAuthBound = false;
+export function bindConvexAuthToken() {
+  if (convexAuthBound || !isConvexConfigured()) return;
   const convexClient = getConvexReactClient();
-  if (convexClient) {
-    let lastUid: string | null | undefined = undefined;
-    const bindConvexAuth = () => {
-      convexClient.setAuth(async ({ forceRefreshToken }) => {
-        await auth.authStateReady();
-        const current = auth.currentUser;
-        if (!current) return null;
-        return await current.getIdToken(forceRefreshToken);
-      });
-    };
-    bindConvexAuth();
-    onAuthStateChanged(auth, (nextUser) => {
-      const nextUid = nextUser?.uid ?? null;
-      if (lastUid !== undefined && lastUid !== nextUid) {
-        bindConvexAuth();
-      }
-      lastUid = nextUid;
+  if (!convexClient) return;
+  convexAuthBound = true;
+  let lastUid: string | null | undefined = undefined;
+  const bindConvexAuth = () => {
+    convexClient.setAuth(async ({ forceRefreshToken }) => {
+      await auth.authStateReady();
+      const current = auth.currentUser;
+      if (!current) return null;
+      return await current.getIdToken(forceRefreshToken);
     });
-  }
+  };
+  bindConvexAuth();
+  onAuthStateChanged(auth, (nextUser) => {
+    const nextUid = nextUser?.uid ?? null;
+    if (lastUid !== undefined && lastUid !== nextUid) {
+      bindConvexAuth();
+    }
+    lastUid = nextUid;
+  });
 }
+
+bindConvexAuthToken();
 
 /**
  * Provisions a real Firebase Auth email/password user using an isolated
