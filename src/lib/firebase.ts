@@ -7,9 +7,11 @@ import {
   signOut,
   setPersistence,
   inMemoryPersistence,
+  onAuthStateChanged,
 } from 'firebase/auth';
 import { getFirestore, initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
+import { getConvexReactClient, isConvexConfigured } from './convexClient';
 
 declare const __FIREBASE_WEB_CONFIG__: {
   apiKey?: string;
@@ -77,6 +79,29 @@ try {
 export const db = firestoreDb;
 export const auth = getAuth(app);
 export const storage = getStorage(app);
+
+if (isConvexConfigured()) {
+  const convexClient = getConvexReactClient();
+  if (convexClient) {
+    let lastUid: string | null | undefined = undefined;
+    const bindConvexAuth = () => {
+      convexClient.setAuth(async ({ forceRefreshToken }) => {
+        await auth.authStateReady();
+        const current = auth.currentUser;
+        if (!current) return null;
+        return await current.getIdToken(forceRefreshToken);
+      });
+    };
+    bindConvexAuth();
+    onAuthStateChanged(auth, (nextUser) => {
+      const nextUid = nextUser?.uid ?? null;
+      if (lastUid !== undefined && lastUid !== nextUid) {
+        bindConvexAuth();
+      }
+      lastUid = nextUid;
+    });
+  }
+}
 
 /**
  * Provisions a real Firebase Auth email/password user using an isolated

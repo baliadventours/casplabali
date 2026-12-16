@@ -142,9 +142,13 @@ When setting up **Workers & Pages -> Create -> Connect to Git (`baliadventours/c
 - **Build command:** `bun run build:cloudflare` *(or `npm run build:cloudflare`)*
   > **CRITICAL:** Do **NOT** use `bun run build` or `npm run build`. The default `build` script renames `dist/index.html` to `dist/index.template.html` for Node Express, which breaks Cloudflare Worker static assets!
 - **Deploy command:** `npx wrangler deploy`
-- **Build Variables (Settings -> Build -> Variables and secrets):**
-  - `VITE_CONVEX_URL` = `https://<your-name>.convex.cloud`
+- **Build Variables & Secrets (Settings -> Build -> Variables and secrets):**
+  - `VITE_CONVEX_URL` = `https://<your-name>.convex.cloud` *(Required: switches all 100+ frontend views & real-time listeners from Firestore to Convex)*
+  - `CONVEX_DEPLOY_KEY` = `prod:...` *(From Convex Dashboard -> Settings -> Deploy Key — lets Cloudflare CI automatically push `convex/schema.ts` & functions on every deploy)*
   - `VITE_ADMIN_EMAIL` = `baliadventours@gmail.com`
+
+> **Why did Convex have no tables/data after deploying Cloudflare alone?**  
+> `npx wrangler deploy` only deploys to Cloudflare Workers. You must set `CONVEX_DEPLOY_KEY` + `VITE_CONVEX_URL` in Cloudflare Build Variables (so `build:cloudflare` pushes `convex/` to Convex Cloud and wires the frontend to Convex), and optionally run `npm run migrate:convex` once to copy existing Firestore data.
 
 #### Option B — Terminal Deploy via Wrangler CLI
 1. Ensure `.env.production` (gitignored) sets the public Convex URL for the Vite frontend bundle:
