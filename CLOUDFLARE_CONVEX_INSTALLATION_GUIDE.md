@@ -131,8 +131,22 @@ npx wrangler secret put RESEND_API_KEY
 
 Review `wrangler.toml` `[vars]` and update public defaults (`ADMIN_EMAIL`, `SENDER_EMAIL`, `SENDER_NAME`, `DEFAULT_EMAIL_PROVIDER`).
 
-### Step 6: Build Frontend with `VITE_CONVEX_URL` & Deploy to Cloudflare Workers
+### Step 6: Build Frontend & Deploy to Cloudflare Workers
 
+You can deploy either directly from the **Cloudflare Dashboard (GitHub)** or from your terminal via **Wrangler CLI**.
+
+#### Option A — Cloudflare Dashboard (Git Connect)
+When setting up **Workers & Pages -> Create -> Connect to Git (`baliadventours/casplabali`)**, enter these exact fields:
+
+- **Project name:** `casplabali` *(matches `wrangler.toml`)*
+- **Build command:** `bun run build:cloudflare` *(or `npm run build:cloudflare`)*
+  > **CRITICAL:** Do **NOT** use `bun run build` or `npm run build`. The default `build` script renames `dist/index.html` to `dist/index.template.html` for Node Express, which breaks Cloudflare Worker static assets!
+- **Deploy command:** `npx wrangler deploy`
+- **Build Variables (Settings -> Build -> Variables and secrets):**
+  - `VITE_CONVEX_URL` = `https://<your-name>.convex.cloud`
+  - `VITE_ADMIN_EMAIL` = `baliadventours@gmail.com`
+
+#### Option B — Terminal Deploy via Wrangler CLI
 1. Ensure `.env.production` (gitignored) sets the public Convex URL for the Vite frontend bundle:
    ```env
    VITE_CONVEX_URL=https://<your-name>.convex.cloud
@@ -145,7 +159,7 @@ Review `wrangler.toml` `[vars]` and update public defaults (`ADMIN_EMAIL`, `SEND
    ```
 3. Verify the live deployment health endpoint:
    ```bash
-   curl https://caspla-bali-ops.<your-subdomain>.workers.dev/api/health
+   curl https://casplabali.<your-subdomain>.workers.dev/api/health
    ```
    Expected response:
    ```json

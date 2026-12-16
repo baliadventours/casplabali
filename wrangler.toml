@@ -3,7 +3,7 @@
 # Deploy static frontend (./dist) + Edge API (/api/*) in a single Worker.
 # ==============================================================================
 
-name = "caspla-bali-ops"
+name = "casplabali"
 main = "worker/index.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
