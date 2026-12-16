@@ -67,12 +67,7 @@ Save this value as `CONVEX_WORKER_SECRET` (you will set it in both **Convex** an
    npx convex env set ADMIN_EMAIL "baliadventours@gmail.com"
    ```
 
-3. *(Optional)* Configure Convex JWT Authentication (`convex/auth.config.ts`) if using Firebase Auth tokens or Clerk/Google OIDC:
-   ```bash
-   # Example using Firebase Auth Project ID as OIDC Issuer:
-   npx convex env set CONVEX_AUTH_DOMAIN "https://securetoken.google.com/<YOUR_FIREBASE_PROJECT_ID>"
-   npx convex env set CONVEX_AUTH_APP_ID "<YOUR_FIREBASE_PROJECT_ID>"
-   ```
+3. Firebase Auth OIDC (`gen-lang-client-0692873082`) is already pre-configured in `convex/auth.config.ts`, so no extra `CONVEX_AUTH_*` environment variables are needed on Convex.
 
 4. Deploy the Convex schema (71 tables + file storage + HTTP router) to production:
    ```bash
@@ -143,9 +138,13 @@ When setting up **Workers & Pages -> Create -> Connect to Git (`baliadventours/c
   > **CRITICAL:** Do **NOT** use `bun run build` or `npm run build`. The default `build` script renames `dist/index.html` to `dist/index.template.html` for Node Express, which breaks Cloudflare Worker static assets!
 - **Deploy command:** `npx wrangler deploy`
 - **Build Variables & Secrets (Settings -> Build -> Variables and secrets):**
-  - `VITE_CONVEX_URL` = `https://<your-name>.convex.cloud` *(Required: switches all 100+ frontend views & real-time listeners from Firestore to Convex)*
+  - `VITE_CONVEX_URL` = `https://<your-name>.convex.cloud` *(Required if `CONVEX_DEPLOY_KEY` is omitted; auto-injected when `CONVEX_DEPLOY_KEY` is present)*
   - `CONVEX_DEPLOY_KEY` = `prod:...` *(From Convex Dashboard -> Settings -> Deploy Key — lets Cloudflare CI automatically push `convex/schema.ts` & functions on every deploy)*
   - `VITE_ADMIN_EMAIL` = `baliadventours@gmail.com`
+- **Worker Runtime Variables & Secrets (Settings -> Variables and secrets):**
+  - `CONVEX_URL` = `https://<your-name>.convex.cloud` *(Required so `/api/runtime-config` and server-side APIs connect to Convex)*
+  - `CONVEX_SITE_URL` = `https://<your-name>.convex.site` *(Required so `/api/health`, `/api/upload`, and `/api/admin/backup` reach Convex HTTP actions)*
+  - `CONVEX_WORKER_SECRET` = `<same 64-char secret set in Convex Dashboard>` *(Required for Worker <-> Convex mutations, uploads, and backups)*
 
 > **Why did Convex have no tables/data after deploying Cloudflare alone?**  
 > `npx wrangler deploy` only deploys to Cloudflare Workers. You must set `CONVEX_DEPLOY_KEY` + `VITE_CONVEX_URL` in Cloudflare Build Variables (so `build:cloudflare` pushes `convex/` to Convex Cloud and wires the frontend to Convex), and optionally run `npm run migrate:convex` once to copy existing Firestore data.
