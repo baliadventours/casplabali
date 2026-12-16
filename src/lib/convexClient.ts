@@ -64,6 +64,31 @@ export function getConvexHttpClient(): ConvexHttpClient | null {
   return cachedHttpClient;
 }
 
+const SESSION_STORAGE_KEY = 'caspla_convex_session_token';
+
+export function getStoredSessionToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    return val && val.trim().length > 0 ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredSessionToken(token: string | null) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token && token.trim().length > 0) {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, token.trim());
+    } else {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+}
+
 export const convexRefs = {
   listCollection: makeFunctionReference<'query'>('documents:listCollection'),
   getDocument: makeFunctionReference<'query'>('documents:getDocument'),
@@ -74,6 +99,14 @@ export const convexRefs = {
   generateUploadUrl: makeFunctionReference<'mutation'>('storage:generateUploadUrl'),
   saveUploadMetadata: makeFunctionReference<'mutation'>('storage:saveUploadMetadata'),
   getFileUrl: makeFunctionReference<'query'>('storage:getFileUrl'),
+  authSignUp: makeFunctionReference<'mutation'>('auth:signUp'),
+  authSignIn: makeFunctionReference<'mutation'>('auth:signIn'),
+  authGetSession: makeFunctionReference<'query'>('auth:getSession'),
+  authSignOut: makeFunctionReference<'mutation'>('auth:signOut'),
+  authUpdateProfile: makeFunctionReference<'mutation'>('auth:updateAccountProfile'),
+  authAdminProvisionUser: makeFunctionReference<'mutation'>('auth:adminProvisionUser'),
+  authConfirmPasswordReset: makeFunctionReference<'mutation'>('auth:confirmPasswordReset'),
+  authSignInWithGoogle: makeFunctionReference<'action'>('auth:signInWithGoogle'),
 };
 
 export const OptionalConvexProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {

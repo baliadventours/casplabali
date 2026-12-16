@@ -48,4 +48,43 @@ export default defineSchema({
     size: v.number(),
     createdAt: v.string(),
   }).index('by_docId', ['docId']),
+
+  auth_accounts: defineTable({
+    uid: v.string(),
+    email: v.string(),
+    displayName: v.string(),
+    photoURL: v.optional(v.string()),
+    passwordHash: v.optional(v.string()),
+    passwordSalt: v.optional(v.string()),
+    provider: v.string(),
+    role: v.string(),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index('by_uid', ['uid'])
+    .index('by_email', ['email']),
+
+  auth_sessions: defineTable({
+    tokenHash: v.string(),
+    uid: v.string(),
+    email: v.string(),
+    displayName: v.string(),
+    photoURL: v.optional(v.string()),
+    role: v.string(),
+    expiresAt: v.number(),
+    createdAt: v.string(),
+  })
+    .index('by_tokenHash', ['tokenHash'])
+    .index('by_uid', ['uid']),
+
+  auth_reset_tokens: defineTable({
+    tokenHash: v.string(),
+    uid: v.string(),
+    email: v.string(),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.string()),
+    createdAt: v.string(),
+  })
+    .index('by_tokenHash', ['tokenHash'])
+    .index('by_email', ['email']),
 });

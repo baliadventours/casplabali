@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useLocation, useSearchParams, Link } from 'react-router-dom';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -9,6 +9,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import { auth } from '../lib/firebase';
+import { confirmConvexPasswordReset } from '../lib/convexAuthAdapter';
 import {
   Mail,
   Lock,
@@ -34,7 +35,7 @@ import {
   syncSignedInUserProfile,
 } from '../lib/authRedirect';
 
-type AuthMode = 'signin' | 'signup' | 'forgot';
+type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset';
 
 function extractRequestedFrom(state: unknown): string | null {
   if (!state || typeof state !== 'object') return null;
@@ -53,10 +54,16 @@ function extractRequestedFrom(state: unknown): string | null {
 export default function Auth() {
   const { settings } = useSettings();
   const { user: activeUser, profile: activeProfile, loading: authContextLoading } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const resetToken = searchParams.get('token') || '';
+  const initialModeParam = searchParams.get('mode');
 
-  const [mode, setMode] = useState<AuthMode>('signin');
+  const [mode, setMode] = useState<AuthMode>(
+    initialModeParam === 'reset' && resetToken ? 'reset' : 'signin'
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +73,13 @@ export default function Auth() {
   const navigate = useNavigate();
   const location = useLocation();
   const requestedFrom = useMemo(() => extractRequestedFrom(location.state), [location.state]);
+
+  useEffect(() => {
+    if (searchParams.get('mode') === 'reset' && searchParams.get('token')) {
+      setMode('reset');
+      setError(null);
+    }
+  }, [searchParams]);
 
   const brandParts = useMemo(() => {
     const safeName = String(settings?.siteName || 'Caspla Bali Group').trim() || 'Caspla Bali Group';
@@ -81,6 +95,9 @@ export default function Auth() {
     setMode(newMode);
     setError(null);
     setResetSent(false);
+    if (newMode !== 'reset' && (searchParams.has('mode') || searchParams.has('token'))) {
+      setSearchParams({}, { replace: true });
+    }
   };
 
   const completeSignInRedirect = async (params: {
@@ -148,6 +165,21 @@ export default function Auth() {
       } else if (mode === 'forgot') {
         await sendPasswordResetEmail(auth, trimmedEmail);
         setResetSent(true);
+      } else if (mode === 'reset') {
+        if (password.length < 6) {
+          throw new Error('Password must be at least 6 characters.');
+        }
+        if (password !== confirmPassword) {
+          throw new Error('Passwords do not match.');
+        }
+        const credential = await confirmConvexPasswordReset(resetToken, password);
+        const signedInUser = credential.user;
+        await completeSignInRedirect({
+          uid: signedInUser.uid,
+          email: signedInUser.email,
+          displayName: signedInUser.displayName,
+          photoURL: signedInUser.photoURL,
+        });
       }
     } catch (err: any) {
       setError(formatAuthErrorMessage(err));
@@ -278,6 +310,8 @@ export default function Auth() {
                     ? 'Sign in to Caspla'
                     : mode === 'signup'
                     ? 'Create an account'
+                    : mode === 'reset'
+                    ? 'Set a new password'
                     : 'Reset password'}
                 </h1>
                 <p className="text-[#64748B] text-sm">
@@ -285,6 +319,8 @@ export default function Auth() {
                     ? 'Access your role-scoped operations or guest portal'
                     : mode === 'signup'
                     ? 'Start booking tours and activities with us'
+                    : mode === 'reset'
+                    ? 'Enter your new password below to restore access'
                     : 'Enter your email to receive a password reset link'}
                 </p>
               </div>
@@ -334,26 +370,30 @@ export default function Auth() {
                     </div>
                   )}
 
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-[#475569]">Email address</label>
-                    <div className="relative">
-                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                      <input
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
-                        placeholder="staff@casplabali.com"
-                      />
+                  {mode !== 'reset' && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#475569]">Email address</label>
+                      <div className="relative">
+                        <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                        <input
+                          type="email"
+                          required
+                          autoComplete="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
+                          placeholder="staff@casplabali.com"
+                        />
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {mode !== 'forgot' && (
                     <div className="space-y-1.5">
                       <div className="flex justify-between items-center">
-                        <label className="text-xs font-semibold text-[#475569]">Password</label>
+                        <label className="text-xs font-semibold text-[#475569]">
+                          {mode === 'reset' ? 'New password' : 'Password'}
+                        </label>
                         {mode === 'signin' && (
                           <button
                             type="button"
@@ -387,6 +427,26 @@ export default function Auth() {
                     </div>
                   )}
 
+                  {mode === 'reset' && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#475569]">
+                        Confirm new password
+                      </label>
+                      <div className="relative">
+                        <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
+                          placeholder="••••••••"
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
                     disabled={loading}
@@ -401,6 +461,8 @@ export default function Auth() {
                             ? 'Sign in'
                             : mode === 'signup'
                             ? 'Create account'
+                            : mode === 'reset'
+                            ? 'Save new password'
                             : 'Send reset link'}
                         </span>
                         <ArrowRight className="h-4 w-4" />
@@ -410,7 +472,7 @@ export default function Auth() {
                 </form>
               )}
 
-              {mode !== 'forgot' && !resetSent && (
+              {mode !== 'forgot' && mode !== 'reset' && !resetSent && (
                 <>
                   <div className="relative my-5">
                     <div className="absolute inset-0 flex items-center">
@@ -434,17 +496,19 @@ export default function Auth() {
               )}
 
               <div className="mt-6 text-center space-y-2">
-                <p className="text-[#64748B] text-sm">
-                  {mode === 'signin' ? "Don't have an account?" : 'Already have an account?'}{' '}
-                  <button
-                    type="button"
-                    onClick={() => handleModeChange(mode === 'signin' ? 'signup' : 'signin')}
-                    className="text-[#0F766E] font-semibold hover:underline cursor-pointer"
-                  >
-                    {mode === 'signin' ? 'Sign up' : 'Sign in'}
-                  </button>
-                </p>
-                {mode === 'forgot' && (
+                {mode !== 'reset' && (
+                  <p className="text-[#64748B] text-sm">
+                    {mode === 'signin' ? "Don't have an account?" : 'Already have an account?'}{' '}
+                    <button
+                      type="button"
+                      onClick={() => handleModeChange(mode === 'signin' ? 'signup' : 'signin')}
+                      className="text-[#0F766E] font-semibold hover:underline cursor-pointer"
+                    >
+                      {mode === 'signin' ? 'Sign up' : 'Sign in'}
+                    </button>
+                  </p>
+                )}
+                {(mode === 'forgot' || mode === 'reset') && (
                   <button
                     type="button"
                     onClick={() => handleModeChange('signin')}

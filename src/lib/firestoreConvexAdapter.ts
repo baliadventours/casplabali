@@ -1,4 +1,9 @@
-import { convexRefs, getConvexHttpClient, getConvexReactClient } from './convexClient';
+import {
+  convexRefs,
+  getConvexHttpClient,
+  getConvexReactClient,
+  getStoredSessionToken,
+} from './convexClient';
 
 const SENTINEL_KEY = '__firestoreSentinel';
 
@@ -391,7 +396,12 @@ function applyQueryConstraints(rows: any[], constraints: QueryConstraint[]): any
 }
 
 function extractConvexQueryArgs(collectionName: string, constraints: QueryConstraint[]) {
-  const args: Record<string, any> = { collection: collectionName, limit: 2000 };
+  const sessionToken = getStoredSessionToken();
+  const args: Record<string, any> = {
+    collection: collectionName,
+    limit: 2000,
+    ...(sessionToken ? { sessionToken } : {}),
+  };
   for (const c of constraints) {
     if (c.type === 'where' && c.op === '==') {
       const f = typeof c.field === 'string' ? c.field : '';
@@ -458,9 +468,11 @@ export async function getDoc(ref: DocumentReference) {
     return makeDocSnapshot(ref, null);
   }
   const client = getClient();
+  const sessionToken = getStoredSessionToken();
   const data = await client.query(convexRefs.getDocument, {
     collection: ref.collectionName,
     docId: ref.id,
+    ...(sessionToken ? { sessionToken } : {}),
   });
   return makeDocSnapshot(ref, data);
 }
@@ -534,12 +546,14 @@ export async function setDoc(
 ) {
   if (SKIP_COLLECTIONS.has(ref.collectionName)) return;
   const client = getClient();
+  const sessionToken = getStoredSessionToken();
   const resolved = await resolveDataWithExisting(ref, data, false);
   await client.mutation(convexRefs.upsertDocument, {
     collection: ref.collectionName,
     docId: ref.id,
     data: resolved,
     merge: Boolean(options?.merge),
+    ...(sessionToken ? { sessionToken } : {}),
   });
 }
 
@@ -552,6 +566,7 @@ export async function addDoc(colRef: CollectionReference, data: Record<string, a
 export async function updateDoc(ref: DocumentReference, data: Record<string, any>) {
   if (SKIP_COLLECTIONS.has(ref.collectionName)) return;
   const client = getClient();
+  const sessionToken = getStoredSessionToken();
   const hasDots = Object.keys(data).some((k) => k.includes('.'));
   const resolved = await resolveDataWithExisting(ref, data, hasDots);
   await client.mutation(convexRefs.upsertDocument, {
@@ -559,15 +574,18 @@ export async function updateDoc(ref: DocumentReference, data: Record<string, any
     docId: ref.id,
     data: resolved,
     merge: true,
+    ...(sessionToken ? { sessionToken } : {}),
   });
 }
 
 export async function deleteDoc(ref: DocumentReference) {
   if (SKIP_COLLECTIONS.has(ref.collectionName)) return;
   const client = getClient();
+  const sessionToken = getStoredSessionToken();
   await client.mutation(convexRefs.deleteDocument, {
     collection: ref.collectionName,
     docId: ref.id,
+    ...(sessionToken ? { sessionToken } : {}),
   });
 }
 
@@ -613,10 +631,13 @@ export function onSnapshot(
       onNext(makeDocSnapshot(target, null));
       return () => {};
     }
-    const watch = reactClient.watchQuery(convexRefs.getDocument, {
+    const sessionToken = getStoredSessionToken();
+    const docQueryArgs = {
       collection: target.collectionName,
       docId: target.id,
-    });
+      ...(sessionToken ? { sessionToken } : {}),
+    };
+    const watch = reactClient.watchQuery(convexRefs.getDocument, docQueryArgs);
 
     const emit = () => {
       try {
@@ -631,10 +652,7 @@ export function onSnapshot(
 
     const unsub = watch.onUpdate(emit);
     reactClient
-      .query(convexRefs.getDocument, {
-        collection: target.collectionName,
-        docId: target.id,
-      })
+      .query(convexRefs.getDocument, docQueryArgs)
       .then((res) => onNext(makeDocSnapshot(target, res)))
       .catch(onError);
 

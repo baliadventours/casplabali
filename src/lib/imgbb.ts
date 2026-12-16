@@ -5,7 +5,12 @@
  */
 import { collection, addDoc } from 'firebase/firestore';
 import { db, auth } from './firebase';
-import { convexRefs, getConvexReactClient, isConvexConfigured } from './convexClient';
+import {
+  convexRefs,
+  getConvexReactClient,
+  getStoredSessionToken,
+  isConvexConfigured,
+} from './convexClient';
 
 function fileToDataUrl(file: File, timeoutMs = 4000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -160,8 +165,11 @@ export async function uploadImage(file: File): Promise<string> {
   if (isConvexConfigured() && auth?.currentUser) {
     try {
       const client = getConvexReactClient();
+      const sessionToken = getStoredSessionToken();
       if (client) {
-        const uploadUrl = (await client.mutation(convexRefs.generateUploadUrl, {})) as string;
+        const uploadUrl = (await client.mutation(convexRefs.generateUploadUrl, {
+          ...(sessionToken ? { sessionToken } : {}),
+        })) as string;
         const uploadResp = await fetch(uploadUrl, {
           method: 'POST',
           headers: { 'Content-Type': fileToUpload.type || 'image/webp' },
@@ -176,6 +184,7 @@ export async function uploadImage(file: File): Promise<string> {
             name: fileToUpload.name || 'upload.webp',
             mimetype: fileToUpload.type || 'image/webp',
             size: fileToUpload.size,
+            ...(sessionToken ? { sessionToken } : {}),
           })) as { url?: string };
           if (saved?.url) {
             console.log('[Convex Storage] Direct upload successful! URL:', saved.url);

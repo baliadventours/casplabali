@@ -81,10 +81,16 @@ export function formatAuthErrorMessage(err: any): string {
     return 'Signed in, but profile access is restricted. Please ask a Manager or Superadmin to verify your role.';
   }
 
-  return rawMessage
-    ? rawMessage.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?/i, '').trim() ||
-        'Sign-in failed. Please try again.'
-    : 'Sign-in failed. Please try again.';
+  const cleanedConvex = rawMessage
+    .replace(/^\[CONVEX[^\]]*\]\s*/i, '')
+    .replace(/^Server Error\s*/i, '')
+    .replace(/^Uncaught Error:\s*/i, '')
+    .replace(/\s+at handler\s+[\s\S]*$/i, '')
+    .replace(/^Firebase:\s*/i, '')
+    .replace(/\s*\(auth\/[^)]+\)\.?/i, '')
+    .trim();
+
+  return cleanedConvex || 'Sign-in failed. Please try again.';
 }
 
 /**

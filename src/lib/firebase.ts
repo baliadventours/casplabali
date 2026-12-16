@@ -7,10 +7,10 @@ import {
   signOut,
   setPersistence,
   inMemoryPersistence,
-  onAuthStateChanged,
 } from 'firebase/auth';
 import { getFirestore, initializeFirestore } from 'firebase/firestore';
-import { getConvexReactClient, isConvexConfigured } from './convexClient';
+import { isConvexConfigured } from './convexClient';
+import { adminProvisionConvexUser } from './convexAuthAdapter';
 
 declare const __FIREBASE_WEB_CONFIG__: {
   apiKey?: string;
@@ -78,45 +78,33 @@ try {
 export const db = firestoreDb;
 export const auth = getAuth(app);
 
-let convexAuthBound = false;
 export function bindConvexAuthToken() {
-  if (convexAuthBound || !isConvexConfigured()) return;
-  const convexClient = getConvexReactClient();
-  if (!convexClient) return;
-  convexAuthBound = true;
-  let lastUid: string | null | undefined = undefined;
-  const bindConvexAuth = () => {
-    convexClient.setAuth(async ({ forceRefreshToken }) => {
-      await auth.authStateReady();
-      const current = auth.currentUser;
-      if (!current) return null;
-      return await current.getIdToken(forceRefreshToken);
-    });
-  };
-  bindConvexAuth();
-  onAuthStateChanged(auth, (nextUser) => {
-    const nextUid = nextUser?.uid ?? null;
-    if (lastUid !== undefined && lastUid !== nextUid) {
-      bindConvexAuth();
-    }
-    lastUid = nextUid;
-  });
+  // Convex queries, mutations, and storage requests authenticate directly via
+  // native Convex session tokens (`caspla_convex_session_token`).
 }
 
-bindConvexAuthToken();
-
 /**
- * Provisions a real Firebase Auth email/password user using an isolated
- * ephemeral secondary Firebase App instance so the active Superadmin session
- * is never interrupted and no double signup is required.
+ * Provisions a real email/password user inside Convex Auth (`auth_accounts` + `users`)
+ * so the active Superadmin session is never interrupted and no double signup is required.
  */
 export async function provisionAuthUserBySuperadmin(params: {
   email: string;
   password: string;
   displayName: string;
+  role?: string;
 }): Promise<{ uid: string; email: string }> {
   const cleanEmail = params.email.trim().toLowerCase();
   const cleanName = params.displayName.trim();
+
+  if (isConvexConfigured()) {
+    return await adminProvisionConvexUser({
+      email: cleanEmail,
+      password: params.password,
+      displayName: cleanName,
+      ...(params.role ? { role: params.role } : {}),
+    });
+  }
+
   const appName = `superadmin-provision-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const secondaryApp = initializeApp(firebaseConfig, appName);
   const secondaryAuth = getAuth(secondaryApp);
@@ -142,7 +130,7 @@ export async function provisionAuthUserBySuperadmin(params: {
 }
 
 /**
- * Triggers Firebase Auth's official password reset email for a user.
+ * Triggers branded password reset email via Convex Auth + Worker HTTP Email delivery.
  */
 export async function sendUserPasswordReset(email: string): Promise<void> {
   const cleanEmail = email.trim();

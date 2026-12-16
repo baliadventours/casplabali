@@ -1,11 +1,13 @@
 import { mutationGeneric, queryGeneric, internalMutationGeneric, internalQueryGeneric } from 'convex/server';
 import { v } from 'convex/values';
+import { resolveSessionFromToken } from './auth';
 
 export const generateUploadUrl = mutationGeneric({
-  args: {},
-  handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) {
+  args: { sessionToken: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const session = await resolveSessionFromToken(ctx.db, args.sessionToken);
+    const identity = session ? null : await ctx.auth.getUserIdentity();
+    if (!session && !identity) {
       throw new Error('Unauthorized: Authentication required to request upload URL.');
     }
     return await ctx.storage.generateUploadUrl();
@@ -19,10 +21,12 @@ export const saveUploadMetadata = mutationGeneric({
     name: v.string(),
     mimetype: v.string(),
     size: v.number(),
+    sessionToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) {
+    const session = await resolveSessionFromToken(ctx.db, args.sessionToken);
+    const identity = session ? null : await ctx.auth.getUserIdentity();
+    if (!session && !identity) {
       throw new Error('Unauthorized: Authentication required to register upload metadata.');
     }
     const existing = await ctx.db

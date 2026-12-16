@@ -10,6 +10,8 @@ const resetColRef = makeFunctionReference<'mutation'>('documents:resetCollection
 const batchUpsertRef = makeFunctionReference<'mutation'>('documents:batchUpsertDocuments');
 const saveUploadMetaRef = makeFunctionReference<'mutation'>('storage:internalSaveUploadMetadata');
 const getUploadMetaRef = makeFunctionReference<'query'>('storage:internalGetUploadMetadata');
+const verifySessionRef = makeFunctionReference<'query'>('auth:internalVerifySession');
+const createResetTokenRef = makeFunctionReference<'mutation'>('auth:internalCreateResetToken');
 
 function timingSafeEqual(a: string, b: string): boolean {
   if (!a || !b || a.length !== b.length) return false;
@@ -221,6 +223,41 @@ http.route({
     }
 
     return new Response('File not found', { status: 404 });
+  }),
+});
+
+http.route({
+  path: '/api/auth/verify',
+  method: 'POST',
+  handler: httpActionGeneric(async (ctx, request) => {
+    if (!isAuthorizedWorkerRequest(request)) {
+      return jsonResponse({ error: 'Unauthorized worker call' }, 401);
+    }
+    const body = (await request.json().catch(() => ({}))) as { token?: string };
+    if (!body.token) {
+      return jsonResponse({ valid: false });
+    }
+    const actor = await ctx.runQuery(verifySessionRef, { token: body.token });
+    if (!actor) {
+      return jsonResponse({ valid: false });
+    }
+    return jsonResponse({ valid: true, actor });
+  }),
+});
+
+http.route({
+  path: '/api/auth/request-reset',
+  method: 'POST',
+  handler: httpActionGeneric(async (ctx, request) => {
+    if (!isAuthorizedWorkerRequest(request)) {
+      return jsonResponse({ error: 'Unauthorized worker call' }, 401);
+    }
+    const body = (await request.json().catch(() => ({}))) as { email?: string };
+    if (!body.email) {
+      return jsonResponse({ found: false }, 400);
+    }
+    const result = await ctx.runMutation(createResetTokenRef, { email: body.email });
+    return jsonResponse(result);
   }),
 });
 

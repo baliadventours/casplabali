@@ -199,6 +199,49 @@ async function verifyCallerToken(request: Request, env: Env): Promise<VerifiedCa
     };
   }
 
+  // Primary: Verify native Convex session token (`caspla_sess_...`)
+  const convexSite = getConvexSiteUrl(env);
+  if (convexSite && env.CONVEX_WORKER_SECRET && !token.includes('.')) {
+    try {
+      const verifyRes = await fetch(`${convexSite}/api/auth/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Worker-Secret': env.CONVEX_WORKER_SECRET,
+        },
+        body: JSON.stringify({ token }),
+      });
+      if (verifyRes.ok) {
+        const result = (await verifyRes.json()) as {
+          valid?: boolean;
+          actor?: VerifiedCaller;
+        };
+        if (result.valid && result.actor) {
+          return {
+            authenticated: true,
+            uid: result.actor.uid,
+            email: result.actor.email,
+            role: result.actor.role,
+            isBoss: Boolean(result.actor.isBoss),
+            isManagerOrBoss: Boolean(result.actor.isManagerOrBoss),
+            isStaff: Boolean(result.actor.isStaff),
+          };
+        }
+      }
+    } catch {
+      // fall through
+    }
+    return {
+      authenticated: false,
+      uid: null,
+      email: null,
+      role: 'guest',
+      isBoss: false,
+      isManagerOrBoss: false,
+      isStaff: false,
+    };
+  }
+
   let claims: Record<string, any> | null = null;
 
   // Verify Google / Firebase OIDC tokens via Google tokeninfo endpoint or standard JWT expiry
@@ -720,9 +763,89 @@ export default {
           status: 'ok',
           runtime: 'cloudflare-workers',
           database: 'convex',
+          auth: 'convex',
           convexStatus,
           timestamp: new Date().toISOString(),
         });
+      }
+
+      // -----------------------------------------------------------------------
+      // 1b. Convex Native Password Reset Email Dispatch (No Firebase Domain)
+      // -----------------------------------------------------------------------
+      if (pathname === '/api/auth/forgot-password' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { email?: string };
+        const cleanEmail = String(body.email || '').trim().toLowerCase();
+        if (!cleanEmail || !cleanEmail.includes('@')) {
+          return json({ error: 'Please enter a valid email address.' }, 400);
+        }
+
+        const convexSite = getConvexSiteUrl(env);
+        if (!convexSite || !env.CONVEX_WORKER_SECRET) {
+          return json(
+            {
+              error:
+                'CONVEX_WORKER_SECRET is required on Cloudflare Worker to send password reset links.',
+            },
+            503
+          );
+        }
+
+        const resetRes = await fetch(`${convexSite}/api/auth/request-reset`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Worker-Secret': env.CONVEX_WORKER_SECRET,
+          },
+          body: JSON.stringify({ email: cleanEmail }),
+        });
+
+        if (!resetRes.ok) {
+          return json({ error: 'Failed to initialize password reset in Convex.' }, 502);
+        }
+
+        const resetPayload = (await resetRes.json()) as {
+          found?: boolean;
+          token?: string;
+          email?: string;
+          displayName?: string;
+        };
+
+        if (resetPayload.found && resetPayload.token) {
+          const baseOrigin = (env.APP_URL || url.origin).replace(/\/+$/, '');
+          const resetLink = `${baseOrigin}/login?mode=reset&token=${encodeURIComponent(
+            resetPayload.token
+          )}`;
+          const comm = await resolveCommSettings(env);
+          const recipientName = resetPayload.displayName || cleanEmail.split('@')[0];
+
+          await dispatchEmailHttp(comm, {
+            to: [cleanEmail],
+            subject: 'Reset your Caspla Bali Group password',
+            html: `
+              <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 32px 24px; color: #0F172A; background: #FFFFFF;">
+                <h2 style="margin: 0 0 12px; font-size: 20px; color: #0F766E;">Reset your Caspla Bali Group password</h2>
+                <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #334155;">
+                  Hello ${recipientName},<br/><br/>
+                  Follow the button below to set a new password for <strong>${cleanEmail}</strong>. This link expires in 1 hour.
+                </p>
+                <div style="margin: 24px 0;">
+                  <a href="${resetLink}" style="display: inline-block; padding: 12px 22px; background: #0F766E; color: #FFFFFF; text-decoration: none; font-weight: 600; font-size: 14px; border-radius: 10px;">
+                    Reset Password
+                  </a>
+                </div>
+                <p style="margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: #64748B; word-break: break-all;">
+                  Or copy and paste this link into your browser:<br/>
+                  <a href="${resetLink}" style="color: #0F766E;">${resetLink}</a>
+                </p>
+                <p style="margin: 24px 0 0; font-size: 12px; color: #94A3B8;">
+                  If you didn't request this password reset, you can safely ignore this email.
+                </p>
+              </div>
+            `,
+          });
+        }
+
+        return json({ success: true });
       }
 
       // -----------------------------------------------------------------------

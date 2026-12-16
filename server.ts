@@ -309,6 +309,47 @@ export async function createServer() {
     });
   });
 
+  app.post("/api/auth/forgot-password", async (req, res) => {
+    try {
+      const cleanEmail = String(req.body?.email || "").trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes("@")) {
+        return res.status(400).json({ error: "Please enter a valid email address." });
+      }
+      const convexUrl = (process.env.CONVEX_URL || process.env.VITE_CONVEX_URL || "https://next-falcon-268.convex.cloud").trim();
+      const convexSiteUrl = (process.env.CONVEX_SITE_URL || convexUrl.replace(/\.convex\.cloud$/, ".convex.site")).trim();
+      const workerSecret = (process.env.CONVEX_WORKER_SECRET || "").trim();
+      if (!convexSiteUrl || !workerSecret) {
+        return res.status(503).json({
+          error: "CONVEX_WORKER_SECRET is required on server to issue password reset links.",
+        });
+      }
+      const resetRes = await fetch(`${convexSiteUrl}/api/auth/request-reset`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Worker-Secret": workerSecret,
+        },
+        body: JSON.stringify({ email: cleanEmail }),
+      });
+      if (!resetRes.ok) {
+        return res.status(502).json({ error: "Failed to create password reset token in Convex." });
+      }
+      const resetPayload = (await resetRes.json()) as { found?: boolean; token?: string; displayName?: string };
+      if (resetPayload.found && resetPayload.token) {
+        const origin = process.env.APP_URL || `${req.protocol}://${req.get("host")}`;
+        const resetLink = `${origin.replace(/\/+$/, "")}/login?mode=reset&token=${encodeURIComponent(resetPayload.token)}`;
+        await handleSendEmail({
+          to: [cleanEmail],
+          subject: "Reset your Caspla Bali Group password",
+          html: `<p>Hello ${resetPayload.displayName || cleanEmail.split("@")[0]},</p><p>Click to reset your password: <a href="${resetLink}">${resetLink}</a></p>`,
+        } as any);
+      }
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to send password reset email." });
+    }
+  });
+
   // --- REICON.DEV CATALOG SEARCH & ICON SVG API (READS FROM INSTALLED reicon-react) ---
   const reiconIconsDir = path.resolve(process.cwd(), "node_modules/reicon-react/icons");
   let cachedReiconIndex: Array<{ name: string; slug: string; search: string }> | null = null;

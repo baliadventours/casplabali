@@ -10,7 +10,7 @@ This guide walks you through deploying **Caspla Bali Ops & Travel Platform** to 
 | :--- | :--- | :--- |
 | **Frontend SPA & PWA** | React 19 + Vite + Tailwind CSS | `dist/` (built via `npm run build:cloudflare`) |
 | **Edge Server & API** | Cloudflare Workers (`nodejs_compat` + Assets) | `worker/index.ts` & `wrangler.toml` |
-| **Database & File Storage** | Convex (71 Indexed Tables + `_storage`) | `convex/schema.ts`, `convex/documents.ts`, `convex/storage.ts`, `convex/http.ts` |
+| **Database, Auth & Storage** | Convex (74 Indexed Tables, Auth & `_storage`) | `convex/schema.ts`, `convex/auth.ts`, `convex/documents.ts`, `convex/storage.ts`, `convex/http.ts` |
 | **Data Migration Tool** | Node TSX Importer (Firestore -> Convex) | `scripts/migrate-firestore-to-convex.ts` |
 
 > **Important Email Note for Cloudflare Workers:**  
@@ -67,9 +67,9 @@ Save this value as `CONVEX_WORKER_SECRET` (you will set it in both **Convex** an
    npx convex env set ADMIN_EMAIL "baliadventours@gmail.com"
    ```
 
-3. Firebase Auth OIDC (`gen-lang-client-0692873082`) is already pre-configured in `convex/auth.config.ts`, so no extra `CONVEX_AUTH_*` environment variables are needed on Convex.
+3. Authentication runs **100% natively inside Convex** (`convex/auth.ts` with PBKDF2-SHA256 hashing, server-stored sessions, and custom-domain password reset links — zero `firebaseapp.com` dependency).
 
-4. Deploy the Convex schema (71 tables + file storage + HTTP router) to production:
+4. Deploy the Convex schema (tables, auth, file storage, HTTP router) to production:
    ```bash
    npm run convex:deploy
    ```
@@ -178,10 +178,8 @@ When setting up **Workers & Pages -> Create -> Connect to Git (`baliadventours/c
 
 ## 4. Custom Domain, Auth & Connection Verification Checklist
 
-1. **Allow Your `.workers.dev` / Custom Domain in Firebase Auth** *(Required for Google/Email login)*:  
-   Firebase Console -> **Authentication -> Settings -> Authorized domains** -> Add:
-   - `casplabali.<your-subdomain>.workers.dev`
-   - Your custom domain (e.g., `app.casplabaligroup.com`)
+1. **First Superadmin Login on Convex**:  
+   Go to `https://<your-domain>/login`, click **Sign Up**, and register with `baliadventours@gmail.com` to create your Superadmin (`boss`) password directly on Convex. For **Forgot password?** emails to deliver from your own domain (with no `firebaseapp.com` links), ensure `CONVEX_WORKER_SECRET` and an HTTP email key (`RESEND_API_KEY`, `SENDGRID_API_KEY`, `BREVO_API_KEY`, or `MAILJET`) are set in Cloudflare Worker secrets.
 2. **Attach Custom Domain in Cloudflare**:  
    Cloudflare Dashboard -> **Workers & Pages** -> **casplabali** -> **Settings** -> **Domains & Routes** -> **Add Custom Domain**.
 3. **Update Webhook URLs**:

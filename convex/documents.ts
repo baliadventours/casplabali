@@ -21,6 +21,7 @@ import {
   PUBLIC_READ_COLLECTIONS,
   STAFF_ROLES,
 } from './collections';
+import { resolveSessionFromToken } from './auth';
 
 interface ActorContext {
   authenticated: boolean;
@@ -85,7 +86,8 @@ function extractIndexedFields(docId: string, payload: Record<string, any>) {
 
 async function resolveActor(
   ctx: { auth: Auth; db: GenericDatabaseReader<GenericDataModel> },
-  workerSecret?: string
+  workerSecret?: string,
+  sessionToken?: string
 ): Promise<ActorContext> {
   if (isTrustedWorkerSecret(workerSecret)) {
     return {
@@ -97,6 +99,20 @@ async function resolveActor(
       isManagerOrBoss: true,
       isStaff: true,
       isWorkerTrusted: true,
+    };
+  }
+
+  const convexSession = await resolveSessionFromToken(ctx.db, sessionToken);
+  if (convexSession) {
+    return {
+      authenticated: true,
+      uid: convexSession.uid,
+      email: convexSession.email,
+      role: convexSession.role,
+      isBoss: convexSession.isBoss,
+      isManagerOrBoss: convexSession.isManagerOrBoss,
+      isStaff: convexSession.isStaff,
+      isWorkerTrusted: false,
     };
   }
 
@@ -205,10 +221,11 @@ export const listCollection = queryGeneric({
     bookingId: v.optional(v.string()),
     email: v.optional(v.string()),
     chatId: v.optional(v.string()),
+    sessionToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     assertValidCollection(args.collection);
-    const actor = await resolveActor(ctx);
+    const actor = await resolveActor(ctx, undefined, args.sessionToken);
 
     if (BOSS_ONLY_READ_COLLECTIONS.has(args.collection) && !actor.isManagerOrBoss) {
       throw new Error(`Unauthorized: Manager or Boss privileges required for ${args.collection}.`);
@@ -278,10 +295,11 @@ export const getDocument = queryGeneric({
   args: {
     collection: v.string(),
     docId: v.string(),
+    sessionToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     assertValidCollection(args.collection);
-    const actor = await resolveActor(ctx);
+    const actor = await resolveActor(ctx, undefined, args.sessionToken);
 
     if (BOSS_ONLY_READ_COLLECTIONS.has(args.collection) && !actor.isManagerOrBoss) {
       throw new Error(`Unauthorized: Manager or Boss privileges required for ${args.collection}.`);
@@ -319,10 +337,11 @@ export const upsertDocument = mutationGeneric({
     docId: v.string(),
     data: v.any(),
     merge: v.optional(v.boolean()),
+    sessionToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     assertValidCollection(args.collection);
-    const actor = await resolveActor(ctx);
+    const actor = await resolveActor(ctx, undefined, args.sessionToken);
 
     const existing = await ctx.db
       .query(args.collection)
@@ -372,10 +391,11 @@ export const deleteDocument = mutationGeneric({
   args: {
     collection: v.string(),
     docId: v.string(),
+    sessionToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     assertValidCollection(args.collection);
-    const actor = await resolveActor(ctx);
+    const actor = await resolveActor(ctx, undefined, args.sessionToken);
 
     if (args.collection === 'system_logs') {
       throw new Error('Forbidden: system_logs records are immutable.');

@@ -204,6 +204,7 @@ export default defineConfig(({ mode }) => {
         ...(useConvexDb
           ? {
               'firebase/firestore': path.resolve(__dirname, 'src/lib/firestoreConvexAdapter.ts'),
+              'firebase/auth': path.resolve(__dirname, 'src/lib/convexAuthAdapter.ts'),
             }
           : {}),
       },
