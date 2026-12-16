@@ -10,6 +10,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { ConvexError } from 'convex/values';
 import { db } from './firebase';
 import {
   getDefaultMenuForRole,
@@ -41,7 +42,23 @@ export function canUseRedeemPosPwa(
  * Formats Firebase Auth & Firestore error codes into clear, actionable user messages.
  */
 export function formatAuthErrorMessage(err: any): string {
-  const code = String(err?.code || '').toLowerCase();
+  const convexData = err instanceof ConvexError ? err.data : err?.data;
+  const convexCode =
+    convexData && typeof convexData === 'object' && typeof convexData.code === 'string'
+      ? convexData.code.toLowerCase()
+      : '';
+  const convexMessage =
+    typeof convexData === 'string'
+      ? convexData.trim()
+      : convexData && typeof convexData === 'object' && typeof convexData.message === 'string'
+      ? convexData.message.trim()
+      : '';
+
+  if (convexMessage) {
+    return convexMessage;
+  }
+
+  const code = String(convexCode || err?.code || '').toLowerCase();
   const rawMessage = String(err?.message || '');
 
   if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
@@ -79,15 +96,22 @@ export function formatAuthErrorMessage(err: any): string {
   }
 
   const cleanedConvex = rawMessage
-    .replace(/^\[CONVEX[^\]]*\]\s*/i, '')
-    .replace(/^Server Error\s*/i, '')
-    .replace(/^Uncaught Error:\s*/i, '')
+    .replace(/\[CONVEX[^\]]*\]\s*/gi, '')
+    .replace(/\[Request ID:[^\]]*\]\s*/gi, '')
+    .replace(/Uncaught ConvexError:\s*/gi, '')
+    .replace(/Uncaught Error:\s*/gi, '')
+    .replace(/Server Error\s*/gi, '')
+    .replace(/Called by client\s*/gi, '')
     .replace(/\s+at handler\s+[\s\S]*$/i, '')
     .replace(/^Firebase:\s*/i, '')
     .replace(/\s*\(auth\/[^)]+\)\.?/i, '')
     .trim();
 
-  return cleanedConvex || 'Sign-in failed. Please try again.';
+  if (!cleanedConvex) {
+    return 'Sign-in could not be completed. If this is a new Convex account, click "Sign up" first or double-check your email and password.';
+  }
+
+  return cleanedConvex;
 }
 
 /**

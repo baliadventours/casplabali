@@ -99,13 +99,13 @@ export const convexRefs = {
   generateUploadUrl: makeFunctionReference<'mutation'>('storage:generateUploadUrl'),
   saveUploadMetadata: makeFunctionReference<'mutation'>('storage:saveUploadMetadata'),
   getFileUrl: makeFunctionReference<'query'>('storage:getFileUrl'),
-  authSignUp: makeFunctionReference<'mutation'>('auth:signUp'),
-  authSignIn: makeFunctionReference<'mutation'>('auth:signIn'),
+  authSignUp: makeFunctionReference<'action'>('authNode:signUp'),
+  authSignIn: makeFunctionReference<'action'>('authNode:signIn'),
   authGetSession: makeFunctionReference<'query'>('auth:getSession'),
   authSignOut: makeFunctionReference<'mutation'>('auth:signOut'),
-  authUpdateProfile: makeFunctionReference<'mutation'>('auth:updateAccountProfile'),
-  authAdminProvisionUser: makeFunctionReference<'mutation'>('auth:adminProvisionUser'),
-  authConfirmPasswordReset: makeFunctionReference<'mutation'>('auth:confirmPasswordReset'),
+  authUpdateProfile: makeFunctionReference<'action'>('authNode:updateAccountProfile'),
+  authAdminProvisionUser: makeFunctionReference<'action'>('authNode:adminProvisionUser'),
+  authConfirmPasswordReset: makeFunctionReference<'action'>('authNode:confirmPasswordReset'),
   authSignInWithGoogle: makeFunctionReference<'action'>('auth:signInWithGoogle'),
 };
 

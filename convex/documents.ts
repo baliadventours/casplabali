@@ -8,7 +8,7 @@ import {
   type GenericDataModel,
   type Auth,
 } from 'convex/server';
-import { v } from 'convex/values';
+import { ConvexError, v } from 'convex/values';
 import {
   APP_COLLECTIONS,
   APP_COLLECTION_SET,
@@ -51,7 +51,7 @@ function isTrustedWorkerSecret(secret?: string): boolean {
 
 function assertValidCollection(collection: string) {
   if (!APP_COLLECTION_SET.has(collection)) {
-    throw new Error(`Invalid or unsupported collection: ${collection}`);
+    throw new ConvexError(`Invalid or unsupported collection: ${collection}`);
   }
 }
 
@@ -228,7 +228,7 @@ export const listCollection = queryGeneric({
     const actor = await resolveActor(ctx, undefined, args.sessionToken);
 
     if (BOSS_ONLY_READ_COLLECTIONS.has(args.collection) && !actor.isManagerOrBoss) {
-      throw new Error(`Unauthorized: Manager or Boss privileges required for ${args.collection}.`);
+      throw new ConvexError(`Unauthorized: Manager or Boss privileges required for ${args.collection}.`);
     }
 
     const isPublic = PUBLIC_READ_COLLECTIONS.has(args.collection);
@@ -242,7 +242,7 @@ export const listCollection = queryGeneric({
         'users',
       ]);
       if (!actor.authenticated || !customerScoped.has(args.collection)) {
-        throw new Error(`Unauthorized: Staff authentication required to list ${args.collection}.`);
+        throw new ConvexError(`Unauthorized: Staff authentication required to list ${args.collection}.`);
       }
     }
 
@@ -302,7 +302,7 @@ export const getDocument = queryGeneric({
     const actor = await resolveActor(ctx, undefined, args.sessionToken);
 
     if (BOSS_ONLY_READ_COLLECTIONS.has(args.collection) && !actor.isManagerOrBoss) {
-      throw new Error(`Unauthorized: Manager or Boss privileges required for ${args.collection}.`);
+      throw new ConvexError(`Unauthorized: Manager or Boss privileges required for ${args.collection}.`);
     }
 
     const row = await ctx.db
@@ -323,7 +323,7 @@ export const getDocument = queryGeneric({
 
       // Allow unauthenticated lookup ONLY for explicit booking tracking if ID matches and email wasn't requested otherwise
       if (!isOwner) {
-        throw new Error(`Unauthorized: Cannot read ${args.collection}/${args.docId}.`);
+        throw new ConvexError(`Unauthorized: Cannot read ${args.collection}/${args.docId}.`);
       }
     }
 
@@ -353,11 +353,11 @@ export const upsertDocument = mutationGeneric({
       args.collection === 'users' && actor.authenticated && actor.uid === args.docId;
 
     if (!actor.isStaff && !isPublicCreate && !isSelfProfile) {
-      throw new Error(`Unauthorized: Staff authentication required to write ${args.collection}.`);
+      throw new ConvexError(`Unauthorized: Staff authentication required to write ${args.collection}.`);
     }
 
     if (args.collection === 'system_logs' && existing) {
-      throw new Error('Forbidden: system_logs entries are append-only.');
+      throw new ConvexError('Forbidden: system_logs entries are append-only.');
     }
 
     let nextData: Record<string, any> =
@@ -398,15 +398,15 @@ export const deleteDocument = mutationGeneric({
     const actor = await resolveActor(ctx, undefined, args.sessionToken);
 
     if (args.collection === 'system_logs') {
-      throw new Error('Forbidden: system_logs records are immutable.');
+      throw new ConvexError('Forbidden: system_logs records are immutable.');
     }
 
     if (MANAGER_OR_BOSS_DELETE_COLLECTIONS.has(args.collection)) {
       if (!actor.isManagerOrBoss) {
-        throw new Error(`Unauthorized: Manager or Boss approval required to delete from ${args.collection}.`);
+        throw new ConvexError(`Unauthorized: Manager or Boss approval required to delete from ${args.collection}.`);
       }
     } else if (!actor.isStaff) {
-      throw new Error(`Unauthorized: Staff access required to delete from ${args.collection}.`);
+      throw new ConvexError(`Unauthorized: Staff access required to delete from ${args.collection}.`);
     }
 
     const existing = await ctx.db
@@ -423,7 +423,7 @@ export const deleteDocument = mutationGeneric({
       const role = String(existing.data?.role || '').toLowerCase();
       const email = String(existing.email || existing.data?.email || '').toLowerCase();
       if (BOSS_ROLES.has(role) || BOSS_EMAILS.includes(email)) {
-        throw new Error('Forbidden: Superadmin / Boss accounts cannot be deleted.');
+        throw new ConvexError('Forbidden: Superadmin / Boss accounts cannot be deleted.');
       }
     }
 
@@ -444,7 +444,7 @@ export const reserveInventory = mutationGeneric({
   },
   handler: async (ctx, args) => {
     if (args.quantity <= 0) {
-      throw new Error('Quantity must be greater than zero.');
+      throw new ConvexError('Quantity must be greater than zero.');
     }
     const inventoryId = `${args.tourId}_${args.date}_daily`;
     const existing = await ctx.db
@@ -498,14 +498,15 @@ export const deductWristbandCoins = mutationGeneric({
     itemName: v.optional(v.string()),
     station: v.optional(v.string()),
     cashierId: v.optional(v.string()),
+    sessionToken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const actor = await resolveActor(ctx);
+    const actor = await resolveActor(ctx, undefined, args.sessionToken);
     if (!actor.isStaff) {
-      throw new Error('Unauthorized: Staff role required for wristband redemption.');
+      throw new ConvexError('Unauthorized: Staff role required for wristband redemption.');
     }
     if (args.amount <= 0) {
-      throw new Error('Deduction amount must be greater than zero.');
+      throw new ConvexError('Deduction amount must be greater than zero.');
     }
 
     // 1. Idempotency protection
@@ -528,7 +529,7 @@ export const deductWristbandCoins = mutationGeneric({
       .first();
 
     if (!band) {
-      throw new Error(`Wristband ${args.bandDocId} not found.`);
+      throw new ConvexError(`Wristband ${args.bandDocId} not found.`);
     }
 
     const currentCoins = Number(band.data?.balance ?? band.data?.coins ?? 0);
@@ -670,7 +671,7 @@ export const batchUpsertDocuments = mutationGeneric({
   },
   handler: async (ctx, args) => {
     if (!isTrustedWorkerSecret(args.workerSecret)) {
-      throw new Error('Unauthorized: Valid CONVEX_WORKER_SECRET required for batch migration.');
+      throw new ConvexError('Unauthorized: Valid CONVEX_WORKER_SECRET required for batch migration.');
     }
     assertValidCollection(args.collection);
 

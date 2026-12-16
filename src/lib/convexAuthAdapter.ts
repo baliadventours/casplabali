@@ -182,7 +182,7 @@ export async function signInWithEmailAndPassword(
   password: string
 ): Promise<UserCredential> {
   const client = getClient();
-  const res = (await client.mutation(convexRefs.authSignIn, {
+  const res = (await client.action(convexRefs.authSignIn, {
     email: email.trim().toLowerCase(),
     password,
   })) as { token: string; user: any };
@@ -198,7 +198,7 @@ export async function createUserWithEmailAndPassword(
   displayName?: string
 ): Promise<UserCredential> {
   const client = getClient();
-  const res = (await client.mutation(convexRefs.authSignUp, {
+  const res = (await client.action(convexRefs.authSignUp, {
     email: email.trim().toLowerCase(),
     password,
     ...(displayName ? { displayName } : {}),
@@ -248,7 +248,7 @@ export async function confirmConvexPasswordReset(
   newPassword: string
 ): Promise<UserCredential> {
   const client = getClient();
-  const res = (await client.mutation(convexRefs.authConfirmPasswordReset, {
+  const res = (await client.action(convexRefs.authConfirmPasswordReset, {
     token,
     newPassword,
   })) as { token: string; user: any };
@@ -264,7 +264,7 @@ export async function updateProfile(
   const token = getStoredSessionToken();
   if (!token) throw new Error('Not signed in.');
   const client = getClient();
-  const updated = (await client.mutation(convexRefs.authUpdateProfile, {
+  const updated = (await client.action(convexRefs.authUpdateProfile, {
     token,
     ...(updates.displayName !== undefined ? { displayName: updates.displayName || '' } : {}),
     ...(updates.photoURL !== undefined ? { photoURL: updates.photoURL || '' } : {}),
@@ -280,7 +280,7 @@ export async function updateEmail(user: User, newEmail: string): Promise<void> {
   const token = getStoredSessionToken();
   if (!token) throw new Error('Not signed in.');
   const client = getClient();
-  const updated = (await client.mutation(convexRefs.authUpdateProfile, {
+  const updated = (await client.action(convexRefs.authUpdateProfile, {
     token,
     email: newEmail.trim().toLowerCase(),
   })) as { uid: string; email?: string; displayName?: string; photoURL?: string };
@@ -295,7 +295,7 @@ export async function updatePassword(_user: User, newPassword: string): Promise<
   const token = getStoredSessionToken();
   if (!token) throw new Error('Not signed in.');
   const client = getClient();
-  await client.mutation(convexRefs.authUpdateProfile, {
+  await client.action(convexRefs.authUpdateProfile, {
     token,
     newPassword,
   });
@@ -312,7 +312,7 @@ export async function adminProvisionConvexUser(params: {
     throw new Error('Superadmin session required to provision user accounts.');
   }
   const client = getClient();
-  const res = (await client.mutation(convexRefs.authAdminProvisionUser, {
+  const res = (await client.action(convexRefs.authAdminProvisionUser, {
     token,
     email: params.email.trim().toLowerCase(),
     password: params.password,
