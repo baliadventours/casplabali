@@ -25,7 +25,7 @@ import {
   resolveBandGuestTypeAndNumber,
 } from '../components/Admin/nfcHubHelpers';
 import { evaluateBandRecognition } from '../lib/commissionEngine';
-import { CASPLA_V31_PARSED_IMPORT, deriveBundledRedeemableItems } from '../lib/casplaPdfCatalogData';
+import { CASPLA_V31_PARSED_IMPORT } from '../lib/casplaPdfCatalogData';
 
 export type PluginId = 'accounting' | 'crm' | 'kiosk' | 'rfid' | 'pos' | 'ota';
 
@@ -380,12 +380,7 @@ function resolveCheckpointsForBookedItem(
     const validDirect = directCheckpoints
       .filter((c) => c && c.label && c.redeemable !== false)
       .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
-    if (
-      validDirect.length > 1 ||
-      (validDirect.length === 1 &&
-        (String(validDirect[0].label || '').trim().toLowerCase() !== String(title || '').trim().toLowerCase() ||
-          Boolean(validDirect[0].customIconSvg || validDirect[0].reiconName)))
-    ) {
+    if (validDirect.length > 0) {
       return validDirect;
     }
   }
@@ -409,21 +404,26 @@ function resolveCheckpointsForBookedItem(
             (p) => (p.name || '').trim().toLowerCase() === packageName.trim().toLowerCase()
           )
         : undefined;
+    const matchAny = match as any;
     const sourceList =
       Array.isArray(pkgMatch?.redeemableItems) && pkgMatch!.redeemableItems!.length > 0
         ? pkgMatch!.redeemableItems!
-        : Array.isArray(match.redeemableItems)
+        : Array.isArray(match.redeemableItems) && match.redeemableItems.length > 0
         ? match.redeemableItems
+        : Array.isArray(matchAny.includedItems) && matchAny.includedItems.length > 0
+        ? matchAny.includedItems
         : [];
     const filteredSource = sourceList
-      .filter((c) => c && c.label && c.redeemable !== false)
-      .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
-    if (filteredSource.length > 1) {
+      .filter((c: any) => c && c.label && c.redeemable !== false)
+      .sort((a: any, b: any) => Number(a.order || 0) - Number(b.order || 0));
+    if (filteredSource.length > 0) {
       return filteredSource;
     }
+    // Known catalog product with no sub-items: keep as a single item rather than auto-adding boarding passes
+    return [];
   }
 
-  // Fallback for Tour / Package bookings: check built-in Caspla PDF catalog or derive bundled items
+  // Fallback ONLY for exact matches in the legacy built-in Caspla PDF catalog
   const isTourOrPackage =
     itemCategory === 'tour' ||
     /package|tour|trip|safari|penida|explorer|escape|d1|1d|2d|3d/i.test(`${title || ''} ${packageName || ''}`);
@@ -437,10 +437,6 @@ function resolveCheckpointsForBookedItem(
     if (pdfMatch && Array.isArray(pdfMatch.redeemableItems) && pdfMatch.redeemableItems.length > 0) {
       return pdfMatch.redeemableItems;
     }
-    return deriveBundledRedeemableItems(
-      `${title || ''} ${packageName || ''}`.trim(),
-      pdfMatch?.inclusions
-    );
   }
 
   return [];

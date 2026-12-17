@@ -47,7 +47,7 @@ import {
   attachHidKeyboardScanner,
 } from '../../lib/nfcEngine';
 import { requiresPhysicalScanToRedeem } from '../../lib/rbac';
-import { CASPLA_V31_PARSED_IMPORT, deriveBundledRedeemableItems } from '../../lib/casplaPdfCatalogData';
+import { CASPLA_V31_PARSED_IMPORT } from '../../lib/casplaPdfCatalogData';
 import { resolveDivisionFromCategory, executeAtomicNfcTap } from '../../lib/erpBlueprintEngine';
 import {
   AgentDirectoryEntry,
@@ -455,16 +455,25 @@ export default function RedeemTopUpStation({
     const existingEntitlements = Array.isArray(attachedBand.entitlements)
       ? attachedBand.entitlements
       : [];
+    const packageEntitlements = existingEntitlements.filter(
+      (e) => (e as any).source !== 'pos_addon'
+    );
+    const posAddonEntitlements = existingEntitlements.filter(
+      (e) => (e as any).source === 'pos_addon'
+    );
 
     const normTourLower = rawTourTitle.toLowerCase();
     const hasOnlyCoarseSingleItem =
-      existingEntitlements.length === 0 ||
-      (existingEntitlements.length === 1 &&
-        (existingEntitlements[0].name.toLowerCase().includes(normTourLower) ||
-          normTourLower.includes(existingEntitlements[0].name.toLowerCase())));
+      packageEntitlements.length === 0 ||
+      (packageEntitlements.length === 1 &&
+        (packageEntitlements[0].name.toLowerCase().includes(normTourLower) ||
+          normTourLower.includes(packageEntitlements[0].name.toLowerCase())));
 
-    const hasBoardingPassEntitlement = existingEntitlements.some((e) =>
-      /boarding pass|fastboat|sanur|gate check/i.test(e.name)
+    const matchedCategoryProduct = liveCategoryProducts.find(
+      (cp) =>
+        (attachedBooking?.tourId && cp.id === attachedBooking.tourId) ||
+        (attachedBand.tourId && cp.id === attachedBand.tourId) ||
+        cp.name.trim().toLowerCase() === normTourLower
     );
 
     const pdfTourMatch = CASPLA_V31_PARSED_IMPORT.tours.find(
@@ -475,216 +484,195 @@ export default function RedeemTopUpStation({
     );
 
     const items: ResolvedPackageItem[] = [];
-    const matchedEntitlementIds = new Set<string>();
 
-    if (hasOnlyCoarseSingleItem || !hasBoardingPassEntitlement) {
-      const derived = deriveBundledRedeemableItems(packageTitle, pdfTourMatch?.inclusions);
+    const mapStoredEntitlement = (e: any): ResolvedPackageItem => {
+      const lower = String(e.name || '').toLowerCase();
+      const isPosAddon = e.source === 'pos_addon';
+      const isDepart =
+        !isPosAddon &&
+        (lower.includes('bali - nusa penida') ||
+          lower.includes('bali-nusa penida') ||
+          lower.includes('bali → penida') ||
+          lower.includes('gate check in sanur'));
+      const isReturn =
+        !isPosAddon &&
+        (lower.includes('nusa penida - bali') ||
+          lower.includes('nusa penida-bali') ||
+          lower.includes('penida → bali') ||
+          lower.includes('gate check out'));
+
+      const entRedeemed = !e.active || e.status === 'inactive';
+      const isRedeemed = isDepart
+        ? entRedeemed || attachedBand.fastboatDepartStatus === 'redeemed'
+        : isReturn
+        ? entRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
+        : entRedeemed;
+
+      const cKey: CategoryModuleKey =
+        isDepart || isReturn
+          ? 'boat'
+          : resolveEntitlementCategoryKey({
+              name: e.name,
+              category: e.category,
+              checkpointCategory: e.checkpointCategory,
+              categoryKey: e.categoryKey,
+            });
+
+      return {
+        id: e.id,
+        label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
+        category:
+          e.category === 'Meal'
+            ? 'Meal'
+            : e.category === 'Transport' || isDepart || isReturn
+            ? 'Transport'
+            : e.category === 'Add-On' || e.category === 'Extra'
+            ? 'Add-On'
+            : 'Activity',
+        categoryKey: cKey,
+        iconKey: resolveItemIconKey(e.iconKey, e.name, cKey),
+        reiconName: e.reiconName,
+        customIconSvg: e.customIconSvg,
+        isRedeemed,
+        redeemedAt:
+          e.scannedAt ||
+          (isDepart
+            ? attachedBand.fastboatDepartRedeemedAt
+            : isReturn
+            ? attachedBand.fastboatReturnRedeemedAt
+            : undefined),
+        kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
+        source: isPosAddon ? 'pos_addon' : 'package',
+        sourceEntitlementId: e.id,
+        allocatedRevenue: isPosAddon ? Number(e.allocatedRevenue || e.pointsPaid || 0) : 0,
+        posOrderId: e.posOrderId,
+        posOrderRef: e.posOrderRef,
+        productId: e.productId,
+        productDocId: e.productDocId,
+        unitLabel: e.unitLabel,
+        pointsPaid: Number(e.pointsPaid || 0),
+        agentId: e.agentId,
+        agentName: e.agentName,
+        commissionPct: Number(e.commissionPct || 0),
+        allocatedCommissionIDR: Number(e.allocatedCommissionIDR || 0),
+      };
+    };
+
+    if (
+      hasOnlyCoarseSingleItem &&
+      matchedCategoryProduct?.includedItems &&
+      matchedCategoryProduct.includedItems.length > 0
+    ) {
       const coarseRedeemed =
-        existingEntitlements.length === 1 &&
-        (!existingEntitlements[0].active || existingEntitlements[0].status === 'inactive');
+        packageEntitlements.length === 1 &&
+        (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
 
-      if (existingEntitlements.length === 1 && hasOnlyCoarseSingleItem) {
-        matchedEntitlementIds.add(existingEntitlements[0].id);
-      }
-
-      derived.forEach((d, idx) => {
-        const lowerLabel = d.label.toLowerCase();
-        const isDepartBoat =
-          idx === 0 ||
-          (lowerLabel.includes('boarding pass') && lowerLabel.includes('bali - nusa penida'));
-        const isReturnBoat =
-          idx === 1 ||
-          (lowerLabel.includes('boarding pass') && lowerLabel.includes('nusa penida - bali'));
-
-        const matchingEnt = existingEntitlements.find(
-          (e) =>
-            !matchedEntitlementIds.has(e.id) &&
-            (e.id.endsWith(`-${d.id}`) ||
-              e.name.trim().toLowerCase() === lowerLabel ||
-              (lowerLabel.includes('lunch') && e.name.toLowerCase().includes('lunch')) ||
-              (lowerLabel.includes('snorkeling') && e.name.toLowerCase().includes('snorkeling')))
-        );
-
-        if (matchingEnt) {
-          matchedEntitlementIds.add(matchingEnt.id);
-        }
-
-        const entRedeemed = matchingEnt
-          ? !matchingEnt.active || matchingEnt.status === 'inactive'
-          : false;
-
-        if (isDepartBoat) {
-          const isRedeemed =
-            attachedBand.fastboatDepartStatus === 'redeemed' || entRedeemed;
-          items.push({
-            id: matchingEnt?.id || `bundled-${d.id}`,
-            label: d.label,
-            category: 'Transport',
-            categoryKey: 'boat',
-            iconKey: resolveItemIconKey((matchingEnt as any)?.iconKey, d.label, 'boat'),
-            reiconName: (matchingEnt as any)?.reiconName,
-            customIconSvg: (matchingEnt as any)?.customIconSvg,
-            isRedeemed,
-            redeemedAt: matchingEnt?.scannedAt || attachedBand.fastboatDepartRedeemedAt,
-            kind: 'depart_boat',
-            sourceEntitlementId: matchingEnt?.id,
-          });
-        } else if (isReturnBoat) {
-          const isRedeemed =
-            attachedBand.fastboatReturnStatus === 'redeemed' || entRedeemed;
-          items.push({
-            id: matchingEnt?.id || `bundled-${d.id}`,
-            label: d.label,
-            category: 'Transport',
-            categoryKey: 'boat',
-            iconKey: resolveItemIconKey((matchingEnt as any)?.iconKey, d.label, 'boat'),
-            reiconName: (matchingEnt as any)?.reiconName,
-            customIconSvg: (matchingEnt as any)?.customIconSvg,
-            isRedeemed,
-            redeemedAt: matchingEnt?.scannedAt || attachedBand.fastboatReturnRedeemedAt,
-            kind: 'return_boat',
-            sourceEntitlementId: matchingEnt?.id,
-          });
-        } else {
-          const cat: ResolvedPackageItem['category'] =
-            d.category === 'Meal'
-              ? 'Meal'
-              : d.category === 'Transport'
-              ? 'Transport'
-              : d.category === 'Equipment'
-              ? 'Add-On'
-              : 'Activity';
-          const cKey = resolveEntitlementCategoryKey({
-            name: d.label,
-            category: cat,
-            categoryKey: (matchingEnt as any)?.categoryKey,
-          });
-          items.push({
-            id: matchingEnt?.id || `bundled-${d.id}`,
-            label: d.label,
-            category: cat,
-            categoryKey: cKey,
-            iconKey: resolveItemIconKey((matchingEnt as any)?.iconKey, d.label, cKey),
-            reiconName: (matchingEnt as any)?.reiconName,
-            customIconSvg: (matchingEnt as any)?.customIconSvg,
-            isRedeemed: entRedeemed || coarseRedeemed,
-            redeemedAt: matchingEnt?.scannedAt,
-            kind: 'entitlement',
-            sourceEntitlementId: matchingEnt?.id,
-          });
-        }
-      });
-
-      existingEntitlements.forEach((e) => {
-        if (matchedEntitlementIds.has(e.id)) return;
-        const cKey = resolveEntitlementCategoryKey({
-          name: e.name,
-          category: e.category,
-          checkpointCategory: e.checkpointCategory,
-          categoryKey: (e as any).categoryKey,
-        });
-        items.push({
-          id: e.id,
-          label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
-          category:
-            e.category === 'Meal'
-              ? 'Meal'
-              : e.category === 'Transport'
-              ? 'Transport'
-              : e.category === 'Add-On' || e.category === 'Extra'
-              ? 'Add-On'
-              : 'Activity',
-          categoryKey: cKey,
-          iconKey: resolveItemIconKey((e as any).iconKey, e.name, cKey),
-          reiconName: (e as any).reiconName,
-          customIconSvg: (e as any).customIconSvg,
-          isRedeemed: !e.active || e.status === 'inactive',
-          redeemedAt: e.scannedAt,
-          kind: 'entitlement',
-          source: (e as any).source === 'pos_addon' ? 'pos_addon' : 'package',
-          sourceEntitlementId: e.id,
-          allocatedRevenue: Number((e as any).allocatedRevenue || (e as any).pointsPaid || 0),
-          posOrderId: (e as any).posOrderId,
-          posOrderRef: (e as any).posOrderRef,
-          productId: (e as any).productId,
-          productDocId: (e as any).productDocId,
-          unitLabel: (e as any).unitLabel,
-          pointsPaid: Number((e as any).pointsPaid || 0),
-          agentId: (e as any).agentId,
-          agentName: (e as any).agentName,
-          commissionPct: Number((e as any).commissionPct || 0),
-          allocatedCommissionIDR: Number((e as any).allocatedCommissionIDR || 0),
-        });
-      });
-    } else {
-      existingEntitlements.forEach((e) => {
-        const lower = e.name.toLowerCase();
+      matchedCategoryProduct.includedItems.forEach((inc, idx) => {
+        const lower = String(inc.label || '').toLowerCase();
         const isDepart =
           lower.includes('bali - nusa penida') ||
-          lower.includes('bali → penida') ||
-          lower.includes('gate check in sanur');
+          lower.includes('bali-nusa penida') ||
+          lower.includes('bali → penida');
         const isReturn =
           lower.includes('nusa penida - bali') ||
-          lower.includes('penida → bali') ||
-          lower.includes('gate check out');
+          lower.includes('nusa penida-bali') ||
+          lower.includes('penida → bali');
+        const cKey: CategoryModuleKey = inc.categoryKey || (isDepart || isReturn ? 'boat' : 'tour');
+        const rawCat = CATEGORY_MODULE_BY_KEY[cKey].checkpointCategory;
+        const safeCat: ResolvedPackageItem['category'] =
+          rawCat === 'Meal'
+            ? 'Meal'
+            : rawCat === 'Transport' || isDepart || isReturn
+            ? 'Transport'
+            : rawCat === 'Add-On' || rawCat === 'Equipment'
+            ? 'Add-On'
+            : 'Activity';
 
-        const entRedeemed = !e.active || e.status === 'inactive';
-        const isRedeemed = isDepart
-          ? entRedeemed || attachedBand.fastboatDepartStatus === 'redeemed'
-          : isReturn
-          ? entRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
-          : entRedeemed;
+        items.push({
+          id: `${matchedCategoryProduct.id}-inc-${idx + 1}`,
+          label: inc.label,
+          category: safeCat,
+          categoryKey: cKey,
+          iconKey: resolveItemIconKey(inc.iconKey, inc.label, cKey),
+          reiconName: inc.reiconName,
+          customIconSvg: inc.customIconSvg,
+          isRedeemed: isDepart
+            ? coarseRedeemed || attachedBand.fastboatDepartStatus === 'redeemed'
+            : isReturn
+            ? coarseRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
+            : coarseRedeemed,
+          redeemedAt: isDepart
+            ? attachedBand.fastboatDepartRedeemedAt
+            : isReturn
+            ? attachedBand.fastboatReturnRedeemedAt
+            : packageEntitlements[0]?.scannedAt,
+          kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
+          source: 'package',
+          allocatedRevenue: 0,
+        });
+      });
+    } else if (
+      hasOnlyCoarseSingleItem &&
+      pdfTourMatch &&
+      Array.isArray(pdfTourMatch.redeemableItems) &&
+      pdfTourMatch.redeemableItems.length > 0
+    ) {
+      const coarseRedeemed =
+        packageEntitlements.length === 1 &&
+        (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
 
+      pdfTourMatch.redeemableItems.forEach((d: any, idx: number) => {
+        const lowerLabel = String(d.label || '').toLowerCase();
+        const isDepart =
+          lowerLabel.includes('bali - nusa penida') ||
+          lowerLabel.includes('bali-nusa penida');
+        const isReturn =
+          lowerLabel.includes('nusa penida - bali') ||
+          lowerLabel.includes('nusa penida-bali');
+        const cat: ResolvedPackageItem['category'] =
+          d.category === 'Meal'
+            ? 'Meal'
+            : d.category === 'Transport' || d.category === 'Gate' || isDepart || isReturn
+            ? 'Transport'
+            : d.category === 'Equipment'
+            ? 'Add-On'
+            : 'Activity';
         const cKey: CategoryModuleKey =
           isDepart || isReturn
             ? 'boat'
-            : resolveEntitlementCategoryKey({
-                name: e.name,
-                category: e.category,
-                checkpointCategory: e.checkpointCategory,
-                categoryKey: (e as any).categoryKey,
-              });
+            : resolveEntitlementCategoryKey({ name: d.label, category: cat });
 
         items.push({
-          id: e.id,
-          label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
-          category:
-            e.category === 'Meal'
-              ? 'Meal'
-              : e.category === 'Transport' || isDepart || isReturn
-              ? 'Transport'
-              : e.category === 'Add-On' || e.category === 'Extra'
-              ? 'Add-On'
-              : 'Activity',
+          id: `bundled-${d.id || idx + 1}`,
+          label: d.label,
+          category: cat,
           categoryKey: cKey,
-          iconKey: resolveItemIconKey((e as any).iconKey, e.name, cKey),
-          reiconName: (e as any).reiconName,
-          customIconSvg: (e as any).customIconSvg,
-          isRedeemed,
-          redeemedAt:
-            e.scannedAt ||
-            (isDepart
-              ? attachedBand.fastboatDepartRedeemedAt
-              : isReturn
-              ? attachedBand.fastboatReturnRedeemedAt
-              : undefined),
+          iconKey: resolveItemIconKey(undefined, d.label, cKey),
+          isRedeemed: isDepart
+            ? coarseRedeemed || attachedBand.fastboatDepartStatus === 'redeemed'
+            : isReturn
+            ? coarseRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
+            : coarseRedeemed,
+          redeemedAt: isDepart
+            ? attachedBand.fastboatDepartRedeemedAt
+            : isReturn
+            ? attachedBand.fastboatReturnRedeemedAt
+            : packageEntitlements[0]?.scannedAt,
           kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
-          source: (e as any).source === 'pos_addon' ? 'pos_addon' : 'package',
-          sourceEntitlementId: e.id,
-          allocatedRevenue: Number((e as any).allocatedRevenue || (e as any).pointsPaid || 0),
-          posOrderId: (e as any).posOrderId,
-          posOrderRef: (e as any).posOrderRef,
-          productId: (e as any).productId,
-          productDocId: (e as any).productDocId,
-          unitLabel: (e as any).unitLabel,
-          pointsPaid: Number((e as any).pointsPaid || 0),
-          agentId: (e as any).agentId,
-          agentName: (e as any).agentName,
-          commissionPct: Number((e as any).commissionPct || 0),
-          allocatedCommissionIDR: Number((e as any).allocatedCommissionIDR || 0),
+          source: 'package',
+          allocatedRevenue: 0,
         });
       });
+    } else {
+      packageEntitlements.forEach((e) => {
+        items.push(mapStoredEntitlement(e));
+      });
     }
+
+    // Always append POS Add-On entitlements purchased separately with wristband points
+    posAddonEntitlements.forEach((e) => {
+      items.push(mapStoredEntitlement(e));
+    });
 
     const redeemedCount = items.filter((i) => i.isRedeemed).length;
     return {
@@ -693,7 +681,7 @@ export default function RedeemTopUpStation({
       redeemedCount,
       totalCount: items.length,
     };
-  }, [attachedBand, attachedBooking]);
+  }, [attachedBand, attachedBooking, liveCategoryProducts]);
 
   const roleScopedRedeem = useMemo(() => {
     if (!roleCategoryModule) {

@@ -827,6 +827,28 @@ export function useLiveNfcCatalog() {
             const pts = Number(
               data.pointPrice || (priceIdr > 0 ? Math.max(1, Math.round(priceIdr / 1000)) : 0)
             );
+            const mappedRedeemables =
+              Array.isArray(data.includedItems) && data.includedItems.length > 0
+                ? data.includedItems.map((inc: any, idx: number) => ({
+                    id: String(inc.id || `inc_${idx + 1}`),
+                    label: String(inc.label || '').trim(),
+                    redeemable: true,
+                    category:
+                      inc.categoryKey === 'fnb'
+                        ? 'Meal'
+                        : inc.categoryKey === 'boat'
+                        ? 'Transport'
+                        : 'Activity',
+                    categoryKey: inc.categoryKey || 'tour',
+                    iconKey: inc.iconKey,
+                    reiconName: inc.reiconName,
+                    customIconSvg: inc.customIconSvg,
+                    allocatedRevenue: 0,
+                    order: idx + 1,
+                  }))
+                : Array.isArray(data.redeemableItems) && data.redeemableItems.length > 0
+                ? data.redeemableItems
+                : undefined;
             return {
               id: `catprod-${d.id}`,
               itemId: d.id,
@@ -835,6 +857,7 @@ export function useLiveNfcCatalog() {
               name: String(data.name || '').trim(),
               priceIdr,
               pointsCost: pts,
+              redeemableItems: mappedRedeemables,
             } as NfcCatalogProduct;
           })
           .filter((p) => p.name.length > 0);

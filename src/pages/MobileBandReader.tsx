@@ -81,7 +81,7 @@ import {
   parsePhysicalBandId,
   physicalIdsMatch,
 } from '../lib/nfcEngine';
-import { CASPLA_V31_PARSED_IMPORT, deriveBundledRedeemableItems } from '../lib/casplaPdfCatalogData';
+import { CASPLA_V31_PARSED_IMPORT } from '../lib/casplaPdfCatalogData';
 import { resolveDivisionFromCategory } from '../lib/erpBlueprintEngine';
 import {
   AgentDirectoryEntry,
@@ -773,18 +773,22 @@ export default function MobileBandReader() {
           allocatedRevenue: Number(inc.allocatedRevenue || 0),
         });
       });
-    } else if (hasOnlyCoarseSingleItem) {
-      const derived = deriveBundledRedeemableItems(packageTitle, pdfTourMatch?.inclusions);
+    } else if (
+      hasOnlyCoarseSingleItem &&
+      pdfTourMatch &&
+      Array.isArray(pdfTourMatch.redeemableItems) &&
+      pdfTourMatch.redeemableItems.length > 0
+    ) {
       const coarseRedeemed =
         packageEntitlements.length === 1 &&
         (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
 
-      derived.forEach((d, idx) => {
-        const lower = d.label.toLowerCase();
+      pdfTourMatch.redeemableItems.forEach((d: any, idx: number) => {
+        const lower = String(d.label || '').toLowerCase();
         const isDepart =
-          idx === 0 || (lower.includes('boarding pass') && lower.includes('bali - nusa penida'));
+          lower.includes('bali - nusa penida') || lower.includes('bali-nusa penida');
         const isReturn =
-          idx === 1 || (lower.includes('boarding pass') && lower.includes('nusa penida - bali'));
+          lower.includes('nusa penida - bali') || lower.includes('nusa penida-bali');
         const cKey: CategoryModuleKey =
           isDepart || isReturn
             ? 'boat'
@@ -809,7 +813,7 @@ export default function MobileBandReader() {
             : 'Activity';
 
         items.push({
-          id: `bundled-${d.id}`,
+          id: `bundled-${d.id || idx + 1}`,
           label: d.label,
           category: safeCat,
           categoryKey: cKey,
