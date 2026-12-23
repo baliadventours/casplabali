@@ -53,7 +53,8 @@ import {
 } from './Accounting/accountingTypes';
 import { classifyBookingChannel, CustomerChannelType } from './CustomerDatabaseView';
 
-export type ExecutivePeriod = 'today' | '7d' | 'month' | 'all';
+export type ExecutivePeriod = 'today' | 'yesterday' | 'week' | 'month';
+export type GraphRange = 'week' | 'month' | 'year';
 
 interface SuperadminOpsSummary {
   totalBookingsCount: number;
@@ -118,12 +119,26 @@ export interface SuperadminBusinessDashboardProps {
   onOpenCheckoutPicker: () => void;
 }
 
-interface MonthOnSiteTotals {
-  thisMonthPosIDR: number;
-  thisMonthTopUpIDR: number;
-  lastMonthPosIDR: number;
-  lastMonthTopUpIDR: number;
-  dailyOnSiteMap: Record<string, number>;
+interface FinancialLedgerFeed {
+  dailyPosMap: Record<string, number>;
+  dailyExpensesMap: Record<string, number>;
+  dailyTopUpMap: Record<string, number>;
+  loaded: boolean;
+}
+
+interface PeriodBucketSummary {
+  id: ExecutivePeriod;
+  label: string;
+  subtitle: string;
+  bookingsCount: number;
+  guestsCount: number;
+  redeemedValueIDR: number;
+  totalBookingValueIDR: number;
+  bookingRevenueIDR: number;
+  posRevenueIDR: number;
+  revenueIDR: number;
+  expensesIDR: number;
+  netProfitIDR: number;
 }
 
 function toLocalYmd(d: Date = new Date()): string {
@@ -133,25 +148,50 @@ function toLocalYmd(d: Date = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
-function resolveBookingCreatedYmd(b: Booking): string {
-  const raw: any = (b as any).createdAt;
-  if (raw) {
-    if (typeof raw?.toDate === 'function') return toLocalYmd(raw.toDate());
-    if (typeof raw === 'object' && typeof raw.seconds === 'number') {
-      return toLocalYmd(new Date(raw.seconds * 1000));
+function normalizeYmd(raw: unknown): string {
+  if (!raw) return '';
+  if (typeof raw === 'object' && raw !== null) {
+    const obj: any = raw;
+    if (typeof obj.toDate === 'function') {
+      const dt = obj.toDate();
+      if (dt instanceof Date && !Number.isNaN(dt.getTime())) return toLocalYmd(dt);
     }
-    if (typeof raw === 'string') {
-      const d = new Date(raw);
-      if (!Number.isNaN(d.getTime())) return toLocalYmd(d);
+    if (typeof obj.seconds === 'number') {
+      const dt = new Date(obj.seconds * 1000);
+      if (!Number.isNaN(dt.getTime())) return toLocalYmd(dt);
     }
   }
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const dt = new Date(s);
+  if (!Number.isNaN(dt.getTime())) return toLocalYmd(dt);
+  return '';
+}
+
+function resolveBookingCreatedYmd(b: Booking): string {
+  const created = normalizeYmd((b as any).createdAt);
+  if (created) return created;
   return (b.date || '').slice(0, 10);
 }
 
-function resolveBookingEffectiveYmd(b: Booking): string {
-  const created = resolveBookingCreatedYmd(b);
-  if (created && created.length === 10) return created;
-  return (b.date || '').slice(0, 10);
+function resolveBookingServiceYmd(b: Booking): string {
+  const trip = normalizeYmd(b.date);
+  if (trip) return trip;
+  return resolveBookingCreatedYmd(b);
+}
+
+function isExpenseAccountCode(code: unknown): boolean {
+  const c = String(code || '').trim();
+  return c.startsWith('5') || c.startsWith('6') || c.startsWith('7') || c.startsWith('8');
+}
+
+function isDemoLikeRecord(id: string, data: any): boolean {
+  const idLower = String(id || '').toLowerCase();
+  if (idLower.startsWith('demo_') || idLower.startsWith('seed_') || idLower.startsWith('sim_')) {
+    return true;
+  }
+  if (data?.isDemo === true || data?.isSimulated === true) return true;
+  return false;
 }
 
 function formatCompactMoney(amountIDR: number, currency: AccountingCurrency): string {
@@ -214,27 +254,46 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
   onOpenCheckoutPicker,
 }) => {
   const [period, setPeriod] = useState<ExecutivePeriod>('month');
-  const [chartMetric, setChartMetric] = useState<'revenue' | 'bookings'>('revenue');
-  const [productTab, setProductTab] = useState<'products' | 'addons'>('products');
+  const [graphRange, setGraphRange] = useState<GraphRange>('month');
+  const [topListScope, setTopListScope] = useState<'selected' | 'all'>('selected');
   const [activityTab, setActivityTab] = useState<'recent' | 'today'>('recent');
 
   const now = useMemo(() => new Date(), []);
   const todayYmd = useMemo(() => toLocalYmd(now), [now]);
-  const thisMonthPrefix = todayYmd.slice(0, 7);
 
-  const lastMonthDate = useMemo(() => {
-    const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    return d;
+  const yesterdayYmd = useMemo(() => {
+    const d = new Date(now);
+    d.setDate(d.getDate() - 1);
+    return toLocalYmd(d);
   }, [now]);
+
+  // Business week: Monday -> Sunday containing today
+  const weekStartYmd = useMemo(() => {
+    const d = new Date(now);
+    const day = d.getDay(); // 0=Sun, 1=Mon, ...
+    const diff = day === 0 ? -6 : 1 - day;
+    d.setDate(d.getDate() + diff);
+    return toLocalYmd(d);
+  }, [now]);
+
+  const weekEndYmd = useMemo(() => {
+    const d = new Date(now);
+    const day = d.getDay();
+    const diff = day === 0 ? 0 : 7 - day;
+    d.setDate(d.getDate() + diff);
+    return toLocalYmd(d);
+  }, [now]);
+
+  const thisMonthPrefix = todayYmd.slice(0, 7);
+  const currentYearPrefix = String(now.getFullYear());
+
+  const lastMonthDate = useMemo(
+    () => new Date(now.getFullYear(), now.getMonth() - 1, 1),
+    [now]
+  );
   const lastMonthPrefix = `${lastMonthDate.getFullYear()}-${String(
     lastMonthDate.getMonth() + 1
   ).padStart(2, '0')}`;
-
-  const sevenDaysAgoYmd = useMemo(() => {
-    const d = new Date(now);
-    d.setDate(d.getDate() - 6);
-    return toLocalYmd(d);
-  }, [now]);
 
   const tomorrowYmd = useMemo(() => {
     const d = new Date(now);
@@ -242,82 +301,202 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
     return toLocalYmd(d);
   }, [now]);
 
-  // Fetch lightweight month-to-date & last-month on-site POS/Top-up summary
-  const [onSiteTotals, setOnSiteTotals] = useState<MonthOnSiteTotals>({
-    thisMonthPosIDR: 0,
-    thisMonthTopUpIDR: 0,
-    lastMonthPosIDR: 0,
-    lastMonthTopUpIDR: 0,
-    dailyOnSiteMap: {},
+  // Bounded one-time Firestore reads for POS transactions & global Expenses (quota-efficient)
+  const [ledgerFeed, setLedgerFeed] = useState<FinancialLedgerFeed>({
+    dailyPosMap: {},
+    dailyExpensesMap: {},
+    dailyTopUpMap: {},
+    loaded: false,
   });
 
   useEffect(() => {
     let cancelled = false;
-    const loadMonthlyOnSite = async () => {
+    const loadFinancialFeed = async () => {
       try {
-        const [nfcTxSnap, posSnap] = await Promise.all([
-          getDocs(query(collection(db, 'nfc_transactions'), limit(350))).catch(() => null),
-          getDocs(query(collection(db, 'pos_orders'), limit(250))).catch(() => null),
+        const [
+          posSnap,
+          nfcTxSnap,
+          billsSnap,
+          accTxSnap,
+          accJrnSnap,
+          erpJrnSnap,
+        ] = await Promise.all([
+          getDocs(query(collection(db, 'pos_orders'), limit(400))).catch(() => null),
+          getDocs(query(collection(db, 'nfc_transactions'), limit(400))).catch(() => null),
+          getDocs(query(collection(db, 'accounting_bills'), limit(400))).catch(() => null),
+          getDocs(query(collection(db, 'accounting_transactions'), limit(400))).catch(() => null),
+          getDocs(query(collection(db, 'accounting_journals'), limit(300))).catch(() => null),
+          getDocs(query(collection(db, 'erp_journals'), limit(300))).catch(() => null),
         ]);
 
-        let thisMonthTopUpIDR = 0;
-        let lastMonthTopUpIDR = 0;
-        let thisMonthPosIDR = 0;
-        let lastMonthPosIDR = 0;
-        const dailyOnSiteMap: Record<string, number> = {};
+        const dailyPosMap: Record<string, number> = {};
+        const dailyExpensesMap: Record<string, number> = {};
+        const dailyTopUpMap: Record<string, number> = {};
+        const seenPosRefs = new Set<string>();
 
-        if (nfcTxSnap) {
-          nfcTxSnap.docs.forEach((docSnap) => {
-            const data = docSnap.data() as any;
-            const dateKey = String(data.dateKey || data.dateTime || '').slice(0, 10);
-            if (!dateKey || dateKey.length !== 10) return;
-            const pts = Number(data.points || 0);
-            const amount = Number(data.amountIDR ?? Math.abs(pts) * NFC_COIN_VALUE_IDR);
-            if (data.category === 'MANUAL_TOPUP' || data.category === 'TOPUP') {
-              if (dateKey.startsWith(thisMonthPrefix)) thisMonthTopUpIDR += amount;
-              else if (dateKey.startsWith(lastMonthPrefix)) lastMonthTopUpIDR += amount;
-              dailyOnSiteMap[dateKey] = (dailyOnSiteMap[dateKey] || 0) + amount;
-            }
-          });
-        }
+        const addDay = (map: Record<string, number>, ymd: string, amount: number) => {
+          if (!ymd || ymd.length !== 10 || !Number.isFinite(amount) || amount <= 0) return;
+          map[ymd] = (map[ymd] || 0) + amount;
+        };
 
+        // 1. POS Orders (direct POS revenue excluding cancelled/voided/refunded)
         if (posSnap) {
           posSnap.docs.forEach((docSnap) => {
             const data = docSnap.data() as any;
-            const dateKey = String(
-              data.lastRedeemedAt || data.createdAt || data.timestamp || data.date || ''
-            ).slice(0, 10);
-            if (!dateKey || dateKey.length !== 10) return;
+            if (isDemoLikeRecord(docSnap.id, data)) return;
+            const status = String(data.status || '').toLowerCase();
+            if (['cancelled', 'canceled', 'void', 'voided', 'refunded'].includes(status)) return;
+            const ymd = normalizeYmd(
+              data.lastRedeemedAt || data.createdAt || data.timestamp || data.date
+            );
             const amount = data.revenueStatus
               ? Number(data.recognizedRevenueIDR || 0)
               : Number(data.totalIDR ?? data.totalAmount ?? 0);
             if (amount <= 0) return;
-            if (dateKey.startsWith(thisMonthPrefix)) thisMonthPosIDR += amount;
-            else if (dateKey.startsWith(lastMonthPrefix)) lastMonthPosIDR += amount;
-            dailyOnSiteMap[dateKey] = (dailyOnSiteMap[dateKey] || 0) + amount;
+            addDay(dailyPosMap, ymd, amount);
+            seenPosRefs.add(docSnap.id);
+            if (data.orderNumber) seenPosRefs.add(String(data.orderNumber));
+            if (data.receiptNo) seenPosRefs.add(String(data.receiptNo));
+          });
+        }
+
+        // 2. NFC Transactions (include POS purchases not already in pos_orders, plus track Top-Up separately)
+        if (nfcTxSnap) {
+          nfcTxSnap.docs.forEach((docSnap) => {
+            const data = docSnap.data() as any;
+            if (isDemoLikeRecord(docSnap.id, data)) return;
+            const status = String(data.status || '').toUpperCase();
+            if (['CANCELLED', 'FAILED', 'VOID', 'REVERSED'].includes(status)) return;
+            const ymd = normalizeYmd(data.dateKey || data.dateTime || data.timestamp || data.createdAt);
+            const pts = Number(data.points || 0);
+            const amount = Number(data.amountIDR ?? Math.abs(pts) * NFC_COIN_VALUE_IDR);
+            if (amount <= 0) return;
+            const cat = String(data.category || '').toUpperCase();
+            if (cat === 'MANUAL_TOPUP' || cat === 'TOPUP') {
+              addDay(dailyTopUpMap, ymd, amount);
+            } else if (['POS_PURCHASE', 'POS', 'ADDON', 'REDEMPTION_POS', 'FNB', 'RESTAURANT'].includes(cat)) {
+              const refKey = String(data.orderId || data.posOrderId || data.gtRefNumber || '');
+              if (refKey && seenPosRefs.has(refKey)) return;
+              addDay(dailyPosMap, ymd, amount);
+            }
+          });
+        }
+
+        // 3. Global Expenses — Vendor / Operating Bills (accounting_bills)
+        const billedIds = new Set<string>();
+        if (billsSnap) {
+          billsSnap.docs.forEach((docSnap) => {
+            const data = docSnap.data() as any;
+            if (isDemoLikeRecord(docSnap.id, data)) return;
+            const status = String(data.status || '').toLowerCase();
+            if (['void', 'voided', 'cancelled', 'canceled', 'draft'].includes(status)) return;
+            const amount = Number(data.amountIDR ?? data.totalAmount ?? 0);
+            if (amount <= 0) return;
+            const ymd = normalizeYmd(data.date || data.billDate || data.createdAt || data.dueDate);
+            addDay(dailyExpensesMap, ymd, amount);
+            billedIds.add(docSnap.id);
+          });
+        }
+
+        // 4. Global Expenses — Manual Outgoing Cash/Bank Transactions not tied to a bill settlement
+        if (accTxSnap) {
+          accTxSnap.docs.forEach((docSnap) => {
+            const data = docSnap.data() as any;
+            if (isDemoLikeRecord(docSnap.id, data)) return;
+            if (data.type !== 'outgoing') return;
+            if (docSnap.id.startsWith('tx_pay_')) {
+              const paidBillId = docSnap.id.replace(/^tx_pay_/, '');
+              if (billedIds.has(paidBillId)) return;
+            }
+            if (data.sourceModule === 'Commission_Settlement' && data.billId && billedIds.has(String(data.billId))) {
+              return;
+            }
+            if (data.bookingId && String(data.category || '').toLowerCase().includes('commission')) {
+              return;
+            }
+            const amount = Number(data.amountIDR || 0);
+            if (amount <= 0) return;
+            const ymd = normalizeYmd(data.date || data.createdAt);
+            addDay(dailyExpensesMap, ymd, amount);
+          });
+        }
+
+        // 5. Global Expenses — Manual Expense Journal Vouchers (accounting_journals)
+        if (accJrnSnap) {
+          accJrnSnap.docs.forEach((docSnap) => {
+            const data = docSnap.data() as any;
+            if (isDemoLikeRecord(docSnap.id, data)) return;
+            const status = String(data.status || '').toLowerCase();
+            if (['void', 'voided', 'cancelled', 'reversed', 'draft'].includes(status)) return;
+            const src = String(data.sourceType || data.sourceModule || '').toLowerCase();
+            if (src.includes('booking') || src.includes('bill') || src.includes('commission')) return;
+            const ymd = normalizeYmd(data.date || data.journalDate || data.createdAt);
+            const lines: any[] = Array.isArray(data.lines) ? data.lines : [];
+            lines.forEach((ln) => {
+              if (isExpenseAccountCode(ln?.accountCode || ln?.code)) {
+                const debit = Number(ln?.debit || 0);
+                const credit = Number(ln?.credit || 0);
+                if (debit - credit > 0) addDay(dailyExpensesMap, ymd, debit - credit);
+              }
+            });
+          });
+        }
+
+        // 6. Global Expenses — Departmental ERP Journals (erp_journals)
+        if (erpJrnSnap) {
+          erpJrnSnap.docs.forEach((docSnap) => {
+            const data = docSnap.data() as any;
+            if (isDemoLikeRecord(docSnap.id, data)) return;
+            const status = String(data.status || '').toLowerCase();
+            if (['void', 'voided', 'reversed', 'cancelled', 'draft'].includes(status)) return;
+            const src = String(data.sourceType || data.sourceModule || '').toLowerCase();
+            if (src.includes('booking') || src.includes('bill') || src.includes('pos') || src.includes('commission')) {
+              return;
+            }
+            const ymd = normalizeYmd(data.journalDate || data.date || data.createdAt);
+            const lines: any[] = Array.isArray(data.lines) ? data.lines : [];
+            lines.forEach((ln) => {
+              if (isExpenseAccountCode(ln?.accountCode || ln?.code)) {
+                const debit = Number(ln?.debit || 0);
+                const credit = Number(ln?.credit || 0);
+                if (debit - credit > 0) addDay(dailyExpensesMap, ymd, debit - credit);
+              }
+            });
           });
         }
 
         if (!cancelled) {
-          setOnSiteTotals({
-            thisMonthPosIDR,
-            thisMonthTopUpIDR,
-            lastMonthPosIDR,
-            lastMonthTopUpIDR,
-            dailyOnSiteMap,
+          setLedgerFeed({
+            dailyPosMap,
+            dailyExpensesMap,
+            dailyTopUpMap,
+            loaded: true,
           });
         }
       } catch {
-        // Non-blocking executive summary enhancement
+        if (!cancelled) {
+          setLedgerFeed((prev) => ({ ...prev, loaded: true }));
+        }
       }
     };
-    loadMonthlyOnSite();
+
+    loadFinancialFeed();
     return () => {
       cancelled = true;
     };
-  }, [thisMonthPrefix, lastMonthPrefix]);
+  }, []);
 
-  // Comprehensive executive analytics computed 100% from live bookings, tours, users & wristbands
+  // Build quick user lookup for resolving agent names when booking only stores agentId
+  const userNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    users.forEach((u) => {
+      const label = u.companyName || (u as { agencyName?: string }).agencyName || u.displayName || '';
+      if (u.uid && label) map.set(u.uid, label);
+    });
+    return map;
+  }, [users]);
+
+  // Complete executive analytics from live bookings, wristbands, POS & global expenses
   const analytics = useMemo(() => {
     const nonSimulated = bookings.filter((b) => !isSimulatedBookingRecord(b));
     const cancelledOrNoShow = nonSimulated.filter(
@@ -347,36 +526,24 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
     const getBookingPax = (b: Booking): number =>
       Math.max(1, Number(b.participants?.adults || 0) + Number(b.participants?.children || 0));
 
-    // Anchor KPI buckets (Today, This Month, Last Month, Tomorrow, Payment Collection)
-    let todaySalesBookings = 0;
-    let todaySalesRevenueIDR = 0;
-    let todaySalesPax = 0;
-    let thisMonthBookings = 0;
-    let thisMonthRevenueIDR = 0;
-    let thisMonthPax = 0;
-    let thisMonthEarnedIDR = 0;
-    let lastMonthBookings = 0;
-    let lastMonthRevenueIDR = 0;
-    let tomorrowBookings = 0;
-    let tomorrowPax = 0;
-
     let paidRevenueIDR = 0;
     let unpaidRevenueIDR = 0;
     let paidBookingsCount = 0;
     let unpaidBookingsCount = 0;
+    let tomorrowBookings = 0;
+    let tomorrowPax = 0;
     let totalCommissionPayableIDR = 0;
 
-    // Enrich bookings once so period filters & charts stay fast
     const enriched = activeBookings.map((b) => {
-      const effectiveYmd = resolveBookingEffectiveYmd(b);
-      const tripYmd = (b.date || '').slice(0, 10);
+      const serviceYmd = resolveBookingServiceYmd(b);
+      const createdYmd = resolveBookingCreatedYmd(b);
       const grossIDR = getBookingGrossIDR(b);
       const pax = getBookingPax(b);
       const channel = classifyBookingChannel(b);
       const normalizedSource = normalizeBookingSourceLabel(b.bookingSource, b.paymentMethod);
 
       const slots = buildGuestWristbandSlots(b, wristbands);
-      let earnedIDR = 0;
+      let redeemedIDR = 0;
       let commissionIDR = 0;
       for (const slot of slots) {
         const share = calculateBandRevenueShare(b, {
@@ -387,30 +554,12 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         });
         const rec = evaluateBandRecognition(b, slot);
         if (rec.isRecognized) {
-          earnedIDR += share.bandGrossIDR;
+          redeemedIDR += share.bandGrossIDR;
           commissionIDR += share.bandCommission;
         }
       }
 
-      if (effectiveYmd === todayYmd || tripYmd === todayYmd) {
-        todaySalesBookings += 1;
-        todaySalesRevenueIDR += grossIDR;
-        todaySalesPax += pax;
-      }
-      if (effectiveYmd.startsWith(thisMonthPrefix) || tripYmd.startsWith(thisMonthPrefix)) {
-        thisMonthBookings += 1;
-        thisMonthRevenueIDR += grossIDR;
-        thisMonthPax += pax;
-        thisMonthEarnedIDR += earnedIDR;
-      } else if (
-        effectiveYmd.startsWith(lastMonthPrefix) ||
-        tripYmd.startsWith(lastMonthPrefix)
-      ) {
-        lastMonthBookings += 1;
-        lastMonthRevenueIDR += grossIDR;
-      }
-
-      if (tripYmd === tomorrowYmd) {
+      if (serviceYmd === tomorrowYmd) {
         tomorrowBookings += 1;
         tomorrowPax += pax;
       }
@@ -423,99 +572,240 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         unpaidBookingsCount += 1;
       }
 
-      totalCommissionPayableIDR += Number(b.agentCommissionAmount || commissionIDR || 0);
+      const commissionTotal = Number(b.agentCommissionAmount || commissionIDR || 0);
+      totalCommissionPayableIDR += commissionTotal;
 
       return {
         booking: b,
-        effectiveYmd,
-        tripYmd,
+        serviceYmd,
+        createdYmd,
         grossIDR,
-        earnedIDR,
+        redeemedIDR,
+        commissionTotal,
         pax,
         channel,
         normalizedSource,
       };
     });
 
-    // Period-filtered subset for interactive panels (Products, Source of Booking, Trend Chart)
-    const periodItems = enriched.filter((item) => {
-      if (period === 'today') {
-        return item.effectiveYmd === todayYmd || item.tripYmd === todayYmd;
-      }
-      if (period === '7d') {
-        return (
-          (item.effectiveYmd >= sevenDaysAgoYmd && item.effectiveYmd <= todayYmd) ||
-          (item.tripYmd >= sevenDaysAgoYmd && item.tripYmd <= todayYmd)
-        );
-      }
-      if (period === 'month') {
-        return (
-          item.effectiveYmd.startsWith(thisMonthPrefix) ||
-          item.tripYmd.startsWith(thisMonthPrefix)
-        );
-      }
-      return true;
-    });
-
-    const periodRevenueIDR = periodItems.reduce((sum, i) => sum + i.grossIDR, 0);
-    const periodPax = periodItems.reduce((sum, i) => sum + i.pax, 0);
-
-    // 1. Source of Booking Breakdown (4 core channels + granular top named sources)
-    const channelStats: Record<
-      CustomerChannelType,
-      { count: number; pax: number; revenueIDR: number }
-    > = {
-      website: { count: 0, pax: 0, revenueIDR: 0 },
-      ota: { count: 0, pax: 0, revenueIDR: 0 },
-      agent: { count: 0, pax: 0, revenueIDR: 0 },
-      walkin: { count: 0, pax: 0, revenueIDR: 0 },
+    const isInPeriod = (ymd: string, target: ExecutivePeriod): boolean => {
+      if (!ymd || ymd.length !== 10) return false;
+      if (target === 'today') return ymd === todayYmd;
+      if (target === 'yesterday') return ymd === yesterdayYmd;
+      if (target === 'week') return ymd >= weekStartYmd && ymd <= weekEndYmd;
+      return ymd.startsWith(thisMonthPrefix);
     };
 
-    const namedSourceMap = new Map<
-      string,
-      { label: string; count: number; revenueIDR: number; pax: number }
-    >();
+    const sumDayMap = (map: Record<string, number>, target: ExecutivePeriod): number => {
+      let total = 0;
+      for (const [ymd, val] of Object.entries(map)) {
+        if (isInPeriod(ymd, target)) total += val;
+      }
+      return total;
+    };
 
-    for (const item of periodItems) {
-      const c = channelStats[item.channel];
-      c.count += 1;
-      c.pax += item.pax;
-      c.revenueIDR += item.grossIDR;
+    // Build all 4 Business Summary Cards: Today | Yesterday | This Week | This Month
+    const buildSummaryCard = (
+      id: ExecutivePeriod,
+      label: string,
+      subtitle: string
+    ): PeriodBucketSummary => {
+      const items = enriched.filter((it) => isInPeriod(it.serviceYmd, id));
+      const bookingsCount = items.length;
+      const guestsCount = items.reduce((s, it) => s + it.pax, 0);
+      const totalBookingValueIDR = items.reduce((s, it) => s + it.grossIDR, 0);
+      const redeemedValueIDR = items.reduce((s, it) => s + it.redeemedIDR, 0);
+      const posFromFeed = sumDayMap(ledgerFeed.dailyPosMap, id);
+      const posRevenueIDR =
+        id === 'today' ? Math.max(posFromFeed, todayPosIDR + todayAddOnIDR) : posFromFeed;
+      const expensesIDR = sumDayMap(ledgerFeed.dailyExpensesMap, id);
+      const revenueIDR = totalBookingValueIDR + posRevenueIDR;
 
-      const rawLabel =
-        item.booking.bookingSource?.trim() || item.normalizedSource || 'Direct Website';
-      const key = rawLabel.toLowerCase();
-      const prev = namedSourceMap.get(key) || {
-        label: rawLabel,
-        count: 0,
-        revenueIDR: 0,
-        pax: 0,
+      return {
+        id,
+        label,
+        subtitle,
+        bookingsCount,
+        guestsCount,
+        redeemedValueIDR,
+        totalBookingValueIDR,
+        bookingRevenueIDR: totalBookingValueIDR,
+        posRevenueIDR,
+        revenueIDR,
+        expensesIDR,
+        netProfitIDR: revenueIDR - expensesIDR,
       };
-      prev.count += 1;
-      prev.revenueIDR += item.grossIDR;
-      prev.pax += item.pax;
-      namedSourceMap.set(key, prev);
+    };
+
+    const weekShortRange = `${new Date(weekStartYmd + 'T00:00:00').toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    })}–${new Date(weekEndYmd + 'T00:00:00').toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    })}`;
+
+    const summaryCards: PeriodBucketSummary[] = [
+      buildSummaryCard(
+        'today',
+        "Today's Summary",
+        now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+      ),
+      buildSummaryCard(
+        'yesterday',
+        'Yesterday',
+        new Date(yesterdayYmd + 'T00:00:00').toLocaleDateString('en-US', {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+        })
+      ),
+      buildSummaryCard('week', 'This Week', weekShortRange),
+      buildSummaryCard(
+        'month',
+        'This Month',
+        now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+      ),
+    ];
+
+    // Revenue vs Expenses Graph Data (Week | Month | Year)
+    const graphSeries: Array<{
+      key: string;
+      label: string;
+      revenueIDR: number;
+      bookingRevenueIDR: number;
+      posRevenueIDR: number;
+      expensesIDR: number;
+      netIDR: number;
+      bookings: number;
+      guests: number;
+    }> = [];
+
+    if (graphRange === 'year') {
+      for (let m = 0; m < 12; m++) {
+        const d = new Date(now.getFullYear(), m, 1);
+        const ym = `${currentYearPrefix}-${String(m + 1).padStart(2, '0')}`;
+        const label = d.toLocaleDateString('en-US', { month: 'short' });
+        let bookingRev = 0;
+        let bookingsCnt = 0;
+        let guests = 0;
+        for (const it of enriched) {
+          if (it.serviceYmd.startsWith(ym)) {
+            bookingRev += it.grossIDR;
+            bookingsCnt += 1;
+            guests += it.pax;
+          }
+        }
+        let posRev = 0;
+        for (const [ymd, val] of Object.entries(ledgerFeed.dailyPosMap)) {
+          if (ymd.startsWith(ym)) posRev += val;
+        }
+        let expVal = 0;
+        for (const [ymd, val] of Object.entries(ledgerFeed.dailyExpensesMap)) {
+          if (ymd.startsWith(ym)) expVal += val;
+        }
+        const totalRev = bookingRev + posRev;
+        graphSeries.push({
+          key: ym,
+          label,
+          revenueIDR: totalRev,
+          bookingRevenueIDR: bookingRev,
+          posRevenueIDR: posRev,
+          expensesIDR: expVal,
+          netIDR: totalRev - expVal,
+          bookings: bookingsCnt,
+          guests,
+        });
+      }
+    } else if (graphRange === 'month') {
+      const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      for (let dayNum = 1; dayNum <= daysInMonth; dayNum++) {
+        const ymd = `${thisMonthPrefix}-${String(dayNum).padStart(2, '0')}`;
+        let bookingRev = 0;
+        let bookingsCnt = 0;
+        let guests = 0;
+        for (const it of enriched) {
+          if (it.serviceYmd === ymd) {
+            bookingRev += it.grossIDR;
+            bookingsCnt += 1;
+            guests += it.pax;
+          }
+        }
+        const rawPos = ledgerFeed.dailyPosMap[ymd] || 0;
+        const posRev = ymd === todayYmd ? Math.max(rawPos, todayPosIDR + todayAddOnIDR) : rawPos;
+        const expVal = ledgerFeed.dailyExpensesMap[ymd] || 0;
+        const totalRev = bookingRev + posRev;
+        graphSeries.push({
+          key: ymd,
+          label: String(dayNum),
+          revenueIDR: totalRev,
+          bookingRevenueIDR: bookingRev,
+          posRevenueIDR: posRev,
+          expensesIDR: expVal,
+          netIDR: totalRev - expVal,
+          bookings: bookingsCnt,
+          guests,
+        });
+      }
+    } else {
+      // 'week' -> 7 days (Mon–Sun of current week)
+      const startDate = new Date(weekStartYmd + 'T00:00:00');
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(startDate);
+        d.setDate(startDate.getDate() + i);
+        const ymd = toLocalYmd(d);
+        const label = d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' });
+        let bookingRev = 0;
+        let bookingsCnt = 0;
+        let guests = 0;
+        for (const it of enriched) {
+          if (it.serviceYmd === ymd) {
+            bookingRev += it.grossIDR;
+            bookingsCnt += 1;
+            guests += it.pax;
+          }
+        }
+        const rawPos = ledgerFeed.dailyPosMap[ymd] || 0;
+        const posRev = ymd === todayYmd ? Math.max(rawPos, todayPosIDR + todayAddOnIDR) : rawPos;
+        const expVal = ledgerFeed.dailyExpensesMap[ymd] || 0;
+        const totalRev = bookingRev + posRev;
+        graphSeries.push({
+          key: ymd,
+          label,
+          revenueIDR: totalRev,
+          bookingRevenueIDR: bookingRev,
+          posRevenueIDR: posRev,
+          expensesIDR: expVal,
+          netIDR: totalRev - expVal,
+          bookings: bookingsCnt,
+          guests,
+        });
+      }
     }
 
-    const channelsOrdered = (Object.keys(channelStats) as CustomerChannelType[])
-      .map((key) => ({
-        key,
-        ...CHANNEL_META[key],
-        ...channelStats[key],
-        sharePct:
-          periodRevenueIDR > 0
-            ? (channelStats[key].revenueIDR / periodRevenueIDR) * 100
-            : periodItems.length > 0
-              ? (channelStats[key].count / periodItems.length) * 100
-              : 0,
-      }))
-      .sort((a, b) => b.revenueIDR - a.revenueIDR || b.count - a.count);
+    const graphTotals = graphSeries.reduce(
+      (acc, p) => {
+        acc.revenueIDR += p.revenueIDR;
+        acc.bookingRevenueIDR += p.bookingRevenueIDR;
+        acc.posRevenueIDR += p.posRevenueIDR;
+        acc.expensesIDR += p.expensesIDR;
+        acc.netIDR += p.netIDR;
+        return acc;
+      },
+      { revenueIDR: 0, bookingRevenueIDR: 0, posRevenueIDR: 0, expensesIDR: 0, netIDR: 0 }
+    );
+    const graphMarginPct =
+      graphTotals.revenueIDR > 0
+        ? (graphTotals.netIDR / graphTotals.revenueIDR) * 100
+        : null;
 
-    const topNamedSources = Array.from(namedSourceMap.values())
-      .sort((a, b) => b.revenueIDR - a.revenueIDR || b.count - a.count)
-      .slice(0, 6);
+    // Subset driving Top Package/Tour and Top Agents lists
+    const listItems =
+      topListScope === 'all'
+        ? enriched
+        : enriched.filter((it) => isInPeriod(it.serviceYmd, period));
 
-    // 2. Most Booked Products (Tours & Packages + Add-Ons)
+    // Top Package / Tour
     const productMap = new Map<
       string,
       {
@@ -524,24 +814,12 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         subtitle: string;
         category: string;
         bookings: number;
-        pax: number;
-        revenueIDR: number;
-        tourId?: string;
-      }
-    >();
-
-    const addonMap = new Map<
-      string,
-      {
-        key: string;
-        name: string;
-        qty: number;
-        bookings: number;
+        guests: number;
         revenueIDR: number;
       }
     >();
 
-    for (const item of periodItems) {
+    for (const item of listItems) {
       const b = item.booking;
       const bookedItems = Array.isArray(b.bookedItems) ? b.bookedItems : [];
       if (bookedItems.length > 0) {
@@ -555,22 +833,21 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
             subtitle: li.packageName || li.subtitle || b.packageName || 'Standard Package',
             category: li.category
               ? li.category.charAt(0).toUpperCase() + li.category.slice(1)
-              : 'Tour',
+              : 'Package',
             bookings: 0,
-            pax: 0,
+            guests: 0,
             revenueIDR: 0,
-            tourId: li.itemId || b.tourId,
           };
           if (!seenInBooking.has(pKey)) {
             cur.bookings += 1;
             seenInBooking.add(pKey);
           }
-          cur.pax += Math.max(1, Number(li.quantity || item.pax));
+          cur.guests += Math.max(1, Number(li.quantity || item.pax));
           cur.revenueIDR += Math.max(0, Number(li.subtotal || 0));
           productMap.set(pKey, cur);
         }
       } else {
-        const title = (b.tourTitle || 'Custom Experience').trim();
+        const title = (b.tourTitle || 'Custom Package').trim();
         const pKey = title.toLowerCase();
         const cur = productMap.get(pKey) || {
           key: pKey,
@@ -578,35 +855,13 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
           subtitle: b.packageName || 'Standard Package',
           category: 'Tour Package',
           bookings: 0,
-          pax: 0,
+          guests: 0,
           revenueIDR: 0,
-          tourId: b.tourId,
         };
         cur.bookings += 1;
-        cur.pax += item.pax;
+        cur.guests += item.pax;
         cur.revenueIDR += item.grossIDR;
         productMap.set(pKey, cur);
-      }
-
-      // Selected add-ons
-      const addOns = Array.isArray(b.selectedAddOns) ? b.selectedAddOns : [];
-      for (const ao of addOns) {
-        const name = (ao.name || '').trim();
-        if (!name) continue;
-        const aKey = name.toLowerCase();
-        const qty = Math.max(1, Number(ao.quantity || 1));
-        const rev = Math.max(0, Number(ao.price || 0) * qty);
-        const cur = addonMap.get(aKey) || {
-          key: aKey,
-          name,
-          qty: 0,
-          bookings: 0,
-          revenueIDR: 0,
-        };
-        cur.qty += qty;
-        cur.bookings += 1;
-        cur.revenueIDR += rev;
-        addonMap.set(aKey, cur);
       }
     }
 
@@ -614,191 +869,117 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
       (s, p) => s + p.revenueIDR,
       0
     );
-
-    const topProducts = Array.from(productMap.values())
-      .sort((a, b) => b.bookings - a.bookings || b.revenueIDR - a.revenueIDR)
+    const topPackages = Array.from(productMap.values())
+      .sort((a, b) => b.revenueIDR - a.revenueIDR || b.bookings - a.bookings)
       .slice(0, 6)
       .map((p) => ({
         ...p,
         sharePct: totalProductRev > 0 ? (p.revenueIDR / totalProductRev) * 100 : 0,
       }));
 
-    const topAddOns = Array.from(addonMap.values())
-      .sort((a, b) => b.qty - a.qty || b.revenueIDR - a.revenueIDR)
-      .slice(0, 6);
+    // Top Agents (actual agent partners only — excludes Walk-In & direct website)
+    const agentMap = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        bookings: number;
+        guests: number;
+        revenueIDR: number;
+        commissionIDR: number;
+      }
+    >();
 
-    // 3. Trend Chart Series (adapts cleanly to selected period)
-    const chartSeries: Array<{
-      key: string;
-      label: string;
-      revenueIDR: number;
-      bookings: number;
-      pax: number;
-    }> = [];
-
-    if (period === 'all') {
-      // Last 6 months rollup
-      for (let i = 5; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        const label = d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
-        let rev = 0;
-        let cnt = 0;
-        let pax = 0;
-        for (const item of enriched) {
-          if (item.effectiveYmd.startsWith(ym)) {
-            rev += item.grossIDR;
-            cnt += 1;
-            pax += item.pax;
-          }
-        }
-        Object.entries(onSiteTotals.dailyOnSiteMap).forEach(([dateKey, amt]) => {
-          if (dateKey.startsWith(ym)) rev += amt;
-        });
-        chartSeries.push({ key: ym, label, revenueIDR: rev, bookings: cnt, pax });
+    for (const item of listItems) {
+      const b = item.booking;
+      if (b.isWalkIn) continue;
+      const rawAgentName =
+        (b.agentName || '').trim() ||
+        (b.agentId ? userNameById.get(b.agentId) || '' : '') ||
+        (item.channel === 'agent' || item.channel === 'ota'
+          ? (b.bookingSource || '').trim()
+          : '');
+      if (!rawAgentName) continue;
+      const lower = rawAgentName.toLowerCase();
+      if (lower === 'walk-in' || lower === 'walk in' || lower === 'direct' || lower === 'website') {
+        continue;
       }
-    } else {
-      const daysCount = period === 'today' ? 7 : period === '7d' ? 7 : 30;
-      const bucketMap = new Map<
-        string,
-        { key: string; label: string; revenueIDR: number; bookings: number; pax: number }
-      >();
-      for (let i = daysCount - 1; i >= 0; i--) {
-        const d = new Date(now);
-        d.setDate(d.getDate() - i);
-        const ymd = toLocalYmd(d);
-        const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-        bucketMap.set(ymd, {
-          key: ymd,
-          label,
-          revenueIDR: onSiteTotals.dailyOnSiteMap[ymd] || 0,
-          bookings: 0,
-          pax: 0,
-        });
-      }
-      for (const item of enriched) {
-        const target = bucketMap.get(item.effectiveYmd) || bucketMap.get(item.tripYmd);
-        if (target) {
-          target.revenueIDR += item.grossIDR;
-          target.bookings += 1;
-          target.pax += item.pax;
-        }
-      }
-      chartSeries.push(...Array.from(bucketMap.values()));
+      const cur = agentMap.get(lower) || {
+        key: lower,
+        name: rawAgentName,
+        bookings: 0,
+        guests: 0,
+        revenueIDR: 0,
+        commissionIDR: 0,
+      };
+      cur.bookings += 1;
+      cur.guests += item.pax;
+      cur.revenueIDR += item.grossIDR;
+      cur.commissionIDR += item.commissionTotal;
+      agentMap.set(lower, cur);
     }
 
-    const peakChartPoint = chartSeries.reduce(
-      (best, cur) => (cur.revenueIDR > best.revenueIDR ? cur : best),
-      chartSeries[0] || { key: '', label: '—', revenueIDR: 0, bookings: 0, pax: 0 }
-    );
-    const chartTotalRev = chartSeries.reduce((s, p) => s + p.revenueIDR, 0);
-    const chartAvgRev = chartSeries.length > 0 ? chartTotalRev / chartSeries.length : 0;
+    const totalAgentRev = Array.from(agentMap.values()).reduce((s, a) => s + a.revenueIDR, 0);
+    const topAgents = Array.from(agentMap.values())
+      .sort((a, b) => b.revenueIDR - a.revenueIDR || b.bookings - a.bookings)
+      .slice(0, 6)
+      .map((a) => ({
+        ...a,
+        sharePct: totalAgentRev > 0 ? (a.revenueIDR / totalAgentRev) * 100 : 0,
+      }));
 
-    // 4. Recent Bookings list (sorted newest first)
     const recentBookings = [...enriched]
-      .sort((a, b) => b.effectiveYmd.localeCompare(a.effectiveYmd))
+      .sort((a, b) => b.createdYmd.localeCompare(a.createdYmd))
       .slice(0, 6);
 
-    // 5. User & Catalog summaries
-    const customerCount = users.filter((u) => u.role === 'customer').length;
     const agentCount = users.filter((u) => u.role === 'agent').length;
-    const supplierCount = 0;
-    const staffCount = users.filter(
-      (u) => !['customer', 'agent'].includes(u.role)
-    ).length;
+    const customerCount = users.filter((u) => u.role === 'customer').length;
+    const staffCount = users.filter((u) => !['customer', 'agent'].includes(u.role)).length;
     const publishedToursCount = tours.filter((t) => t.status === 'published').length;
 
-    const totalAllTimeRevenueIDR = ops.totalGrossRevenueIDR;
-    const avgOrderValueIDR =
-      enriched.length > 0 ? totalAllTimeRevenueIDR / enriched.length : 0;
-
-    const combinedTodayRevenueIDR =
-      Math.max(ops.todayGrossRevenueIDR, todaySalesRevenueIDR) +
-      todayPosIDR +
-      todayTopUpIDR +
-      todayAddOnIDR;
-
-    const combinedThisMonthRevenueIDR =
-      thisMonthRevenueIDR + onSiteTotals.thisMonthPosIDR + onSiteTotals.thisMonthTopUpIDR;
-    const combinedLastMonthRevenueIDR =
-      lastMonthRevenueIDR + onSiteTotals.lastMonthPosIDR + onSiteTotals.lastMonthTopUpIDR;
-
-    const momDeltaPct =
-      combinedLastMonthRevenueIDR > 0
-        ? ((combinedThisMonthRevenueIDR - combinedLastMonthRevenueIDR) /
-            combinedLastMonthRevenueIDR) *
-          100
-        : null;
-
-    const dayOfMonth = Math.max(1, now.getDate());
-    const mtdDailyAvgIDR = combinedThisMonthRevenueIDR / dayOfMonth;
-
-    const paymentCollectionRatePct =
-      paidRevenueIDR + unpaidRevenueIDR > 0
-        ? (paidRevenueIDR / (paidRevenueIDR + unpaidRevenueIDR)) * 100
-        : 0;
-
-    const recognitionRatePct =
-      totalAllTimeRevenueIDR > 0
-        ? (ops.earnedRevenueIDR / totalAllTimeRevenueIDR) * 100
-        : 0;
-
     return {
-      todaySalesBookings,
-      todaySalesPax,
-      combinedTodayRevenueIDR,
-      thisMonthBookings,
-      thisMonthPax,
-      thisMonthEarnedIDR,
-      combinedThisMonthRevenueIDR,
-      combinedLastMonthRevenueIDR,
-      momDeltaPct,
-      mtdDailyAvgIDR,
-      lastMonthBookings,
-      tomorrowBookings,
-      tomorrowPax,
-      cancelledCount: cancelledOrNoShow.length,
-      avgOrderValueIDR,
+      summaryCards,
+      graphSeries,
+      graphTotals,
+      graphMarginPct,
+      topPackages,
+      topAgents,
+      recentBookings,
       paidRevenueIDR,
       unpaidRevenueIDR,
       paidBookingsCount,
       unpaidBookingsCount,
-      paymentCollectionRatePct,
-      recognitionRatePct,
       totalCommissionPayableIDR,
-      periodBookingsCount: periodItems.length,
-      periodRevenueIDR,
-      periodPax,
-      channelsOrdered,
-      topNamedSources,
-      topProducts,
-      topAddOns,
-      chartSeries,
-      peakChartPoint,
-      chartAvgRev,
-      recentBookings,
-      customerCount,
+      tomorrowBookings,
+      tomorrowPax,
+      cancelledCount: cancelledOrNoShow.length,
       agentCount,
-      supplierCount,
+      customerCount,
       staffCount,
       publishedToursCount,
+      totalActiveBookings: activeBookings.length,
+      totalActiveGuests: enriched.reduce((s, i) => s + i.pax, 0),
     };
   }, [
     bookings,
     wristbands,
     users,
     tours,
-    ops,
+    userNameById,
+    ledgerFeed,
     period,
+    graphRange,
+    topListScope,
     todayYmd,
+    yesterdayYmd,
+    weekStartYmd,
+    weekEndYmd,
     thisMonthPrefix,
+    currentYearPrefix,
     lastMonthPrefix,
-    sevenDaysAgoYmd,
     tomorrowYmd,
     todayPosIDR,
-    todayTopUpIDR,
     todayAddOnIDR,
-    onSiteTotals,
     now,
   ]);
 
@@ -812,14 +993,16 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
     year: 'numeric',
   });
 
-  const periodLabel =
+  const selectedPeriodLabel =
     period === 'today'
       ? 'Today'
-      : period === '7d'
-        ? 'Last 7 Days'
-        : period === 'month'
-          ? currentMonthLabel
-          : 'All Time';
+      : period === 'yesterday'
+        ? 'Yesterday'
+        : period === 'week'
+          ? 'This Week'
+          : currentMonthLabel;
+
+  const listScopeLabel = topListScope === 'all' ? 'All Time' : selectedPeriodLabel;
 
   const attentionAlerts = useMemo(() => {
     const items: Array<{ label: string; action: string; onClick: () => void }> = [];
@@ -875,11 +1058,11 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 tabular-nums">
-      {/* Executive Header & Period Filter */}
+      {/* Executive Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-            <span>Superadmin Executive Summary</span>
+            <span>Boss Executive Summary</span>
             <span>·</span>
             <span>{todayDisplayDate}</span>
             <span>·</span>
@@ -891,44 +1074,12 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Interactive Period Switcher */}
-          <div
-            className="inline-flex items-center bg-[#EEEDE8] p-1 rounded-xl border border-[#E2E0D8]"
-            role="tablist"
-            aria-label="Dashboard breakdown period"
-          >
-            {(
-              [
-                { id: 'today', label: 'Today' },
-                { id: '7d', label: '7 Days' },
-                { id: 'month', label: 'This Month' },
-                { id: 'all', label: 'All Time' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={period === opt.id}
-                onClick={() => setPeriod(opt.id)}
-                className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
-                  period === opt.id
-                    ? 'bg-white text-slate-950 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-950'
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
           <button
             type="button"
             onClick={() =>
               onOpenClassicSummary ? onOpenClassicSummary() : onNavigate('analytics')
             }
-            className="px-3.5 py-2 rounded-xl bg-white border border-[#E2E0D8] hover:border-slate-300 text-xs font-semibold text-slate-700 hover:text-slate-950 inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-700 hover:text-slate-950 inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
           >
             <BarChart3 className="h-3.5 w-3.5 text-[#0F766E]" />
             <span>System Analytics</span>
@@ -945,7 +1096,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         </div>
       </div>
 
-      {/* Conditional Red Warning / Action Strip */}
+      {/* Conditional Warning / Action Strip */}
       {attentionAlerts.length > 0 && (
         <div className="bg-red-50 border border-red-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -969,563 +1120,465 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         </div>
       )}
 
-      {/* SECTION 1: 4-COLUMN EXECUTIVE FINANCIAL & SALES KPI STRIP */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {/* KPI 1: Today's Revenue */}
-        <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 flex flex-col justify-between">
+      {/* ==================== SECTION 1: BUSINESS SUMMARY CARDS (TODAY | YESTERDAY | THIS WEEK | THIS MONTH) ==================== */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-500">Today&apos;s Revenue</span>
-              <button
-                type="button"
-                onClick={() => onNavigate('plugin-accounting')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="text-2xl font-bold text-slate-950 tracking-tight mt-2 truncate">
-              {formatAccountingPrice(analytics.combinedTodayRevenueIDR, currency)}
-            </div>
-            <p className="text-xs font-medium text-slate-500 mt-1">
-              {analytics.todaySalesBookings} bookings · {analytics.todaySalesPax} guests today
+            <h2 className="text-sm font-bold text-slate-950 tracking-tight">
+              Business Summary
+            </h2>
+            <p className="text-xs text-slate-500">
+              Click any period card to filter Top Package/Tour and Top Agents below.
             </p>
           </div>
-          <div className="mt-4 pt-3 border-t border-[#F1EFE9] flex items-center justify-between text-xs">
-            <span className="text-slate-500 font-medium">On-site POS &amp; Top-Up</span>
-            <span className="font-semibold text-[#0F766E]">
-              {formatCompactMoney(todayPosIDR + todayTopUpIDR + todayAddOnIDR, currency)}
-            </span>
-          </div>
+          <span className="text-xs font-medium text-slate-500">
+            Selected: <span className="font-bold text-[#0F766E]">{selectedPeriodLabel}</span>
+          </span>
         </div>
 
-        {/* KPI 2: This Month Revenue */}
-        <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 flex flex-col justify-between">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {analytics.summaryCards.map((card) => {
+            const isSelected = period === card.id;
+            const redeemedPct =
+              card.totalBookingValueIDR > 0
+                ? Math.round((card.redeemedValueIDR / card.totalBookingValueIDR) * 100)
+                : 0;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => {
+                  setPeriod(card.id);
+                  setTopListScope('selected');
+                }}
+                className={cn(
+                  'text-left bg-white rounded-2xl p-5 flex flex-col justify-between transition-all cursor-pointer border',
+                  isSelected
+                    ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20 shadow-xs'
+                    : 'border-slate-200 hover:border-slate-300'
+                )}
+              >
+                <div className="w-full space-y-3.5">
+                  {/* Card Header */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-950 truncate">
+                        {card.label}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
+                        {card.subtitle}
+                      </div>
+                    </div>
+                    {isSelected && (
+                      <span className="text-[11px] font-bold text-[#0F766E] shrink-0">
+                        Active
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Primary Revenue Hero inside card */}
+                  <div className="pt-2 border-t border-slate-100">
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      Revenue (Booking + POS)
+                    </div>
+                    <div className="text-xl font-bold text-slate-950 tracking-tight mt-0.5 truncate">
+                      {formatCompactMoney(card.revenueIDR, currency)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      Booking {formatCompactMoney(card.bookingRevenueIDR, currency)}
+                      {' · '}POS {formatCompactMoney(card.posRevenueIDR, currency)}
+                    </div>
+                  </div>
+
+                  {/* Compact Metric Rows */}
+                  <div className="space-y-2 pt-2.5 border-t border-slate-100 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 font-medium">Booking</span>
+                      <span className="font-bold text-slate-950 whitespace-nowrap">
+                        {card.bookingsCount} / {card.guestsCount} guest{card.guestsCount === 1 ? '' : 's'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 font-medium">Booking Value</span>
+                      <span className="font-bold text-slate-950 whitespace-nowrap">
+                        <span className="text-emerald-700">
+                          {formatCompactMoney(card.redeemedValueIDR, currency)}
+                        </span>
+                        <span className="text-slate-400 font-medium"> / </span>
+                        <span>{formatCompactMoney(card.totalBookingValueIDR, currency)}</span>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 font-medium">Expenses (Global)</span>
+                      <span className="font-bold text-rose-600 whitespace-nowrap">
+                        {formatCompactMoney(card.expensesIDR, currency)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Card Footer: Net Profit & Redeemed % */}
+                <div className="w-full mt-3.5 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500 font-medium">
+                    Net ({redeemedPct}% redeemed)
+                  </span>
+                  <span
+                    className={cn(
+                      'font-bold whitespace-nowrap',
+                      card.netProfitIDR >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                    )}
+                  >
+                    {card.netProfitIDR >= 0 ? '+' : ''}
+                    {formatCompactMoney(card.netProfitIDR, currency)}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* ==================== SECTION 2: REVENUE VS EXPENSES GRAPH (YEAR | MONTH | WEEK) ==================== */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
           <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-500">
-                This Month ({now.toLocaleDateString('en-US', { month: 'short' })})
+            <h2 className="text-base font-bold text-slate-950 tracking-tight">
+              Revenue vs Expenses
+            </h2>
+            <p className="text-xs font-medium text-slate-500 mt-0.5">
+              {graphRange === 'year'
+                ? `${now.getFullYear()} monthly combined revenue (Booking + POS) vs global expenses`
+                : graphRange === 'month'
+                  ? `${currentMonthLabel} daily revenue (Booking + POS) vs global expenses`
+                  : `This week (${new Date(weekStartYmd + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${new Date(weekEndYmd + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}) daily revenue vs global expenses`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4">
+            {/* Inline Legend */}
+            <div className="hidden sm:flex items-center gap-4 text-xs font-semibold text-slate-600">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-[#0F766E]" />
+                Revenue
               </span>
-              <button
-                type="button"
-                onClick={() => onNavigate('reports')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="text-2xl font-bold text-slate-950 tracking-tight mt-2 truncate">
-              {formatAccountingPrice(analytics.combinedThisMonthRevenueIDR, currency)}
-            </div>
-            <div className="flex items-center gap-1.5 mt-1 text-xs font-medium">
-              {analytics.momDeltaPct !== null ? (
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-0.5 font-semibold',
-                    analytics.momDeltaPct >= 0 ? 'text-emerald-700' : 'text-red-600'
-                  )}
-                >
-                  {analytics.momDeltaPct >= 0 ? (
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  ) : (
-                    <ArrowDownRight className="h-3.5 w-3.5" />
-                  )}
-                  {analytics.momDeltaPct >= 0 ? '+' : ''}
-                  {analytics.momDeltaPct.toFixed(1)}% vs last month
-                </span>
-              ) : (
-                <span className="text-slate-500">
-                  {analytics.thisMonthBookings} bookings · {analytics.thisMonthPax} guests
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="mt-4 pt-3 border-t border-[#F1EFE9] flex items-center justify-between text-xs">
-            <span className="text-slate-500 font-medium">Daily average (MTD)</span>
-            <span className="font-semibold text-slate-900">
-              {formatCompactMoney(analytics.mtdDailyAvgIDR, currency)} / day
-            </span>
-          </div>
-        </div>
-
-        {/* KPI 3: Total Sales & AOV */}
-        <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-500">Gross Sales &amp; Orders</span>
-              <button
-                type="button"
-                onClick={() => onNavigate('bookings')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="text-2xl font-bold text-slate-950 tracking-tight mt-2 truncate">
-              {formatAccountingPrice(ops.totalGrossRevenueIDR, currency)}
-            </div>
-            <p className="text-xs font-medium text-slate-500 mt-1">
-              {ops.totalBookingsCount} active · {ops.totalPaxCount} guests
-              {analytics.cancelledCount > 0 ? ` · ${analytics.cancelledCount} cancelled` : ''}
-            </p>
-          </div>
-          <div className="mt-4 pt-3 border-t border-[#F1EFE9] flex items-center justify-between text-xs">
-            <span className="text-slate-500 font-medium">Avg. Order Value</span>
-            <span className="font-semibold text-slate-900">
-              {formatCompactMoney(analytics.avgOrderValueIDR, currency)}
-            </span>
-          </div>
-        </div>
-
-        {/* KPI 4: Earned (Redeemed) vs Pending Revenue */}
-        <div className="bg-white border border-[#EBE9E2] rounded-2xl p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-500">Earned Revenue</span>
-              <button
-                type="button"
-                onClick={() => onNavigate('nfc-bands')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="text-2xl font-bold text-emerald-700 tracking-tight mt-2 truncate">
-              {formatAccountingPrice(ops.earnedRevenueIDR, currency)}
-            </div>
-            <p className="text-xs font-medium text-slate-500 mt-1">
-              {analytics.recognitionRatePct.toFixed(0)}% redeemed · Pending:{' '}
-              {formatCompactMoney(ops.pendingRevenueIDR, currency)}
-            </p>
-          </div>
-          <div className="mt-4 pt-3 border-t border-[#F1EFE9] flex items-center justify-between text-xs">
-            <span className="text-slate-500 font-medium">Agent Commission</span>
-            <span className="font-semibold text-slate-900">
-              {formatCompactMoney(analytics.totalCommissionPayableIDR, currency)}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* SECTION 2: REVENUE TREND CHART (7 COLS) + SOURCE OF BOOKING (5 COLS) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Sales & Revenue Trend */}
-        <section className="lg:col-span-7 bg-white border border-[#EBE9E2] rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div>
-              <h2 className="text-base font-bold text-slate-950 tracking-tight">
-                Sales &amp; Revenue Trend
-              </h2>
-              <p className="text-xs font-medium text-slate-500 mt-0.5">
-                {period === 'all'
-                  ? 'Last 6 months combined booking & on-site revenue'
-                  : period === '7d' || period === 'today'
-                    ? 'Last 7 days daily sales performance'
-                    : 'Last 30 days daily sales performance'}
-              </p>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-rose-600" />
+                Expenses
+              </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="inline-flex items-center bg-[#F3F2EE] p-0.5 rounded-lg">
+            {/* Graph Range Switcher: Week | Month | Year */}
+            <div
+              className="inline-flex items-center bg-slate-100 p-1 rounded-xl"
+              role="tablist"
+              aria-label="Revenue vs expenses graph period"
+            >
+              {(
+                [
+                  { id: 'week', label: 'Week' },
+                  { id: 'month', label: 'Month' },
+                  { id: 'year', label: 'Year' },
+                ] as const
+              ).map((opt) => (
                 <button
+                  key={opt.id}
                   type="button"
-                  onClick={() => setChartMetric('revenue')}
+                  role="tab"
+                  aria-selected={graphRange === opt.id}
+                  onClick={() => setGraphRange(opt.id)}
                   className={cn(
-                    'px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer',
-                    chartMetric === 'revenue'
+                    'px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                    graphRange === opt.id
                       ? 'bg-white text-slate-950 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-950'
                   )}
                 >
-                  Revenue
+                  {opt.label}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setChartMetric('bookings')}
-                  className={cn(
-                    'px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer',
-                    chartMetric === 'bookings'
-                      ? 'bg-white text-slate-950 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-950'
-                  )}
-                >
-                  Bookings
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('analytics')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+              ))}
             </div>
           </div>
+        </div>
 
-          <div className="w-full h-[230px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={analytics.chartSeries}
-                margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
-              >
-                <defs>
-                  <linearGradient id="superadminRevGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#0F766E" stopOpacity={0.22} />
-                    <stop offset="95%" stopColor="#0F766E" stopOpacity={0.01} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#EFECE6" vertical={false} />
-                <XAxis
-                  dataKey="label"
-                  tick={{ fontSize: 11, fill: '#64748B' }}
-                  axisLine={false}
-                  tickLine={false}
-                  minTickGap={22}
-                />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#64748B' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v: number) =>
-                    chartMetric === 'revenue' ? formatCompactMoney(v, currency) : String(v)
-                  }
-                />
-                <Tooltip
-                  content={({ active, payload, label }) => {
-                    if (!active || !payload || payload.length === 0) return null;
-                    const row = payload[0].payload as {
-                      revenueIDR: number;
-                      bookings: number;
-                      pax: number;
-                    };
-                    return (
-                      <div className="bg-slate-950 text-white rounded-xl px-3.5 py-2.5 text-xs shadow-lg space-y-1">
-                        <div className="font-semibold text-slate-300">{label}</div>
-                        <div className="font-bold text-sm">
-                          {formatAccountingPrice(row.revenueIDR, currency)}
-                        </div>
-                        <div className="text-slate-300">
-                          {row.bookings} bookings · {row.pax} guests
-                        </div>
-                      </div>
-                    );
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey={chartMetric === 'revenue' ? 'revenueIDR' : 'bookings'}
-                  stroke="#0F766E"
-                  strokeWidth={2.25}
-                  fill="url(#superadminRevGrad)"
-                  activeDot={{ r: 4, fill: '#0F766E', stroke: '#FFFFFF', strokeWidth: 2 }}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-
-          {/* Chart Summary Footer */}
-          <div className="grid grid-cols-3 gap-3 pt-4 mt-4 border-t border-[#F1EFE9]">
-            <div>
-              <div className="text-[11px] font-semibold text-slate-500">
-                Peak {period === 'all' ? 'Month' : 'Day'}
-              </div>
-              <div className="text-sm font-bold text-slate-950 mt-0.5 truncate">
-                {analytics.peakChartPoint.revenueIDR > 0
-                  ? `${analytics.peakChartPoint.label} · ${formatCompactMoney(
-                      analytics.peakChartPoint.revenueIDR,
-                      currency
-                    )}`
-                  : 'No sales yet'}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold text-slate-500">
-                Avg / {period === 'all' ? 'Month' : 'Day'}
-              </div>
-              <div className="text-sm font-bold text-slate-950 mt-0.5 truncate">
-                {formatCompactMoney(analytics.chartAvgRev, currency)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold text-slate-500">Paid Collection</div>
-              <div className="text-sm font-bold text-emerald-700 mt-0.5">
-                {analytics.paymentCollectionRatePct.toFixed(0)}% collected
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Right: Source of Booking */}
-        <section className="lg:col-span-5 bg-white border border-[#EBE9E2] rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-950 tracking-tight">
-                  Source of Booking
-                </h2>
-                <p className="text-xs font-medium text-slate-500 mt-0.5">
-                  {periodLabel} · {analytics.periodBookingsCount} bookings · {analytics.periodPax}{' '}
-                  guests
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('bookings')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {analytics.periodBookingsCount === 0 ? (
-              <div className="rounded-xl bg-[#F7F6F2] px-4 py-8 text-center">
-                <p className="text-sm font-semibold text-slate-700">
-                  No bookings in {periodLabel.toLowerCase()}
-                </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Switch period to &ldquo;All Time&rdquo; or create a booking to see channel share.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {analytics.channelsOrdered.map((ch) => {
-                  const Icon = ch.icon;
+        <div className="w-full h-[270px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart
+              data={analytics.graphSeries}
+              margin={{ top: 10, right: 12, left: -4, bottom: 0 }}
+            >
+              <defs>
+                <linearGradient id="bossRevGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#0F766E" stopOpacity={0.2} />
+                  <stop offset="95%" stopColor="#0F766E" stopOpacity={0.01} />
+                </linearGradient>
+                <linearGradient id="bossExpGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#E11D48" stopOpacity={0.16} />
+                  <stop offset="95%" stopColor="#E11D48" stopOpacity={0.01} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+              <XAxis
+                dataKey="label"
+                tick={{ fontSize: 11, fill: '#64748B' }}
+                axisLine={false}
+                tickLine={false}
+                minTickGap={16}
+              />
+              <YAxis
+                tick={{ fontSize: 11, fill: '#64748B' }}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={(v: number) => formatCompactMoney(v, currency)}
+              />
+              <Tooltip
+                content={({ active, payload, label }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const row = payload[0].payload as (typeof analytics.graphSeries)[number];
                   return (
-                    <div key={ch.key} className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Icon className={cn('h-3.5 w-3.5 shrink-0', ch.color)} />
-                          <span className="font-semibold text-slate-900 truncate">{ch.label}</span>
-                          <span className="text-slate-400 shrink-0">
-                            {ch.count} ({ch.pax} pax)
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-bold text-slate-950">
-                            {formatCompactMoney(ch.revenueIDR, currency)}
-                          </span>
-                          <span className="text-slate-500 w-10 text-right">
-                            {ch.sharePct.toFixed(0)}%
-                          </span>
-                        </div>
+                    <div className="bg-slate-950 text-white rounded-xl px-4 py-3 text-xs shadow-lg space-y-1.5 min-w-[200px]">
+                      <div className="font-semibold text-slate-300 border-b border-slate-800 pb-1">
+                        {label} · {row.bookings} booking{row.bookings === 1 ? '' : 's'} ({row.guests} pax)
                       </div>
-                      <div className="h-2 w-full rounded-full bg-[#F1EFE9] overflow-hidden">
-                        <div
-                          className={cn('h-full rounded-full transition-all', ch.barBg)}
-                          style={{ width: `${Math.max(ch.count > 0 ? 4 : 0, Math.min(100, ch.sharePct))}%` }}
-                        />
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-teal-300">Revenue</span>
+                        <span className="font-bold">
+                          {formatAccountingPrice(row.revenueIDR, currency)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 text-[11px] text-slate-400 pl-2">
+                        <span>Booking / POS</span>
+                        <span>
+                          {formatCompactMoney(row.bookingRevenueIDR, currency)} /{' '}
+                          {formatCompactMoney(row.posRevenueIDR, currency)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-rose-300">Expenses</span>
+                        <span className="font-bold">
+                          {formatAccountingPrice(row.expensesIDR, currency)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 border-t border-slate-800 pt-1">
+                        <span className="text-slate-300">Net</span>
+                        <span
+                          className={cn(
+                            'font-bold',
+                            row.netIDR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          )}
+                        >
+                          {row.netIDR >= 0 ? '+' : ''}
+                          {formatAccountingPrice(row.netIDR, currency)}
+                        </span>
                       </div>
                     </div>
                   );
-                })}
-              </div>
-            )}
-          </div>
+                }}
+              />
+              <Area
+                type="monotone"
+                dataKey="revenueIDR"
+                name="Revenue"
+                stroke="#0F766E"
+                strokeWidth={2.25}
+                fill="url(#bossRevGrad)"
+                activeDot={{ r: 4, fill: '#0F766E', stroke: '#FFFFFF', strokeWidth: 2 }}
+              />
+              <Area
+                type="monotone"
+                dataKey="expensesIDR"
+                name="Expenses"
+                stroke="#E11D48"
+                strokeWidth={2}
+                fill="url(#bossExpGrad)"
+                activeDot={{ r: 4, fill: '#E11D48', stroke: '#FFFFFF', strokeWidth: 2 }}
+              />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
 
-          {/* Named Sub-Sources Breakdown + Payout Link */}
-          <div className="pt-4 mt-5 border-t border-[#F1EFE9] space-y-2.5">
-            {analytics.topNamedSources.length > 0 && (
-              <div>
-                <div className="text-[11px] font-semibold text-slate-500 mb-1.5">
-                  Top Booking Channels ({periodLabel})
-                </div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
-                  {analytics.topNamedSources.slice(0, 4).map((src) => (
-                    <div
-                      key={src.label}
-                      className="flex items-center justify-between gap-2 min-w-0"
-                    >
-                      <span className="text-slate-600 truncate">{src.label}</span>
-                      <span className="font-semibold text-slate-900 shrink-0">
-                        {src.count} · {formatCompactMoney(src.revenueIDR, currency)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between pt-2 text-xs">
-              <button
-                type="button"
-                onClick={() => onNavigate('payouts')}
-                className="font-semibold text-slate-600 hover:text-slate-950 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>Agent &amp; Partner Payouts</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('users-agents')}
-                className="font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>Manage Agents</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+        {/* Graph Summary Footer */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-4 mt-4 border-t border-slate-100">
+          <div>
+            <div className="text-[11px] font-semibold text-slate-500">
+              Total Revenue ({graphRange})
+            </div>
+            <div className="text-sm sm:text-base font-bold text-slate-950 mt-0.5 truncate">
+              {formatAccountingPrice(analytics.graphTotals.revenueIDR, currency)}
+            </div>
+            <div className="text-[11px] text-slate-500 truncate">
+              Booking {formatCompactMoney(analytics.graphTotals.bookingRevenueIDR, currency)} · POS{' '}
+              {formatCompactMoney(analytics.graphTotals.posRevenueIDR, currency)}
             </div>
           </div>
-        </section>
-      </div>
 
-      {/* SECTION 3: MOST BOOKED PRODUCTS (7 COLS) + COMPLETE BUSINESS SUMMARY (5 COLS) */}
+          <div>
+            <div className="text-[11px] font-semibold text-slate-500">
+              Global Expenses ({graphRange})
+            </div>
+            <div className="text-sm sm:text-base font-bold text-rose-600 mt-0.5 truncate">
+              {formatAccountingPrice(analytics.graphTotals.expensesIDR, currency)}
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Bills, outgoing cash &amp; expense journals
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-semibold text-slate-500">
+              Net Profit ({graphRange})
+            </div>
+            <div
+              className={cn(
+                'text-sm sm:text-base font-bold mt-0.5 truncate',
+                analytics.graphTotals.netIDR >= 0 ? 'text-emerald-700' : 'text-rose-600'
+              )}
+            >
+              {analytics.graphTotals.netIDR >= 0 ? '+' : ''}
+              {formatAccountingPrice(analytics.graphTotals.netIDR, currency)}
+            </div>
+            <div className="text-[11px] text-slate-500">Revenue minus global expenses</div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-semibold text-slate-500">Operating Margin</div>
+            <div
+              className={cn(
+                'text-sm sm:text-base font-bold mt-0.5 inline-flex items-center gap-1',
+                analytics.graphMarginPct === null
+                  ? 'text-slate-400'
+                  : analytics.graphMarginPct >= 0
+                    ? 'text-emerald-700'
+                    : 'text-rose-600'
+              )}
+            >
+              {analytics.graphMarginPct !== null ? (
+                <>
+                  {analytics.graphMarginPct >= 0 ? (
+                    <ArrowUpRight className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <ArrowDownRight className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{analytics.graphMarginPct.toFixed(1)}%</span>
+                </>
+              ) : (
+                <span>—</span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500">
+              {ledgerFeed.loaded ? 'Live ledger synced' : 'Syncing expenses...'}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ==================== SECTION 3: TOP PACKAGE / TOUR & TOP AGENTS ==================== */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Most Booked Products */}
-        <section className="lg:col-span-7 bg-white border border-[#EBE9E2] rounded-2xl p-5 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        {/* Left: Top Package / Tour */}
+        <section className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h2 className="text-base font-bold text-slate-950 tracking-tight">
-                Most Booked Products
+                Top Package / Tour
               </h2>
               <p className="text-xs font-medium text-slate-500 mt-0.5">
-                Ranked by booking volume &amp; revenue · {periodLabel}
+                Ranked by booking revenue · {listScopeLabel}
               </p>
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="inline-flex items-center bg-[#F3F2EE] p-0.5 rounded-lg">
+              <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg">
                 <button
                   type="button"
-                  onClick={() => setProductTab('products')}
+                  onClick={() => setTopListScope('selected')}
                   className={cn(
-                    'px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer',
-                    productTab === 'products'
+                    'px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                    topListScope === 'selected'
                       ? 'bg-white text-slate-950 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-950'
                   )}
                 >
-                  Tours &amp; Packages
+                  {selectedPeriodLabel === currentMonthLabel ? 'Month' : selectedPeriodLabel}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setProductTab('addons')}
+                  onClick={() => setTopListScope('all')}
                   className={cn(
-                    'px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer',
-                    productTab === 'addons'
+                    'px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                    topListScope === 'all'
                       ? 'bg-white text-slate-950 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-950'
                   )}
                 >
-                  Add-Ons
+                  All Time
                 </button>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('all-tours')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer"
+                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
               >
-                <span>All Products</span>
+                <span>All</span>
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
 
-          {productTab === 'products' ? (
-            analytics.topProducts.length === 0 ? (
-              <div className="rounded-xl bg-[#F7F6F2] px-4 py-10 text-center">
-                <p className="text-sm font-semibold text-slate-700">
-                  No product bookings recorded in {periodLabel.toLowerCase()}
-                </p>
+          {analytics.topPackages.length === 0 ? (
+            <div className="rounded-xl bg-slate-50 border border-slate-100 px-4 py-10 text-center">
+              <p className="text-sm font-semibold text-slate-700">
+                No package or tour bookings in {listScopeLabel.toLowerCase()}
+              </p>
+              {topListScope !== 'all' && (
                 <button
                   type="button"
-                  onClick={() => setPeriod('all')}
+                  onClick={() => setTopListScope('all')}
                   className="mt-2 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
                 >
-                  View all-time top products
+                  View all-time top packages
                 </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-[#F1EFE9]">
-                <div className="grid grid-cols-12 pb-2 text-[11px] font-semibold text-slate-400">
-                  <div className="col-span-6">Product</div>
-                  <div className="col-span-2 text-right">Bookings</div>
-                  <div className="col-span-3 text-right">Revenue</div>
-                  <div className="col-span-1 text-right">Share</div>
-                </div>
-                {analytics.topProducts.map((item, idx) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => onNavigate('all-tours')}
-                    className="w-full grid grid-cols-12 items-center py-3 text-left hover:bg-[#FAF9F6] -mx-2 px-2 rounded-lg transition-colors cursor-pointer group"
-                  >
-                    <div className="col-span-6 flex items-center gap-2.5 min-w-0 pr-2">
-                      <span className="text-xs font-bold text-slate-400 w-5 shrink-0">
-                        #{idx + 1}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-950 truncate group-hover:text-[#0F766E] transition-colors">
-                          {item.title}
-                        </div>
-                        <div className="text-[11px] font-medium text-slate-500 truncate">
-                          {item.category} · {item.subtitle}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="col-span-2 text-right">
-                      <div className="text-sm font-bold text-slate-900">{item.bookings}</div>
-                      <div className="text-[11px] text-slate-500">{item.pax} pax</div>
-                    </div>
-                    <div className="col-span-3 text-right">
-                      <div className="text-sm font-bold text-slate-950">
-                        {formatCompactMoney(item.revenueIDR, currency)}
-                      </div>
-                    </div>
-                    <div className="col-span-1 text-right text-xs font-semibold text-[#0F766E]">
-                      {item.sharePct.toFixed(0)}%
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )
-          ) : analytics.topAddOns.length === 0 ? (
-            <div className="rounded-xl bg-[#F7F6F2] px-4 py-10 text-center">
-              <p className="text-sm font-semibold text-slate-700">
-                No add-on purchases recorded in {periodLabel.toLowerCase()}
-              </p>
-              <button
-                type="button"
-                onClick={() => onNavigate('addons')}
-                className="mt-2 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
-              >
-                Manage global add-ons
-              </button>
+              )}
             </div>
           ) : (
-            <div className="divide-y divide-[#F1EFE9]">
+            <div className="divide-y divide-slate-100">
               <div className="grid grid-cols-12 pb-2 text-[11px] font-semibold text-slate-400">
-                <div className="col-span-7">Add-On / Extra</div>
-                <div className="col-span-2 text-right">Qty Sold</div>
+                <div className="col-span-6">Package / Tour</div>
+                <div className="col-span-2 text-right">Booking</div>
                 <div className="col-span-3 text-right">Revenue</div>
+                <div className="col-span-1 text-right">Share</div>
               </div>
-              {analytics.topAddOns.map((ao, idx) => (
+              {analytics.topPackages.map((item, idx) => (
                 <button
-                  key={ao.key}
+                  key={item.key}
                   type="button"
-                  onClick={() => onNavigate('addons')}
-                  className="w-full grid grid-cols-12 items-center py-3 text-left hover:bg-[#FAF9F6] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
+                  onClick={() => onNavigate('all-tours')}
+                  className="w-full grid grid-cols-12 items-center py-3 text-left hover:bg-slate-50/80 -mx-2 px-2 rounded-lg transition-colors cursor-pointer group"
                 >
-                  <div className="col-span-7 flex items-center gap-2.5 min-w-0 pr-2">
+                  <div className="col-span-6 flex items-center gap-2.5 min-w-0 pr-2">
                     <span className="text-xs font-bold text-slate-400 w-5 shrink-0">
                       #{idx + 1}
                     </span>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-950 truncate">{ao.name}</div>
-                      <div className="text-[11px] text-slate-500">
-                        In {ao.bookings} booking{ao.bookings > 1 ? 's' : ''}
+                      <div className="text-sm font-semibold text-slate-950 truncate group-hover:text-[#0F766E] transition-colors">
+                        {item.title}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-500 truncate">
+                        {item.category} · {item.subtitle}
                       </div>
                     </div>
                   </div>
-                  <div className="col-span-2 text-right text-sm font-bold text-slate-900">
-                    {ao.qty}
+                  <div className="col-span-2 text-right">
+                    <div className="text-sm font-bold text-slate-900">{item.bookings}</div>
+                    <div className="text-[11px] text-slate-500">{item.guests} pax</div>
                   </div>
-                  <div className="col-span-3 text-right text-sm font-bold text-slate-950">
-                    {formatCompactMoney(ao.revenueIDR, currency)}
+                  <div className="col-span-3 text-right">
+                    <div className="text-sm font-bold text-slate-950">
+                      {formatCompactMoney(item.revenueIDR, currency)}
+                    </div>
+                  </div>
+                  <div className="col-span-1 text-right text-xs font-semibold text-[#0F766E]">
+                    {item.sharePct.toFixed(0)}%
                   </div>
                 </button>
               ))}
@@ -1533,150 +1586,96 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
           )}
         </section>
 
-        {/* Right: Complete Business Health & Operations Summary */}
-        <section className="lg:col-span-5 bg-white border border-[#EBE9E2] rounded-2xl p-5 sm:p-6">
-          <div className="flex items-center justify-between gap-2 mb-3">
+        {/* Right: Top Agents */}
+        <section className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h2 className="text-base font-bold text-slate-950 tracking-tight">
-                Complete Business Summary
+                Top Agents
               </h2>
               <p className="text-xs font-medium text-slate-500 mt-0.5">
-                Live breakdown across finance, bands, operations &amp; partners
+                Top performing travel agents &amp; partners · {listScopeLabel}
               </p>
             </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('users-agents')}
+              className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+            >
+              <span>Manage Agents</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
           </div>
 
-          <div className="divide-y divide-[#F1EFE9]">
-            {/* Row 1: Payment Collection */}
-            <div className="py-3 flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <CreditCard className="h-4 w-4 text-[#0F766E] mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-950">Payment Collection</div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    Paid: <span className="font-semibold text-emerald-700">{formatCompactMoney(analytics.paidRevenueIDR, currency)}</span> ({analytics.paidBookingsCount})
-                    {' · '}
-                    <span className={analytics.unpaidBookingsCount > 0 ? 'font-semibold text-red-600' : ''}>
-                      Unpaid: {formatCompactMoney(analytics.unpaidRevenueIDR, currency)} ({analytics.unpaidBookingsCount})
+          {analytics.topAgents.length === 0 ? (
+            <div className="rounded-xl bg-slate-50 border border-slate-100 px-4 py-10 text-center">
+              <p className="text-sm font-semibold text-slate-700">
+                No agent bookings in {listScopeLabel.toLowerCase()}
+              </p>
+              {topListScope !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setTopListScope('all')}
+                  className="mt-2 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                >
+                  View all-time top agents
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              <div className="grid grid-cols-12 pb-2 text-[11px] font-semibold text-slate-400">
+                <div className="col-span-6">Agent</div>
+                <div className="col-span-2 text-right">Booking</div>
+                <div className="col-span-3 text-right">Revenue</div>
+                <div className="col-span-1 text-right">Share</div>
+              </div>
+              {analytics.topAgents.map((agent, idx) => (
+                <button
+                  key={agent.key}
+                  type="button"
+                  onClick={() => onNavigate('users-agents')}
+                  className="w-full grid grid-cols-12 items-center py-3 text-left hover:bg-slate-50/80 -mx-2 px-2 rounded-lg transition-colors cursor-pointer group"
+                >
+                  <div className="col-span-6 flex items-center gap-2.5 min-w-0 pr-2">
+                    <span className="text-xs font-bold text-slate-400 w-5 shrink-0">
+                      #{idx + 1}
                     </span>
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('bookings')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Row 2: Wristband & Cashless Fleet */}
-            <div className="py-3 flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <Radio className="h-4 w-4 text-[#0F766E] mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-950">Wristband &amp; Cashless Pool</div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {projectedActiveBands.length} active · {ops.todayRedeemedBands} redeemed today ·{' '}
-                    {warehouseStats.ready} ready · {warehouseStats.cleaning} sanitize
-                  </div>
-                  <div className="text-[11px] font-semibold text-[#0F766E] mt-0.5">
-                    Held coin liability: {ops.activeCoinsTotal.toLocaleString()} pts ({formatCompactMoney(ops.activeCoinLiabilityIDR, currency)})
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('nfc-bands')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Row 3: Departures & Field Queue */}
-            <div className="py-3 flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <Calendar className="h-4 w-4 text-[#0F766E] mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-950">Scheduled Departures</div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    Today: {ops.todayArrivals.length} trips ({ops.todayGuests} pax) · Tomorrow:{' '}
-                    {analytics.tomorrowBookings} trips ({analytics.tomorrowPax} pax)
-                  </div>
-                  {ops.allPendingBands.length > 0 && (
-                    <div className="text-[11px] font-semibold text-red-600 mt-0.5">
-                      {ops.allPendingBands.length} bookings still need wristband pairing
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-950 truncate group-hover:text-[#0F766E] transition-colors">
+                        {agent.name}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-500 truncate">
+                        {agent.commissionIDR > 0
+                          ? `Comm: ${formatCompactMoney(agent.commissionIDR, currency)}`
+                          : 'Partner Agent'}
+                      </div>
                     </div>
-                  )}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('schedule')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Row 4: Customers & Partner Network */}
-            <div className="py-3 flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <Users className="h-4 w-4 text-[#0F766E] mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-950">Customers &amp; Network</div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {analytics.customerCount} customers · {analytics.agentCount} travel agents ·{' '}
-                    {analytics.supplierCount} suppliers · {analytics.staffCount} staff
                   </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('users-customers')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Row 5: Catalog & Governance */}
-            <div className="py-3 last:pb-0 flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <TrendingUp className="h-4 w-4 text-[#0F766E] mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-950">Catalog &amp; Governance</div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {analytics.publishedToursCount} published of {tours.length} tours ·{' '}
-                    <span className={pendingDeleteRequests.length > 0 ? 'font-semibold text-red-600' : ''}>
-                      {pendingDeleteRequests.length} pending delete requests
-                    </span>
+                  <div className="col-span-2 text-right">
+                    <div className="text-sm font-bold text-slate-900">{agent.bookings}</div>
+                    <div className="text-[11px] text-slate-500">{agent.guests} pax</div>
                   </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('system-logs')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-              >
-                <span>Details</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+                  <div className="col-span-3 text-right">
+                    <div className="text-sm font-bold text-slate-950">
+                      {formatCompactMoney(agent.revenueIDR, currency)}
+                    </div>
+                  </div>
+                  <div className="col-span-1 text-right text-xs font-semibold text-[#0F766E]">
+                    {agent.sharePct.toFixed(0)}%
+                  </div>
+                </button>
+              ))}
             </div>
-          </div>
+          )}
         </section>
       </div>
 
-      {/* SECTION 4: RECENT SALES & DEPARTURE QUEUE (7 COLS) + EXECUTIVE WORKSPACE SHORTCUTS (5 COLS) */}
+      {/* ==================== SECTION 4: RECENT QUEUE & OPERATIONS PULSE ==================== */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Recent Bookings / Today's Departures */}
-        <section className="lg:col-span-7 bg-white border border-[#EBE9E2] rounded-2xl p-5 sm:p-6">
+        {/* Left: Recent Bookings / Today's Departure Queue */}
+        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
               <h2 className="text-base font-bold text-slate-950 tracking-tight">
@@ -1684,13 +1683,13 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
               </h2>
               <p className="text-xs font-medium text-slate-500 mt-0.5">
                 {activityTab === 'recent'
-                  ? 'Latest guest reservations across all booking sources'
+                  ? 'Latest guest reservations across all channels'
                   : `${ops.todayArrivals.length} scheduled arrivals for ${todayDisplayDate}`}
               </p>
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="inline-flex items-center bg-[#F3F2EE] p-0.5 rounded-lg">
+              <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg">
                 <button
                   type="button"
                   onClick={() => setActivityTab('recent')}
@@ -1701,7 +1700,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                       : 'text-slate-600 hover:text-slate-950'
                   )}
                 >
-                  Recent Sales
+                  Recent
                 </button>
                 <button
                   type="button"
@@ -1729,11 +1728,11 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
 
           {activityTab === 'recent' ? (
             analytics.recentBookings.length === 0 ? (
-              <div className="rounded-xl bg-[#F7F6F2] px-4 py-8 text-center text-xs text-slate-500">
+              <div className="rounded-xl bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
                 No active bookings recorded yet.
               </div>
             ) : (
-              <div className="divide-y divide-[#F1EFE9]">
+              <div className="divide-y divide-slate-100">
                 {analytics.recentBookings.map(({ booking: b, grossIDR, pax, normalizedSource }) => {
                   const summary = getBookingNfcSummary(b, wristbands);
                   const isPaid = b.paymentStatus === 'paid';
@@ -1779,7 +1778,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                         <button
                           type="button"
                           onClick={() => onNavigate('bookings', { bookingId: b.id })}
-                          className="px-3 py-1.5 rounded-lg bg-[#F3F2EE] hover:bg-[#E7E5DF] text-xs font-semibold text-slate-800 cursor-pointer transition-colors"
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800 cursor-pointer transition-colors"
                         >
                           Details
                         </button>
@@ -1790,7 +1789,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
               </div>
             )
           ) : ops.todayArrivals.length === 0 ? (
-            <div className="rounded-xl bg-[#F7F6F2] px-4 py-8 text-center">
+            <div className="rounded-xl bg-slate-50 px-4 py-8 text-center">
               <p className="text-sm font-semibold text-slate-700">No departures scheduled today</p>
               <p className="text-xs text-slate-500 mt-1">
                 {analytics.tomorrowBookings} booking{analytics.tomorrowBookings === 1 ? '' : 's'}{' '}
@@ -1798,7 +1797,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-[#F1EFE9]">
+            <div className="divide-y divide-slate-100">
               {ops.todayArrivals.slice(0, 6).map((item) => (
                 <div
                   key={item.booking.id}
@@ -1837,7 +1836,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                         'px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors',
                         item.needsBand
                           ? 'bg-slate-950 hover:bg-slate-800 text-white'
-                          : 'bg-[#F3F2EE] hover:bg-[#E7E5DF] text-slate-800'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
                       )}
                     >
                       {item.needsBand ? '+ Write Band' : 'Details'}
@@ -1849,29 +1848,67 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
           )}
         </section>
 
-        {/* Right: Quick Executive Workspace */}
-        <section className="lg:col-span-5 bg-white border border-[#EBE9E2] rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-950 tracking-tight">
-                  Workspace Shortcuts
-                </h2>
-                <p className="text-xs font-medium text-slate-500 mt-0.5">
-                  Direct access to daily operations &amp; financial tools
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('reports')}
-                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Reports</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+        {/* Right: Quick Operations Pulse & Workspace Shortcuts */}
+        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-950 tracking-tight">
+                Operations Pulse
+              </h2>
+              <p className="text-xs font-medium text-slate-500 mt-0.5">
+                Live payments, wristband pool &amp; quick shortcuts
+              </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="divide-y divide-slate-100 text-xs">
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-slate-500 inline-flex items-center gap-1.5">
+                  <CreditCard className="h-3.5 w-3.5 text-[#0F766E]" />
+                  <span>Paid / Unpaid</span>
+                </span>
+                <span className="font-bold text-slate-900">
+                  <span className="text-emerald-700">
+                    {formatCompactMoney(analytics.paidRevenueIDR, currency)}
+                  </span>
+                  <span className="text-slate-300 mx-1">/</span>
+                  <span className={analytics.unpaidBookingsCount > 0 ? 'text-rose-600' : 'text-slate-600'}>
+                    {formatCompactMoney(analytics.unpaidRevenueIDR, currency)}
+                  </span>
+                </span>
+              </div>
+
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-slate-500 inline-flex items-center gap-1.5">
+                  <Radio className="h-3.5 w-3.5 text-[#0F766E]" />
+                  <span>Wristbands</span>
+                </span>
+                <span className="font-bold text-slate-900">
+                  {projectedActiveBands.length} active · {warehouseStats.ready} ready
+                </span>
+              </div>
+
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-slate-500 inline-flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5 text-[#0F766E]" />
+                  <span>Tomorrow</span>
+                </span>
+                <span className="font-bold text-slate-900">
+                  {analytics.tomorrowBookings} bookings · {analytics.tomorrowPax} pax
+                </span>
+              </div>
+
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-slate-500 inline-flex items-center gap-1.5">
+                  <TrendingUp className="h-3.5 w-3.5 text-[#0F766E]" />
+                  <span>Coin Liability</span>
+                </span>
+                <span className="font-bold text-[#0F766E]">
+                  {ops.activeCoinsTotal.toLocaleString()} pts ({formatCompactMoney(ops.activeCoinLiabilityIDR, currency)})
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
               {quickShortcuts.map((shortcut) => {
                 const Icon = shortcut.icon;
                 return (
@@ -1879,9 +1916,9 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                     key={shortcut.label}
                     type="button"
                     onClick={shortcut.onClick}
-                    className="flex items-center gap-2.5 px-3.5 py-3 rounded-xl bg-[#F7F6F2] hover:bg-[#EEEDE8] text-left transition-colors cursor-pointer group"
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-100 text-left transition-colors cursor-pointer group"
                   >
-                    <Icon className="h-4 w-4 text-slate-700 group-hover:text-[#0F766E] shrink-0 transition-colors" />
+                    <Icon className="h-3.5 w-3.5 text-slate-600 group-hover:text-[#0F766E] shrink-0 transition-colors" />
                     <span className="text-xs font-semibold text-slate-800 group-hover:text-slate-950 truncate">
                       {shortcut.label}
                     </span>
@@ -1891,9 +1928,9 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-[#F1EFE9] flex items-center justify-between text-xs">
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
             <span className="text-slate-500 font-medium">
-              Need deeper cohort &amp; P&amp;L analysis?
+              {analytics.publishedToursCount} tours · {analytics.agentCount} agents
             </span>
             <button
               type="button"
