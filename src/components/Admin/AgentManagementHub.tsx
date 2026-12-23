@@ -399,6 +399,16 @@ export default function AgentManagementHub({
     [detailAgentId, allAgents]
   );
 
+  const openAgentPage = (agentId: string) => {
+    setDetailAgentId(agentId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closeAgentPage = () => {
+    setDetailAgentId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const openCreateModal = () => {
     setEditingAgent(null);
     const rnd = Math.random().toString(36).slice(2, 6).toUpperCase();
@@ -546,8 +556,23 @@ export default function AgentManagementHub({
         </div>
       )}
 
-      {/* Top KPI Cards Row (No extra header clutter above) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {detailAgent ? (
+        <AgentDetailDrawer
+          isOpen
+          agent={detailAgent}
+          stats={agentStatsMap[detailAgent.id] || null}
+          payoutRecords={payoutsByAgentMap[detailAgent.id] || []}
+          onClose={closeAgentPage}
+          onEditProfile={(ag) => openEditModal(ag)}
+          onToggleStatus={handleToggleStatus}
+          onDeleteAgent={handleDeleteAgent}
+          canDeleteAgent={canDeleteAgents}
+          onToast={showToast}
+        />
+      ) : (
+        <>
+          {/* Top KPI Cards Row (No extra header clutter above) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-[#EBE9E2] rounded-xl p-4">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Active Partners
@@ -724,10 +749,18 @@ export default function AgentManagementHub({
                   >
                     {/* Agent */}
                     <td className="py-3.5 px-4 min-w-[180px] max-w-[240px]">
-                      <p className="text-sm font-semibold text-slate-950 truncate">{ag.name}</p>
-                      <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                        <span className="font-mono">{ag.code}</span> · {ag.companyName}
-                      </p>
+                      <button
+                        type="button"
+                        onClick={() => openAgentPage(ag.id)}
+                        className="text-left group cursor-pointer block w-full focus-visible:outline-2 focus-visible:outline-[#0F766E] rounded"
+                      >
+                        <p className="text-sm font-semibold text-slate-950 group-hover:text-[#0F766E] transition-colors truncate">
+                          {ag.name}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          <span className="font-mono">{ag.code}</span> · {ag.companyName}
+                        </p>
+                      </button>
                     </td>
 
                     {/* Commission / Contract Mode */}
@@ -818,7 +851,7 @@ export default function AgentManagementHub({
                       <div className="inline-flex items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setDetailAgentId(ag.id)}
+                          onClick={() => openAgentPage(ag.id)}
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-[#0F766E] text-xs font-semibold text-slate-800 transition-colors cursor-pointer"
                         >
                           <span>Details</span>
@@ -842,18 +875,9 @@ export default function AgentManagementHub({
             </tbody>
           </table>
         )}
-      </div>
-
-      {/* Agent Details Drawer */}
-      <AgentDetailDrawer
-        isOpen={Boolean(detailAgent)}
-        agent={detailAgent}
-        stats={detailAgent ? agentStatsMap[detailAgent.id] || null : null}
-        payoutRecords={detailAgent ? payoutsByAgentMap[detailAgent.id] || [] : []}
-        onClose={() => setDetailAgentId(null)}
-        onEditProfile={(ag) => openEditModal(ag)}
-        onToast={showToast}
-      />
+          </div>
+        </>
+      )}
 
       {/* Add / Edit Agent Modal */}
       {modalOpen && (
