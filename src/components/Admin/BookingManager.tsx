@@ -48,6 +48,7 @@ import { canDirectDelete, canRedeemBand, NormalizedRole, normalizeRole } from ".
 import { logSystemEvent } from "../../lib/systemLogger";
 import { evaluateBandRecognition } from "../../lib/commissionEngine";
 import { getPaymentStatusMeta } from "../../lib/bookingPayment";
+import BookingInvoiceModal from "./BookingInvoiceModal";
 import EntitySearchCombobox, { EntitySearchOption } from "./EntitySearchCombobox";
 
 interface BookingManagerProps {
@@ -146,6 +147,7 @@ export default function BookingManager({
   const [isHardwareWriterOpen, setIsHardwareWriterOpen] = useState(false);
   const [writerModalBooking, setWriterModalBooking] = useState<Booking | null>(null);
   const [qrPassBooking, setQrPassBooking] = useState<Booking | null>(null);
+  const [invoiceModalBooking, setInvoiceModalBooking] = useState<Booking | null>(null);
   const [checkoutBandTarget, setCheckoutBandTarget] = useState<StoredWristbandDoc | null>(null);
   const [refillModalBooking, setRefillModalBooking] = useState<{
     booking: Booking;
@@ -2049,6 +2051,15 @@ export default function BookingManager({
                         </button>
                         <button
                           type="button"
+                          onClick={() => setInvoiceModalBooking(booking)}
+                          title="View or Print Invoice"
+                          className="h-8 px-2.5 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-[#0F766E] text-xs font-semibold text-slate-800 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Icons.FileText className="h-3.5 w-3.5 text-[#0F766E]" />
+                          <span>Invoice</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={openDetails}
                           className="h-8 px-3 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 transition-colors cursor-pointer"
                         >
@@ -2342,6 +2353,14 @@ export default function BookingManager({
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
                         <button
                           type="button"
+                          onClick={() => setInvoiceModalBooking(booking)}
+                          className="h-8 px-2.5 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-[#0F766E] text-slate-800 text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Icons.FileText className="h-3.5 w-3.5 text-[#0F766E]" />
+                          <span>Invoice</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={openDetails}
                           className="h-8 px-3 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold transition-colors cursor-pointer"
                         >
@@ -2428,7 +2447,7 @@ export default function BookingManager({
                   <th className="py-3 px-3">Tour &amp; Source</th>
                   <th className="py-3 px-3 w-[144px]">Status</th>
                   <th className="py-3 px-3 w-[150px] text-right">Amount</th>
-                  <th className={cn("py-3 pl-3 pr-4 text-right", canWriteOrBook ? "w-[268px]" : "w-[168px]")}>Details</th>
+                  <th className={cn("py-3 pl-3 pr-4 text-right", canWriteOrBook ? "w-[330px]" : "w-[216px]")}>Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -2540,6 +2559,16 @@ export default function BookingManager({
                     {/* 5. Details & Quick Actions */}
                     <td className="py-4 pl-3 pr-4 text-right whitespace-nowrap align-middle" onClick={e => e.stopPropagation()}>
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setInvoiceModalBooking(booking)}
+                          title="View or Print Invoice"
+                          aria-label="Open booking invoice"
+                          className="h-8 px-2.5 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-[#0F766E] text-slate-800 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                        >
+                          <Icons.FileText className="h-3.5 w-3.5 text-[#0F766E]" />
+                          <span>Invoice</span>
+                        </button>
                         <button
                           type="button"
                           onClick={openDetails}
@@ -3273,6 +3302,13 @@ export default function BookingManager({
         onClose={() => setCheckoutBandTarget(null)}
         wristband={checkoutBandTarget}
         station="Front Desk Check-Out"
+      />
+
+      {/* Direct Booking Invoice Modal */}
+      <BookingInvoiceModal
+        booking={invoiceModalBooking}
+        onClose={() => setInvoiceModalBooking(null)}
+        canManage={canWriteOrBook || resolvedRole === 'accounting'}
       />
     </div>
   );

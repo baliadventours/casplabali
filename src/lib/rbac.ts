@@ -318,6 +318,13 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
     includedMenuIds: ['bookings', 'nfc-write', 'import-bookings', 'plugin-kiosk', 'plugin-ota'],
   },
   {
+    id: 'invoices',
+    label: 'Invoices',
+    section: 'operational',
+    description: 'All booking & partner sales invoices with Active, Paid, Overdue, Agent & Amount tracking',
+    includedMenuIds: ['invoices'],
+  },
+  {
     id: 'transactions',
     label: 'Transactions',
     section: 'operational',
@@ -567,6 +574,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     modules: [
       'dashboard',
       'bookings',
+      'invoices',
       'transactions',
       'module-package',
       'module-tour',
@@ -601,6 +609,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     modules: [
       'dashboard',
       'bookings',
+      'invoices',
       'transactions',
       'nfc-bands',
       'agents',
@@ -665,6 +674,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     modules: [
       'dashboard',
       'bookings',
+      'invoices',
       'transactions',
       'analytics',
       'plugin-accounting',
@@ -692,7 +702,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
     },
   },
   agent: {
-    modules: ['dashboard', 'bookings', 'transactions', 'payouts'],
+    modules: ['dashboard', 'bookings', 'invoices', 'transactions', 'payouts'],
     capabilities: {
       canRedeemBand: false,
       requiresPhysicalScanToRedeem: true,
@@ -726,6 +736,9 @@ export function mergeWithDefaultRbacMatrix(partial?: Partial<RbacMatrixConfig> |
   const hasAnyTransactionsConfig = Object.values(partial).some(
     (entry: any) => Array.isArray(entry?.modules) && entry.modules.includes('transactions')
   );
+  const hasAnyInvoicesConfig = Object.values(partial).some(
+    (entry: any) => Array.isArray(entry?.modules) && entry.modules.includes('invoices')
+  );
   (Object.keys(DEFAULT_RBAC_MATRIX) as ConfigurableRole[]).forEach((role) => {
     const incoming = (partial as any)[role];
     if (incoming && typeof incoming === 'object') {
@@ -738,6 +751,13 @@ export function mergeWithDefaultRbacMatrix(partial?: Partial<RbacMatrixConfig> |
         !cleanedModules.includes('transactions')
       ) {
         cleanedModules.push('transactions');
+      }
+      if (
+        !hasAnyInvoicesConfig &&
+        DEFAULT_RBAC_MATRIX[role].modules.includes('invoices') &&
+        !cleanedModules.includes('invoices')
+      ) {
+        cleanedModules.push('invoices');
       }
       out[role] = {
         modules: cleanedModules,

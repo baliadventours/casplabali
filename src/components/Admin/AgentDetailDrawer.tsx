@@ -49,6 +49,7 @@ import {
   recordBookingInvoicePayment,
   resolveInvoiceAmounts,
 } from '../../lib/bookingPayment';
+import BookingInvoiceModal from './BookingInvoiceModal';
 import { cn } from '../../lib/utils';
 
 export interface AgentDirectoryRecord {
@@ -192,6 +193,7 @@ export default function AgentDetailDrawer({
   // Accounting Invoices listener (for Bookings -> Invoices sub-view)
   const [accountingInvoices, setAccountingInvoices] = useState<any[]>([]);
   const [invoiceBusyId, setInvoiceBusyId] = useState<string | null>(null);
+  const [invoiceModalBooking, setInvoiceModalBooking] = useState<Booking | null>(null);
 
   // Bookings & Invoices filters
   const [bookingsSubView, setBookingsSubView] = useState<BookingsSubView>('bookings');
@@ -1423,7 +1425,8 @@ export default function AgentDetailDrawer({
                     <th className="py-3 px-3">Guest &amp; Trip Date</th>
                     <th className="py-3 px-3">Product</th>
                     <th className="py-3 px-3 text-right">Amount</th>
-                    <th className="py-3 px-6 text-right">Status</th>
+                    <th className="py-3 px-3 text-right">Status</th>
+                    <th className="py-3 px-6 text-right">Invoice</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1445,19 +1448,29 @@ export default function AgentDetailDrawer({
                             {String(b.date || '').slice(0, 10)} · {pax || 1} pax
                           </p>
                         </td>
-                        <td className="py-3 px-3 text-slate-700 max-w-[280px] truncate">
+                        <td className="py-3 px-3 text-slate-700 max-w-[260px] truncate">
                           {b.tourTitle || b.packageName || 'Tour Booking'}
                         </td>
                         <td className="py-3 px-3 text-right font-semibold text-slate-950 whitespace-nowrap">
                           {formatIdr(Number(b.totalAmount || (b as any).totalPrice || 0))}
                         </td>
-                        <td className="py-3 px-6 text-right whitespace-nowrap">
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
                           <span className="capitalize font-semibold text-slate-700">
                             {b.redeemed ? 'Completed' : b.status.replace('_', ' ')}
                           </span>
                           <span className={cn('ml-2 text-[11px] font-semibold', pmMeta.textClass)}>
                             · {pmMeta.shortLabel}
                           </span>
+                        </td>
+                        <td className="py-3 px-6 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setInvoiceModalBooking(b)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-[#0F766E] text-xs font-semibold text-slate-800 transition-colors cursor-pointer"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-[#0F766E]" />
+                            <span>Invoice</span>
+                          </button>
                         </td>
                       </tr>
                     );
@@ -1518,42 +1531,52 @@ export default function AgentDetailDrawer({
                         </span>
                       </td>
                       <td className="py-3 px-6 text-right whitespace-nowrap">
-                        {inv.categoryStatus === 'sent' && (
-                          <div className="inline-flex items-center gap-1.5">
-                            {inv.booking.paymentStatus === 'pending' && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleMarkInvoiceSent(inv.booking)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                              >
-                                <span>Send</span>
-                                <ArrowRight className="h-3 w-3" />
-                              </button>
-                            )}
-                            {inv.balanceDue > 0 && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleMarkInvoicePaid(inv.booking, inv.balanceDue)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <Check className="h-3 w-3" />
-                                )}
-                                <span>Mark Paid</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
-                        {inv.categoryStatus === 'paid' && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>Settled</span>
-                          </span>
-                        )}
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setInvoiceModalBooking(inv.booking)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-[#0F766E] text-slate-800 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <FileText className="h-3 w-3 text-[#0F766E]" />
+                            <span>Invoice</span>
+                          </button>
+                          {inv.categoryStatus === 'sent' && (
+                            <>
+                              {inv.booking.paymentStatus === 'pending' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleMarkInvoiceSent(inv.booking)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  <span>Send</span>
+                                  <ArrowRight className="h-3 w-3" />
+                                </button>
+                              )}
+                              {inv.balanceDue > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleMarkInvoicePaid(inv.booking, inv.balanceDue)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <Check className="h-3 w-3" />
+                                  )}
+                                  <span>Mark Paid</span>
+                                </button>
+                              )}
+                            </>
+                          )}
+                          {inv.categoryStatus === 'paid' && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>Settled</span>
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -2029,6 +2052,14 @@ export default function AgentDetailDrawer({
           )}
         </form>
       )}
+
+      {/* Printable & Actionable Invoice Modal */}
+      <BookingInvoiceModal
+        booking={invoiceModalBooking}
+        onClose={() => setInvoiceModalBooking(null)}
+        canManage
+        onToast={onToast}
+      />
     </div>
   );
 }

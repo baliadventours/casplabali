@@ -229,6 +229,7 @@ import DatabaseBackupResetManager from '../components/Admin/DatabaseBackupResetM
 import AgentManagementHub from '../components/Admin/AgentManagementHub';
 import RoleScopedPOS from '../components/Admin/RoleScopedPOS';
 import TransactionsHub from '../components/Admin/TransactionsHub';
+import InvoiceHub from '../components/Admin/InvoiceHub';
 import EnterpriseAccountingHub from '../components/Admin/EnterpriseAccounting/EnterpriseAccountingHub';
 import {
   ACCOUNTING_NAV_SECTIONS,
@@ -236,7 +237,7 @@ import {
   isAccountingSectionId,
 } from '../components/Admin/EnterpriseAccounting/accountingSchema';
 
-type MenuId = 'dashboard' | 'transactions' | 'module-boat' | 'module-tour' | 'module-watersport' | 'module-fnb' | 'module-package' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'ota-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise' | AccountingSectionId;
+type MenuId = 'dashboard' | 'invoices' | 'transactions' | 'module-boat' | 'module-tour' | 'module-watersport' | 'module-fnb' | 'module-package' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'ota-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise' | AccountingSectionId;
 type Tab = 'basic' | 'content' | 'inclusions' | 'pricing' | 'itinerary' | 'addOns' | 'transports' | 'faq' | 'info' | 'seo';
 
 const MetaManager = ({
@@ -6708,6 +6709,7 @@ export default function Admin() {
       if (effectiveRole === 'agent') return 'My Bookings';
       return 'Booking';
     }
+    if (activeMenu === 'invoices') return 'Invoice';
     if (activeMenu === 'transactions') return 'Transactions';
     if (activeMenu === 'plugin-pos') return 'Point of Sales';
     if (activeMenu === 'nfc-station' || activeMenu === 'nfc-read') {
@@ -10379,6 +10381,20 @@ export default function Admin() {
                 wristbands={wristbands}
                 tours={tours}
                 commSettings={commSettings}
+              />
+            </div>
+          )}
+          {activeMenu === 'invoices' && (
+            <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
+              <InvoiceHub
+                bookings={bookings}
+                effectiveRole={effectiveRole}
+                currentUserProfile={currentUserProfile}
+                onOpenBooking={(b) => {
+                  setGlobalSelectedBooking(b);
+                  setOriginalBooking(b);
+                  setIsBookingDetailOpen(true);
+                }}
               />
             </div>
           )}

@@ -11,6 +11,7 @@ import {
   Compass,
   FileBarChart2,
   FileSpreadsheet,
+  FileText,
   HandCoins,
   Landmark,
   LayoutDashboard,
@@ -203,6 +204,14 @@ export default function AdminSidebar({
         icon: CalendarCheck,
         count: pendingBookingsCount > 0 ? pendingBookingsCount : undefined,
         matchIds: ['bookings', 'import-bookings', 'nfc-write', 'schedule', 'live-inventory'],
+      });
+    }
+    if (allow('invoices')) {
+      operationItems.push({
+        id: 'invoices',
+        label: 'Invoice',
+        icon: FileText,
+        matchIds: ['invoices'],
       });
     }
     if (allow('transactions')) {
