@@ -203,7 +203,7 @@ export default function AdminSidebar({
         label: role === 'agent' ? 'My Bookings' : 'Booking',
         icon: CalendarCheck,
         count: pendingBookingsCount > 0 ? pendingBookingsCount : undefined,
-        matchIds: ['bookings', 'import-bookings', 'nfc-write', 'schedule', 'live-inventory'],
+        matchIds: ['bookings', 'import-bookings', 'schedule', 'live-inventory'],
       });
     }
     if (allow('invoices')) {
@@ -227,7 +227,7 @@ export default function AdminSidebar({
         id: 'nfc-bands',
         label: 'Wristband',
         icon: Radio,
-        matchIds: ['nfc-bands', 'nfc-activity', 'plugin-rfid'],
+        matchIds: ['nfc-bands', 'nfc-write', 'nfc-activity', 'plugin-rfid'],
       });
     }
     if ((allow('agents') || allow('payouts')) && role !== 'agent') {

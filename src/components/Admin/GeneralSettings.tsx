@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import OtaChannelsSettingsCard from './OtaChannelsSettingsCard';
+import CompanySettingsCard from './CompanySettingsCard';
 import { DEFAULT_OTA_CHANNELS } from '../../lib/otaChannels';
 
 const THEME_OPTIONS = [
@@ -127,7 +128,7 @@ export default function GeneralSettings() {
     setMessage(null);
 
     try {
-      await setDoc(doc(db, 'settings', 'general'), settings);
+      await setDoc(doc(db, 'settings', 'general'), settings, { merge: true });
       if (settings.currency) {
         localStorage.setItem('site_default_currency', settings.currency);
         localStorage.setItem('preferred_currency', settings.currency);
@@ -169,6 +170,12 @@ export default function GeneralSettings() {
           <span className="font-semibold text-sm">{message.text}</span>
         </div>
       )}
+
+      <CompanySettingsCard
+        onSaved={(updated) =>
+          setSettings((s) => (s ? { ...s, ...updated } : null))
+        }
+      />
 
       <OtaChannelsSettingsCard
         onSynced={(channels) =>

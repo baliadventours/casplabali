@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CreditCard,
   FileText,
+  Landmark,
   Loader2,
   Printer,
   X,
@@ -18,7 +19,7 @@ import {
   markBookingInvoiceSent,
   recordBookingInvoicePayment,
 } from '../../lib/bookingPayment';
-import { DEFAULT_ACCOUNTING_SETTINGS } from './EnterpriseAccounting/accountingSchema';
+import { resolveCompanyLogo, useCompanySettings } from '../../lib/companySettings';
 import { cn } from '../../lib/utils';
 
 export interface BookingInvoiceModalProps {
@@ -40,6 +41,9 @@ export default function BookingInvoiceModal({
   onBookingUpdated,
   onToast,
 }: BookingInvoiceModalProps) {
+  const { company } = useCompanySettings();
+  const companyLogo = resolveCompanyLogo(company);
+
   const [localPatch, setLocalPatch] = useState<Partial<Booking>>({});
   const [busyAction, setBusyAction] = useState<'save' | 'send' | 'pay' | null>(null);
   const [showPayForm, setShowPayForm] = useState(false);
@@ -70,19 +74,29 @@ export default function BookingInvoiceModal({
         isOtaSettlementPaymentMethod(booking.paymentMethod) ||
           String(booking.bookingSource || '').toLowerCase().startsWith('ota')
           ? 'OTA Payout / Bank Transfer'
+          : company.bankName
+          ? `Bank Transfer (${company.bankName})`
           : 'Bank Transfer (BCA)'
       );
     }
   }, [booking?.id]);
 
-  // Escape key closes modal
+  // Escape key closes modal; clean up print class if closed/unmounted
   useEffect(() => {
     if (!booking) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
+    const onAfterPrint = () => {
+      document.body.classList.remove('printing-invoice');
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('afterprint', onAfterPrint);
+      document.body.classList.remove('printing-invoice');
+    };
   }, [booking, onClose]);
 
   const lineItems = useMemo(() => {
@@ -96,7 +110,7 @@ export default function BookingInvoiceModal({
 
     if (Array.isArray(effectiveBooking.bookedItems) && effectiveBooking.bookedItems.length > 0) {
       const seen = new Set<string>();
-      const out: Array<{ title: string; subtitle?: string; qty: number; amount: number }> = [];
+      const out: Array<{ title: string; subtitle?: string; qty: number; unitPrice: number; amount: number }> = [];
       for (const bi of effectiveBooking.bookedItems) {
         const key = `${(bi.title || '').trim().toLowerCase()}::${(bi.packageName || '').trim().toLowerCase()}`;
         if (seen.has(key)) continue;
@@ -108,12 +122,14 @@ export default function BookingInvoiceModal({
           title: bi.title || effectiveBooking.tourTitle || 'Tour / Package',
           subtitle: bi.packageName || bi.category,
           qty,
+          unitPrice: unit > 0 ? unit : Math.round(sub / qty),
           amount: sub,
         });
       }
       const sumSub = out.reduce((s, i) => s + i.amount, 0);
       if (out.length === 1 && sumSub === 0 && gross > 0) {
         out[0].amount = gross;
+        out[0].unitPrice = Math.round(gross / Math.max(1, out[0].qty));
       }
       if (out.length > 0) return out;
     }
@@ -123,6 +139,7 @@ export default function BookingInvoiceModal({
         title: effectiveBooking.tourTitle || 'Tour / Package Booking',
         subtitle: effectiveBooking.packageName || undefined,
         qty: totalPax,
+        unitPrice: Math.round(gross / Math.max(1, totalPax)),
         amount: gross,
       },
     ];
@@ -137,6 +154,16 @@ export default function BookingInvoiceModal({
   const pushFeedback = (type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
     onToast?.(type, text);
+  };
+
+  const handlePrintInvoice = () => {
+    document.body.classList.add('printing-invoice');
+    window.setTimeout(() => {
+      window.print();
+      window.setTimeout(() => {
+        document.body.classList.remove('printing-invoice');
+      }, 400);
+    }, 60);
   };
 
   const handleEnsureInvoice = async () => {
@@ -225,26 +252,54 @@ export default function BookingInvoiceModal({
     }
   };
 
+  const fullAddressLine = [company.officeAddress, company.companyCity, company.companyCountry]
+    .map((s) => (s || '').trim())
+    .filter(Boolean)
+    .join(', ');
+
+  const contactLine = [
+    company.supportPhone,
+    company.billingEmail || company.supportEmail,
+    company.companyWebsite ? company.companyWebsite.replace(/^https?:\/\//i, '') : '',
+  ]
+    .map((s) => (s || '').trim())
+    .filter(Boolean)
+    .join(' · ');
+
+  const statusStampLabel = isCancelled
+    ? 'CANCELLED'
+    : isPaid
+    ? 'PAID'
+    : effectiveBooking.paymentStatus === 'partially_paid'
+    ? 'PARTIAL'
+    : 'UNPAID';
+
+  const statusStampClass = isCancelled
+    ? 'border-rose-300 bg-rose-50 text-rose-700'
+    : isPaid
+    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+    : 'border-amber-300 bg-amber-50 text-amber-800';
+
   return (
     <div
-      className="fixed inset-0 z-[220] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+      className="invoice-print-overlay fixed inset-0 z-[220] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto"
+        className="invoice-print-sheet w-full max-w-[790px] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Modal Header */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-[#FAF9F6]">
+        {/* Modal Chrome Toolbar (Hidden on Print) */}
+        <div className="no-print px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-[#FAF9F6]">
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-9 w-9 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center shrink-0">
               <FileText className="h-4 w-4" />
             </div>
             <div className="min-w-0">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#0F766E]">
-                Sales Invoice
+                Sales Invoice · Print Preview
               </p>
-              <h3 className="text-base font-bold text-slate-950 font-mono tabular-nums truncate">
+              <h3 className="text-sm font-bold text-slate-950 font-mono tabular-nums truncate">
                 {invoiceSummary.invoiceNumber}
               </h3>
             </div>
@@ -253,11 +308,11 @@ export default function BookingInvoiceModal({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => window.print()}
-              className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              onClick={handlePrintInvoice}
+              className="h-8 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span>Print / PDF</span>
+              <span>Print / Save PDF</span>
             </button>
             <button
               type="button"
@@ -270,12 +325,13 @@ export default function BookingInvoiceModal({
           </div>
         </div>
 
-        {/* Body */}
-        <div className="p-6 space-y-5 text-xs tabular-nums max-h-[82vh] overflow-y-auto">
+        {/* Printable A4 Invoice Body */}
+        <div className="invoice-print-body p-6 sm:p-8 space-y-6 text-xs tabular-nums max-h-[78vh] overflow-y-auto bg-white">
+          {/* Inline Feedback Notice (Hidden on Print) */}
           {notice && (
             <div
               className={cn(
-                'rounded-xl px-3.5 py-2.5 border text-xs font-semibold flex items-center justify-between gap-2',
+                'no-print rounded-xl px-3.5 py-2.5 border text-xs font-semibold flex items-center justify-between gap-2',
                 notice.type === 'success'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                   : 'bg-rose-50 border-rose-200 text-rose-700'
@@ -292,44 +348,95 @@ export default function BookingInvoiceModal({
             </div>
           )}
 
-          {/* Company & Dates */}
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 pb-4">
-            <div>
-              <p className="text-base font-bold text-slate-950">
-                {DEFAULT_ACCOUNTING_SETTINGS.companyName}
-              </p>
-              <p className="text-slate-500 mt-0.5">{DEFAULT_ACCOUNTING_SETTINGS.address}</p>
-              <p className="text-slate-500 font-mono mt-0.5">
-                NPWP: {DEFAULT_ACCOUNTING_SETTINGS.npwp}
-              </p>
-            </div>
-            <div className="sm:text-right space-y-1">
-              <p
-                className={cn(
-                  'text-xs font-bold uppercase tracking-wider',
-                  isCancelled ? 'text-rose-700' : paymentMeta.textClass
+          {/* Brand Top Accent Strip + Header */}
+          <div className="border-t-[3px] border-[#0F766E] pt-5 flex flex-col sm:flex-row sm:items-start justify-between gap-6 pb-5 border-b border-slate-200">
+            {/* Company Identity + Dynamic Logo */}
+            <div className="space-y-2 max-w-md">
+              {companyLogo ? (
+                <div className="mb-2.5">
+                  <img
+                    src={companyLogo}
+                    alt={company.companyLegalName || company.siteName}
+                    className="max-h-14 max-w-[220px] w-auto object-contain object-left"
+                  />
+                </div>
+              ) : (
+                <div className="inline-flex items-center gap-2 mb-1">
+                  <span className="h-8 w-8 rounded-lg bg-[#0F766E] text-white font-bold text-sm flex items-center justify-center">
+                    {(company.siteName || 'C').slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="text-lg font-bold tracking-tight text-slate-950">
+                    {company.siteName}
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <p className="text-sm font-bold text-slate-950 leading-snug">
+                  {company.companyLegalName || company.siteName}
+                </p>
+                {company.companyTagline && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">{company.companyTagline}</p>
                 )}
-              >
-                {isCancelled ? 'Cancelled' : paymentMeta.label}
-              </p>
-              <p className="text-slate-600">
-                Invoice Date: <strong className="text-slate-900">{invoiceSummary.invoiceDate}</strong>
-              </p>
-              <p className="text-slate-600">
-                Due Date: <strong className="text-slate-900">{invoiceSummary.invoiceDueDate}</strong>
-              </p>
+                {fullAddressLine && (
+                  <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">
+                    {fullAddressLine}
+                  </p>
+                )}
+                {contactLine && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">{contactLine}</p>
+                )}
+                {company.taxId && (
+                  <p className="text-[11px] text-slate-600 font-mono mt-1">
+                    NPWP / Tax ID: <span className="font-semibold text-slate-800">{company.taxId}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Right Invoice Title & Metadata */}
+            <div className="sm:text-right space-y-2 shrink-0">
+              <div className="flex sm:flex-col sm:items-end items-center justify-between gap-2">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-950 uppercase">
+                  Invoice
+                </h1>
+                <span
+                  className={cn(
+                    'inline-flex items-center px-2.5 py-0.5 rounded-md border text-[11px] font-bold tracking-wider uppercase',
+                    statusStampClass
+                  )}
+                >
+                  {statusStampLabel}
+                </span>
+              </div>
+
+              <div className="pt-1 space-y-1 text-[11.5px]">
+                <div className="flex sm:justify-end justify-between gap-4">
+                  <span className="text-slate-500">Invoice No.</span>
+                  <strong className="font-mono text-slate-950">{invoiceSummary.invoiceNumber}</strong>
+                </div>
+                <div className="flex sm:justify-end justify-between gap-4">
+                  <span className="text-slate-500">Issue Date</span>
+                  <strong className="text-slate-900">{invoiceSummary.invoiceDate}</strong>
+                </div>
+                <div className="flex sm:justify-end justify-between gap-4">
+                  <span className="text-slate-500">Due Date</span>
+                  <strong className="text-slate-900">{invoiceSummary.invoiceDueDate}</strong>
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Bill To & Booking Reference */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-0.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 invoice-avoid-break">
+            <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-4 space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                Bill To
+                Billed To
               </span>
               <p className="text-sm font-bold text-slate-950">{invoiceSummary.partyName}</p>
-              <p className="text-slate-600">
-                Lead Guest: {effectiveBooking.customerData?.fullName || 'Guest'} ({invoiceSummary.totalPax} Pax)
+              <p className="text-slate-700">
+                Lead Guest: <strong className="text-slate-900">{effectiveBooking.customerData?.fullName || 'Guest'}</strong>{' '}
+                ({invoiceSummary.totalPax} Pax)
               </p>
               {effectiveBooking.customerData?.email && (
                 <p className="text-slate-500">{effectiveBooking.customerData.email}</p>
@@ -339,83 +446,165 @@ export default function BookingInvoiceModal({
               )}
             </div>
 
-            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-0.5">
+            <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-4 space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                Booking Reference
+                Reservation Details
               </span>
-              <p className="font-mono font-bold text-slate-900">
-                #{effectiveBooking.id.slice(-6).toUpperCase()} · {effectiveBooking.date || '—'}
-              </p>
-              <p className="text-slate-600">
-                Payment Method:{' '}
+              <div className="grid grid-cols-[112px_1fr] gap-y-1 text-[11.5px]">
+                <span className="text-slate-500">Booking ID</span>
+                <strong className="font-mono text-slate-950">
+                  #{effectiveBooking.id.slice(-6).toUpperCase()}
+                </strong>
+                {effectiveBooking.agentBookingId && (
+                  <>
+                    <span className="text-slate-500">Agent Ref ID</span>
+                    <strong className="font-mono text-[#0F766E]">
+                      {effectiveBooking.agentBookingId}
+                    </strong>
+                  </>
+                )}
+                <span className="text-slate-500">Trip Date</span>
+                <strong className="text-slate-900">
+                  {effectiveBooking.date || '—'}
+                  {effectiveBooking.time ? ` · ${effectiveBooking.time}` : ''}
+                </strong>
+                <span className="text-slate-500">Payment Method</span>
                 <strong className="text-slate-900">{effectiveBooking.paymentMethod || 'Invoice'}</strong>
-              </p>
-              <p className="text-slate-500">{paymentMeta.accountingImpact}</p>
-            </div>
-          </div>
-
-          {/* Items Table */}
-          <table className="w-full border-collapse text-left">
-            <thead>
-              <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="py-2">Item / Service</th>
-                <th className="py-2 text-center">Qty / Pax</th>
-                <th className="py-2 text-right">Amount</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {lineItems.map((item, idx) => (
-                <tr key={`${item.title}-${idx}`}>
-                  <td className="py-2.5 pr-3">
-                    <p className="font-semibold text-slate-900">{item.title}</p>
-                    {item.subtitle && (
-                      <p className="text-[11px] text-slate-500">{item.subtitle}</p>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-2 text-center text-slate-700">{item.qty}</td>
-                  <td className="py-2.5 pl-3 text-right font-semibold text-slate-900 whitespace-nowrap">
-                    {formatIdr(item.amount)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          {/* Totals */}
-          <div className="border-t border-slate-200 pt-3.5 ml-auto max-w-xs space-y-1.5">
-            <div className="flex justify-between text-slate-600">
-              <span>
-                {invoiceSummary.agentContractMode === 'net_rate'
-                  ? 'Contract Net Rate Total'
-                  : 'Total Published Rate'}
-              </span>
-              <span>{formatIdr(invoiceSummary.gross)}</span>
-            </div>
-            {invoiceSummary.comm > 0 && invoiceSummary.agentContractMode !== 'net_rate' && (
-              <div className="flex justify-between text-amber-700">
-                <span>− Agent / Channel Commission</span>
-                <span>−{formatIdr(invoiceSummary.comm)}</span>
               </div>
-            )}
-            <div className="flex justify-between font-semibold text-slate-900">
-              <span>Net Receivable</span>
-              <span>{formatIdr(invoiceSummary.billableTotal)}</span>
-            </div>
-            <div className="flex justify-between text-emerald-700">
-              <span>Paid to Date</span>
-              <span>{formatIdr(invoiceSummary.paidAmount)}</span>
-            </div>
-            <div className="flex justify-between border-t border-slate-900 pt-2 text-sm font-bold text-slate-950">
-              <span>Balance Due</span>
-              <span className="text-[#0F766E]">{formatIdr(invoiceSummary.balanceDue)}</span>
             </div>
           </div>
 
-          {/* Inline Record Payment Form */}
+          {/* Line Items Table */}
+          <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                  <th className="py-2.5 pl-4 pr-2 w-8">#</th>
+                  <th className="py-2.5 px-2">Description / Service</th>
+                  <th className="py-2.5 px-2 text-center w-20">Qty / Pax</th>
+                  <th className="py-2.5 px-2 text-right w-28">Unit Rate</th>
+                  <th className="py-2.5 pl-2 pr-4 text-right w-32">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {lineItems.map((item, idx) => (
+                  <tr key={`${item.title}-${idx}`}>
+                    <td className="py-3 pl-4 pr-2 text-slate-400 font-mono align-top">{idx + 1}</td>
+                    <td className="py-3 px-2 align-top">
+                      <p className="font-semibold text-slate-950 leading-snug">{item.title}</p>
+                      {item.subtitle && (
+                        <p className="text-[11px] text-slate-500 mt-0.5">{item.subtitle}</p>
+                      )}
+                    </td>
+                    <td className="py-3 px-2 text-center text-slate-700 align-top">{item.qty}</td>
+                    <td className="py-3 px-2 text-right text-slate-600 whitespace-nowrap align-top">
+                      {formatIdr(item.unitPrice)}
+                    </td>
+                    <td className="py-3 pl-2 pr-4 text-right font-semibold text-slate-950 whitespace-nowrap align-top">
+                      {formatIdr(item.amount)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Payment Instructions (Left) + Totals Summary (Right) */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-start invoice-avoid-break">
+            {/* Bank Transfer Info */}
+            <div className="sm:col-span-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+              <p className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                <Landmark className="h-3.5 w-3.5 text-[#0F766E]" />
+                <span>Bank Transfer Information</span>
+              </p>
+              <div className="grid grid-cols-[96px_1fr] gap-y-1 text-[11.5px]">
+                <span className="text-slate-500">Bank</span>
+                <strong className="text-slate-950">{company.bankName || '—'}</strong>
+                <span className="text-slate-500">Account No.</span>
+                <strong className="font-mono text-slate-950">{company.bankAccountNumber || '—'}</strong>
+                <span className="text-slate-500">Account Name</span>
+                <strong className="text-slate-950">{company.bankAccountHolder || company.companyLegalName}</strong>
+                {company.bankBranch && (
+                  <>
+                    <span className="text-slate-500">Branch</span>
+                    <span className="text-slate-700">{company.bankBranch}</span>
+                  </>
+                )}
+                {company.swiftCode && (
+                  <>
+                    <span className="text-slate-500">SWIFT / BIC</span>
+                    <span className="font-mono text-slate-700">{company.swiftCode}</span>
+                  </>
+                )}
+              </div>
+              {company.invoiceFooterNote && (
+                <p className="text-[10.5px] text-slate-500 pt-2 border-t border-slate-200/80 leading-relaxed">
+                  {company.invoiceFooterNote}
+                </p>
+              )}
+            </div>
+
+            {/* Totals Breakdown */}
+            <div className="sm:col-span-6 space-y-2 sm:pl-4">
+              <div className="flex justify-between text-slate-600 py-1">
+                <span>
+                  {invoiceSummary.agentContractMode === 'net_rate'
+                    ? 'Contract Net Rate Total'
+                    : 'Subtotal (Published Rate)'}
+                </span>
+                <span className="font-medium text-slate-900">{formatIdr(invoiceSummary.gross)}</span>
+              </div>
+              {invoiceSummary.comm > 0 && invoiceSummary.agentContractMode !== 'net_rate' && (
+                <div className="flex justify-between text-amber-700 py-1">
+                  <span>− Agent / Channel Commission</span>
+                  <span>−{formatIdr(invoiceSummary.comm)}</span>
+                </div>
+              )}
+              <div className="flex justify-between font-semibold text-slate-900 py-1 border-t border-slate-100">
+                <span>Net Receivable</span>
+                <span>{formatIdr(invoiceSummary.billableTotal)}</span>
+              </div>
+              <div className="flex justify-between text-emerald-700 py-1">
+                <span>Paid to Date</span>
+                <span>{formatIdr(invoiceSummary.paidAmount)}</span>
+              </div>
+              <div className="flex justify-between items-center rounded-lg bg-[#F0FDFA] border border-[#99F6E4] px-3.5 py-2.5 mt-1">
+                <span className="text-xs font-bold uppercase tracking-wider text-[#115E59]">
+                  Balance Due
+                </span>
+                <span className="text-base font-bold text-[#0F766E]">
+                  {formatIdr(invoiceSummary.balanceDue)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Authorized Signatory Footer (Always crisp on print) */}
+          <div className="pt-5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end justify-between gap-4 invoice-avoid-break">
+            <div className="text-[11px] text-slate-500 space-y-0.5">
+              <p className="font-semibold text-slate-700">
+                Thank you for choosing {company.siteName || company.companyLegalName}.
+              </p>
+              <p>This is a computer-generated invoice and is valid without a wet signature.</p>
+            </div>
+            <div className="sm:text-right shrink-0">
+              <p className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold">
+                Authorized By
+              </p>
+              <p className="text-xs font-bold text-slate-900 mt-4">
+                {company.invoiceSignatureName || 'Finance & Accounting Department'}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {company.invoiceSignatureTitle || company.companyLegalName}
+              </p>
+            </div>
+          </div>
+
+          {/* Inline Record Payment Form (Hidden on Print) */}
           {canManage && !isCancelled && !isPaid && showPayForm && (
             <form
               onSubmit={handleRecordPayment}
-              className="rounded-xl border border-[#99F6E4] bg-[#F0FDFA]/70 p-4 space-y-3"
+              className="no-print rounded-xl border border-[#99F6E4] bg-[#F0FDFA]/70 p-4 space-y-3"
             >
               <div className="flex items-center justify-between">
                 <p className="text-xs font-bold text-[#115E59] flex items-center gap-1.5">
@@ -493,8 +682,8 @@ export default function BookingInvoiceModal({
           )}
         </div>
 
-        {/* Action Footer */}
-        <div className="px-6 py-3.5 border-t border-slate-200 bg-[#FAF9F6] flex flex-wrap items-center justify-between gap-2">
+        {/* Action Footer (Hidden on Print) */}
+        <div className="no-print px-6 py-3.5 border-t border-slate-200 bg-[#FAF9F6] flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-slate-500">
             {isPaid ? (
               <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">

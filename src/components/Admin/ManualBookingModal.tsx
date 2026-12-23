@@ -303,6 +303,7 @@ export default function ManualBookingModal({
   const [hasManualCommissionOverride, setHasManualCommissionOverride] = useState<boolean>(false);
   const [otaChannelName, setOtaChannelName] = useState<BookingSourceChannel>('OTA - Viator');
   const [otaRef, setOtaRef] = useState<string>('');
+  const [agentBookingId, setAgentBookingId] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<string>('Cash');
   const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus>('paid');
 
@@ -347,6 +348,7 @@ export default function ManualBookingModal({
     setHasManualCommissionOverride(false);
     setAgentSearchQuery('');
     setOtaRef('');
+    setAgentBookingId('');
     setPaymentMethod('Cash');
     setPaymentStatus('paid');
     setShowQuickAddAgent(false);
@@ -1393,6 +1395,7 @@ export default function ManualBookingModal({
               isExtraOnLocationBooking: true,
             }
           : {}),
+        ...(agentBookingId.trim() ? { agentBookingId: agentBookingId.trim() } : {}),
         commissionType: effectiveMode === 'agent' ? financials.commissionType : 'percentage',
         ...(financials.commissionType === 'fixed_per_product' && activeContractMode !== 'net_rate'
           ? {
@@ -1955,6 +1958,19 @@ export default function ManualBookingModal({
                           })}
                         </div>
                       )}
+
+                      <div className="pt-2">
+                        <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1.5">
+                          Agent Booking ID (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. AGT-2026-0842, VOUCHER-192..."
+                          value={agentBookingId}
+                          onChange={(e) => setAgentBookingId(e.target.value)}
+                          className="w-full sm:max-w-sm h-11 bg-white border border-slate-300 rounded-lg px-3.5 text-sm font-semibold tabular-nums text-slate-950 placeholder:text-slate-400 outline-none focus:border-slate-950"
+                        />
+                      </div>
                     </>
                   ) : (
                     <>
@@ -2218,9 +2234,9 @@ export default function ManualBookingModal({
                   </div>
                 )}
 
-                {/* Row 1: Guest Name + WhatsApp */}
+                {/* Row 1: Guest Name + WhatsApp + Agent Booking ID (Optional) */}
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                  <div className="sm:col-span-7">
+                  <div className="sm:col-span-5">
                     <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
                       Guest Name <span className="text-[#0F766E]">*</span>
                     </label>
@@ -2233,7 +2249,7 @@ export default function ManualBookingModal({
                       className="w-full h-11 bg-white border border-slate-300 rounded-lg px-3.5 text-[15px] font-semibold text-slate-950 placeholder:text-slate-400 placeholder:font-normal outline-none focus:border-slate-950 transition-colors"
                     />
                   </div>
-                  <div className="sm:col-span-5">
+                  <div className="sm:col-span-4">
                     <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
                       WhatsApp / Phone
                     </label>
@@ -2243,6 +2259,18 @@ export default function ManualBookingModal({
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       className="w-full h-11 bg-white border border-slate-300 rounded-lg px-3.5 text-[15px] font-semibold tabular-nums text-slate-950 placeholder:text-slate-400 placeholder:font-normal outline-none focus:border-slate-950 transition-colors"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
+                      Agent Booking ID <span className="text-slate-400 font-medium normal-case">(Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. AGT-8841"
+                      value={agentBookingId}
+                      onChange={(e) => setAgentBookingId(e.target.value)}
+                      className="w-full h-11 bg-white border border-slate-300 rounded-lg px-3 text-sm font-mono font-semibold tabular-nums text-slate-950 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal outline-none focus:border-slate-950 transition-colors"
                     />
                   </div>
                 </div>

@@ -342,8 +342,8 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
     id: 'nfc-bands',
     label: 'Manage Wristbands',
     section: 'operational',
-    description: 'Inspect band status & details, register physical bands, collect/return & clear chips',
-    includedMenuIds: ['nfc-bands', 'nfc-activity', 'plugin-rfid'],
+    description: 'Band Stock, Write Band queue, register physical bands, collect/return & clear chips',
+    includedMenuIds: ['nfc-bands', 'nfc-write', 'nfc-activity', 'plugin-rfid'],
   },
   {
     id: 'schedule',

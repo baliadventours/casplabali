@@ -148,7 +148,25 @@ export default function BookingManager({
   const [writerModalBooking, setWriterModalBooking] = useState<Booking | null>(null);
   const [qrPassBooking, setQrPassBooking] = useState<Booking | null>(null);
   const [invoiceModalBooking, setInvoiceModalBooking] = useState<Booking | null>(null);
+  const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
+  const [deleteConfirmBooking, setDeleteConfirmBooking] = useState<Booking | null>(null);
+  const [isDeletingBooking, setIsDeletingBooking] = useState(false);
   const [checkoutBandTarget, setCheckoutBandTarget] = useState<StoredWristbandDoc | null>(null);
+
+  // Close row overflow menu on outside click or Escape
+  useEffect(() => {
+    if (!openActionMenuId) return;
+    const handleCloseMenu = () => setOpenActionMenuId(null);
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenActionMenuId(null);
+    };
+    window.addEventListener('click', handleCloseMenu);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('click', handleCloseMenu);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [openActionMenuId]);
   const [refillModalBooking, setRefillModalBooking] = useState<{
     booking: Booking;
     slotIndex: number;
@@ -422,6 +440,7 @@ export default function BookingManager({
         return (
           matchesBand ||
           b.id.toLowerCase().includes(q) ||
+          (b.agentBookingId || "").toLowerCase().includes(q) ||
           (b.paymentId || "").toLowerCase().includes(q) ||
           (b.customerData?.fullName || "").toLowerCase().includes(q) ||
           (b.customerData?.email || "").toLowerCase().includes(q) ||
@@ -2238,7 +2257,7 @@ export default function BookingManager({
         });
 
         return (
-          <div className="bg-white border border-slate-200/90 rounded-[12px] shadow-2xs overflow-hidden">
+          <div className="bg-white border border-slate-200/90 rounded-[12px] shadow-2xs overflow-visible">
             {/* Mobile / Tablet Card List */}
             <div className="lg:hidden divide-y divide-slate-200 tabular-nums">
               {paginatedList.length > 0 && (
@@ -2309,6 +2328,11 @@ export default function BookingManager({
                             <span className="font-mono font-semibold text-slate-700">
                               #{booking.id.slice(-6).toUpperCase()}
                             </span>
+                            {booking.agentBookingId && (
+                              <span className="font-mono font-semibold text-[#0F766E]">
+                                {' · '}Ref: {booking.agentBookingId}
+                              </span>
+                            )}
                             <span> · {booking.date}</span>
                             {booking.time ? <span> · {booking.time.replace(/\s*(AM|PM)$/i, '')}</span> : null}
                             <span> · {totalPassengers} pax</span>
@@ -2434,7 +2458,7 @@ export default function BookingManager({
               <thead>
                 <tr className="bg-slate-50/70 text-slate-500 border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider">
                   {canWriteOrBook && (
-                    <th className="py-3 pl-4 pr-2 text-center w-[42px]">
+                    <th className="py-3 pl-4 pr-1.5 text-center w-[38px]">
                       <input
                         type="checkbox"
                         checked={paginatedList.length > 0 && paginatedList.every(b => selectedIds.includes(b.id))}
@@ -2443,11 +2467,13 @@ export default function BookingManager({
                       />
                     </th>
                   )}
-                  <th className="py-3 px-3">Guest Info</th>
-                  <th className="py-3 px-3">Tour &amp; Source</th>
-                  <th className="py-3 px-3 w-[144px]">Status</th>
-                  <th className="py-3 px-3 w-[150px] text-right">Amount</th>
-                  <th className={cn("py-3 pl-3 pr-4 text-right", canWriteOrBook ? "w-[330px]" : "w-[216px]")}>Actions</th>
+                  <th className="py-3 px-2.5 w-[84px]">ID</th>
+                  <th className="py-3 px-2.5 w-[132px]">Agent Booking ID</th>
+                  <th className="py-3 px-2.5">Guest Info</th>
+                  <th className="py-3 px-2.5">Tour &amp; Source</th>
+                  <th className="py-3 px-2.5 w-[124px]">Status</th>
+                  <th className="py-3 px-2.5 w-[124px] text-right">Amount</th>
+                  <th className="py-3 pl-2.5 pr-4 text-right w-[156px]">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -2460,20 +2486,12 @@ export default function BookingManager({
                   extraItems,
                   channelLabel,
                   openDetails,
-                }) => {
+                }, rowIdx) => {
                   const nfcSummary = getBookingNfcSummary(booking, wristbands);
                   const lifecycle = getBookingLifecycleBadge(booking, nfcSummary);
                   const isCancelled = booking.status === 'cancelled';
                   const canWrite = !isCancelled && !nfcSummary.allWritten;
                   const firstWrittenSlot = nfcSummary.slots.find((s) => s.written) || null;
-                  const bookingBands = wristbands.filter(
-                    (w) => w.bookingId === booking.id && w.status !== 'returned' && w.status !== 'lost'
-                  );
-                  const bandCodes = bookingBands
-                    .map((w) => w.bandCode || w.uid.slice(-6).toUpperCase())
-                    .filter(Boolean)
-                    .slice(0, 2)
-                    .join(', ');
                   const adultsCount = Number(booking.participants?.adults || 0);
                   const childrenCount = Number(booking.participants?.children || 0);
                   const compactPax =
@@ -2483,6 +2501,13 @@ export default function BookingManager({
                     : '';
                   const payMeta = getPaymentStatusMeta(booking.paymentStatus);
                   const payLabel = payMeta.label;
+                  const isMenuOpen = openActionMenuId === booking.id;
+                  const openMenuUpward = mappedRows.length > 3 && rowIdx >= mappedRows.length - 2;
+                  const hasMoreActions =
+                    (canWriteOrBook && canWrite) ||
+                    (!canWrite && !isCancelled && Boolean(firstWrittenSlot) && canRedeemHere) ||
+                    canWriteOrBook ||
+                    allowDirectDelete;
 
                   return (
                   <tr
@@ -2494,7 +2519,7 @@ export default function BookingManager({
                     onClick={openDetails}
                   >
                     {canWriteOrBook && (
-                      <td className="py-4 pl-4 pr-2 text-center align-middle" onClick={e => e.stopPropagation()}>
+                      <td className="py-3.5 pl-4 pr-1.5 text-center align-middle" onClick={e => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           checked={isRowSelected}
@@ -2504,23 +2529,37 @@ export default function BookingManager({
                       </td>
                     )}
 
-                    {/* 1. Guest Info (Booking ID, Guest, Date, Pax) */}
-                    <td className="py-4 px-3 min-w-0 align-middle">
+                    {/* 1. Booking ID */}
+                    <td className="py-3.5 px-2.5 align-middle whitespace-nowrap">
+                      <span className="font-mono text-xs font-bold text-slate-900">
+                        #{booking.id.slice(-6).toUpperCase()}
+                      </span>
+                    </td>
+
+                    {/* 2. Agent Booking ID (+ Agent Label) */}
+                    <td className="py-3.5 px-2.5 min-w-0 align-middle">
+                      <div className="font-mono text-xs font-semibold text-slate-800 truncate">
+                        {booking.agentBookingId || '—'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                        {booking.agentName && !booking.isWalkIn ? booking.agentName : 'Direct / Walk-In'}
+                      </div>
+                    </td>
+
+                    {/* 3. Guest Info (Guest, Date, Pax) */}
+                    <td className="py-3.5 px-2.5 min-w-0 align-middle">
                       <div className="font-semibold text-slate-950 text-[13.5px] leading-snug truncate">
                         {booking.customerData?.fullName || 'Guest'}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5 truncate">
-                        <span className="font-mono font-medium text-slate-700">
-                          #{booking.id.slice(-6).toUpperCase()}
-                        </span>
-                        <span> · {booking.date}</span>
+                        <span>{booking.date}</span>
                         {compactTime ? <span> {compactTime}</span> : null}
                         <span> · {compactPax}</span>
                       </div>
                     </td>
 
-                    {/* 2. Tour & Source */}
-                    <td className="py-4 px-3 min-w-0 align-middle">
+                    {/* 4. Tour & Source */}
+                    <td className="py-3.5 px-2.5 min-w-0 align-middle">
                       <div className="font-medium text-slate-900 text-[13.5px] leading-snug truncate">
                         {primaryItem.title}
                       </div>
@@ -2535,19 +2574,18 @@ export default function BookingManager({
                       </div>
                     </td>
 
-                    {/* 3. Status (Written, Unwritten, Redeemed, Partially Redeemed, Completed) */}
-                    <td className="py-4 px-3 min-w-0 align-middle">
+                    {/* 5. Status */}
+                    <td className="py-3.5 px-2.5 min-w-0 align-middle">
                       <div className={cn("text-[13px] font-semibold leading-snug truncate", lifecycle.textClass)}>
                         {lifecycle.label}
                       </div>
                       <div className="text-xs text-slate-400 mt-0.5 truncate">
                         {nfcSummary.written}/{nfcSummary.required} bands
-                        {bandCodes ? ` · ${bandCodes}` : ''}
                       </div>
                     </td>
 
-                    {/* 4. Amount */}
-                    <td className="py-4 px-3 text-right whitespace-nowrap align-middle">
+                    {/* 6. Amount */}
+                    <td className="py-3.5 px-2.5 text-right whitespace-nowrap align-middle">
                       <div className="font-semibold text-slate-950 text-[13.5px] leading-snug">
                         {formatPrice(grossAmt)}
                       </div>
@@ -2556,73 +2594,155 @@ export default function BookingManager({
                       </div>
                     </td>
 
-                    {/* 5. Details & Quick Actions */}
-                    <td className="py-4 pl-3 pr-4 text-right whitespace-nowrap align-middle" onClick={e => e.stopPropagation()}>
-                      <div className="inline-flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setInvoiceModalBooking(booking)}
-                          title="View or Print Invoice"
-                          aria-label="Open booking invoice"
-                          className="h-8 px-2.5 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-[#0F766E] text-slate-800 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
-                        >
-                          <Icons.FileText className="h-3.5 w-3.5 text-[#0F766E]" />
-                          <span>Invoice</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={openDetails}
-                          aria-label="Open booking details"
-                          className="h-8 px-2.5 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-800 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          Details
-                        </button>
+                    {/* 7. Actions: 3 Icon-Only Buttons with Tooltips (Details | Invoice | Edit) + ... Overflow */}
+                    <td className="py-3.5 pl-2.5 pr-4 text-right whitespace-nowrap align-middle" onClick={e => e.stopPropagation()}>
+                      <div className="inline-flex items-center justify-end gap-1 relative">
+                        {/* Details Icon Button */}
+                        <div className="relative group/tip">
+                          <button
+                            type="button"
+                            onClick={openDetails}
+                            aria-label="Details"
+                            title="Details"
+                            className="h-8 w-8 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-600 hover:text-slate-950 inline-flex items-center justify-center transition-colors cursor-pointer"
+                          >
+                            <Icons.Eye className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="pointer-events-none opacity-0 group-hover/tip:opacity-100 transition-opacity absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 rounded bg-slate-900 text-white text-[10.5px] font-semibold whitespace-nowrap z-30 shadow-sm">
+                            Details
+                          </span>
+                        </div>
+
+                        {/* Invoice Icon Button */}
+                        <div className="relative group/tip">
+                          <button
+                            type="button"
+                            onClick={() => setInvoiceModalBooking(booking)}
+                            aria-label="Invoice"
+                            title="Invoice"
+                            className="h-8 w-8 rounded-[6px] border border-slate-200 bg-white hover:bg-[#F0FDFA] hover:border-[#0F766E] text-[#0F766E] inline-flex items-center justify-center transition-colors cursor-pointer"
+                          >
+                            <Icons.FileText className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="pointer-events-none opacity-0 group-hover/tip:opacity-100 transition-opacity absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 rounded bg-slate-900 text-white text-[10.5px] font-semibold whitespace-nowrap z-30 shadow-sm">
+                            Invoice
+                          </span>
+                        </div>
+
+                        {/* Edit Booking Icon Button */}
                         {canWriteOrBook && (
-                          <>
+                          <div className="relative group/tip">
                             <button
                               type="button"
                               onClick={() => openBookingModal(booking, { edit: true })}
-                              title="Edit Booking"
                               aria-label="Edit Booking"
-                              className="h-8 w-8 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-600 hover:text-slate-950 inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                              title="Edit Booking"
+                              className="h-8 w-8 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-600 hover:text-slate-950 inline-flex items-center justify-center transition-colors cursor-pointer"
                             >
                               <Icons.Pencil className="h-3.5 w-3.5" />
                             </button>
+                            <span className="pointer-events-none opacity-0 group-hover/tip:opacity-100 transition-opacity absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 rounded bg-slate-900 text-white text-[10.5px] font-semibold whitespace-nowrap z-30 shadow-sm">
+                              Edit Booking
+                            </span>
+                          </div>
+                        )}
+
+                        {/* More Actions (...) Dropdown: Write Band, Reschedule, Delete */}
+                        {hasMoreActions && (
+                          <div className="relative">
                             <button
                               type="button"
-                              onClick={() => openBookingModal(booking, { edit: true, focusDate: true })}
-                              title="Reschedule Date"
-                              aria-label="Reschedule Date"
-                              className="h-8 w-8 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-600 hover:text-slate-950 inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenActionMenuId((prev) => (prev === booking.id ? null : booking.id));
+                              }}
+                              aria-label="More booking actions"
+                              aria-expanded={isMenuOpen}
+                              title="More actions"
+                              className={cn(
+                                'h-8 w-8 rounded-[6px] border inline-flex items-center justify-center transition-colors cursor-pointer',
+                                isMenuOpen
+                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  : 'border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-600 hover:text-slate-950'
+                              )}
                             >
-                              <Icons.CalendarClock className="h-3.5 w-3.5" />
+                              <Icons.MoreHorizontal className="h-3.5 w-3.5" />
                             </button>
-                            {canWrite && (
-                              <button
-                                type="button"
-                                onClick={() => handleDirectNfcWrite(booking)}
-                                className="h-8 px-2.5 rounded-[6px] bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+
+                            {isMenuOpen && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className={cn(
+                                  'absolute right-0 w-44 rounded-xl bg-white border border-slate-200 shadow-lg py-1.5 z-40 text-left',
+                                  openMenuUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                                )}
                               >
-                                Write Band
-                              </button>
+                                {canWriteOrBook && canWrite && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenActionMenuId(null);
+                                      handleDirectNfcWrite(booking);
+                                    }}
+                                    className="w-full px-3 py-2 text-xs font-semibold text-[#0F766E] hover:bg-[#F0FDFA] flex items-center gap-2 cursor-pointer transition-colors"
+                                  >
+                                    <Icons.Radio className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Write Band</span>
+                                  </button>
+                                )}
+
+                                {!canWrite && !isCancelled && firstWrittenSlot && canRedeemHere && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenActionMenuId(null);
+                                      setReaderModalState({
+                                        booking,
+                                        slotIndex: firstWrittenSlot.slotIndex,
+                                        suffix: firstWrittenSlot.suffix,
+                                        uid: firstWrittenSlot.uid,
+                                      });
+                                    }}
+                                    className="w-full px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 cursor-pointer transition-colors"
+                                  >
+                                    <Icons.CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Redeem Band</span>
+                                  </button>
+                                )}
+
+                                {canWriteOrBook && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenActionMenuId(null);
+                                      openBookingModal(booking, { edit: true, focusDate: true });
+                                    }}
+                                    className="w-full px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer transition-colors"
+                                  >
+                                    <Icons.CalendarClock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                    <span>Reschedule</span>
+                                  </button>
+                                )}
+
+                                {allowDirectDelete && (
+                                  <>
+                                    <div className="my-1 border-t border-slate-100" />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenActionMenuId(null);
+                                        setDeleteConfirmBooking(booking);
+                                      }}
+                                      className="w-full px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer transition-colors"
+                                    >
+                                      <Icons.Trash2 className="h-3.5 w-3.5 shrink-0" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
                             )}
-                          </>
-                        )}
-                        {!canWrite && !isCancelled && firstWrittenSlot && canRedeemHere && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReaderModalState({
-                                booking,
-                                slotIndex: firstWrittenSlot.slotIndex,
-                                suffix: firstWrittenSlot.suffix,
-                                uid: firstWrittenSlot.uid,
-                              })
-                            }
-                            className="h-8 px-2.5 rounded-[6px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            Redeem
-                          </button>
+                          </div>
                         )}
                       </div>
                     </td>
@@ -2632,7 +2752,7 @@ export default function BookingManager({
 
                 {filteredBookings.length === 0 && (
                   <tr>
-                    <td colSpan={canWriteOrBook ? 6 : 5} className="p-10 text-center space-y-3">
+                    <td colSpan={canWriteOrBook ? 8 : 7} className="p-10 text-center space-y-3">
                       <p className="text-slate-500 text-sm font-medium">
                         No bookings match the current filter.
                       </p>
@@ -3310,6 +3430,63 @@ export default function BookingManager({
         onClose={() => setInvoiceModalBooking(null)}
         canManage={canWriteOrBook || resolvedRole === 'accounting'}
       />
+
+      {/* Inline Delete Booking Confirmation Modal */}
+      {deleteConfirmBooking && (
+        <div
+          className="fixed inset-0 z-[230] bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !isDeletingBooking && setDeleteConfirmBooking(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                <Icons.Trash2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-950">Delete Booking?</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Are you sure you want to permanently remove booking{' '}
+                  <strong className="font-mono text-slate-900">
+                    #{deleteConfirmBooking.id.slice(-6).toUpperCase()}
+                  </strong>{' '}
+                  for <strong className="text-slate-900">{deleteConfirmBooking.customerData?.fullName || 'Guest'}</strong>?
+                  This action cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingBooking}
+                onClick={() => setDeleteConfirmBooking(null)}
+                className="h-9 px-4 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingBooking}
+                onClick={async () => {
+                  setIsDeletingBooking(true);
+                  try {
+                    await handleDeleteBooking(deleteConfirmBooking.id);
+                    setDeleteConfirmBooking(null);
+                  } finally {
+                    setIsDeletingBooking(false);
+                  }
+                }}
+                className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingBooking && <Icons.Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Delete Booking</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

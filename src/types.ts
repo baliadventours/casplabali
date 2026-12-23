@@ -361,6 +361,7 @@ export interface Booking {
   agentId?: string | null; // Linked Agent ID from agents/users collection
   agentName?: string | null; // Name of the referring agent
   agentAgencyName?: string | null; // Agency / company name of the referring agent
+  agentBookingId?: string; // Optional external booking/voucher reference provided by the agent
   agentReferralLocked?: boolean; // True when locked to guest's original referring agent (cannot be changed/removed)
   originalReferringBookingId?: string; // Original booking ID that established this guest's referring agent
   isExtraOnLocationBooking?: boolean; // True when created on location as an extra booking/POS purchase for an existing guest
@@ -705,7 +706,23 @@ export interface SiteSettings {
   currency: string;
   language?: string;
   companyLegalName?: string;
+  companyTagline?: string;
+  companyWebsite?: string;
+  companyCity?: string;
+  companyCountry?: string;
+  billingEmail?: string;
+  invoiceLogoURL?: string;
   taxId?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankAccountHolder?: string;
+  bankBranch?: string;
+  swiftCode?: string;
+  invoicePrefix?: string;
+  invoicePaymentTermsDays?: number;
+  invoiceFooterNote?: string;
+  invoiceSignatureName?: string;
+  invoiceSignatureTitle?: string;
   defaultPaymentMethod?: string;
   enabledPaymentMethods?: string[];
   otaChannels?: Array<{

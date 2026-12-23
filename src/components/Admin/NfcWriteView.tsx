@@ -26,10 +26,12 @@ import {
   ScanLine,
   Search,
   Ship,
+  SkipForward,
   Ticket,
   Usb,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { db, auth } from '../../lib/firebase';
 import { BookedLineItem, Booking } from '../../types';
@@ -136,12 +138,17 @@ export default function NfcWriteView({
 
   // Booking List filters & sorting (Sort by Day & NFC Status)
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending_nfc' | 'complete_nfc'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending_nfc' | 'partial_nfc' | 'complete_nfc'>('all');
   const [dayFilter, setDayFilter] = useState<string>('all');
-  const [sortMode, setSortMode] = useState<'day_desc' | 'day_asc' | 'nfc_pending_first'>('day_desc');
+  const [sortMode, setSortMode] = useState<'day_desc' | 'day_asc' | 'nfc_pending_first'>('nfc_pending_first');
   const [selectedBookingId, setSelectedBookingId] = useState<string>(initialBookingId || '');
   const [activeSlotIndex, setActiveSlotIndex] = useState<number>(initialSlotIndex || 1);
   const [lockerInput, setLockerInput] = useState('');
+
+  // Mass Write Queue Selection & Sequential Batch Runner
+  const [checkedBookingIds, setCheckedBookingIds] = useState<string[]>([]);
+  const [massWriteQueue, setMassWriteQueue] = useState<string[]>([]);
+  const [massWriteIndex, setMassWriteIndex] = useState<number>(0);
 
   // Cashless Coins & Optional Extras for Selected Person
   const [productSearch, setProductSearch] = useState('');
@@ -222,14 +229,21 @@ export default function NfcWriteView({
 
   const statusCounts = useMemo(() => {
     let notWritten = 0;
+    let partial = 0;
     let written = 0;
     for (const item of activeBookingsWithSummary) {
       if (item.summary.written >= item.summary.required) written += 1;
-      else notWritten += 1;
+      else if (item.summary.written > 0) {
+        partial += 1;
+        notWritten += 1;
+      } else {
+        notWritten += 1;
+      }
     }
     return {
       all: activeBookingsWithSummary.length,
       notWritten,
+      partial,
       written,
     };
   }, [activeBookingsWithSummary]);
@@ -250,7 +264,8 @@ export default function NfcWriteView({
     const q = searchQuery.trim().toLowerCase();
     const list = activeBookingsWithSummary
       .filter(({ summary }) => {
-        if (statusFilter === 'pending_nfc') return summary.written < summary.required;
+        if (statusFilter === 'pending_nfc') return summary.written === 0;
+        if (statusFilter === 'partial_nfc') return summary.written > 0 && summary.written < summary.required;
         if (statusFilter === 'complete_nfc') return summary.written >= summary.required;
         return true;
       })
@@ -262,6 +277,9 @@ export default function NfcWriteView({
         if (!q) return true;
         return (
           booking.id.toLowerCase().includes(q) ||
+          (booking.agentBookingId || '').toLowerCase().includes(q) ||
+          (booking.agentName || '').toLowerCase().includes(q) ||
+          (booking.bookingSource || '').toLowerCase().includes(q) ||
           (booking.customerData?.fullName || '').toLowerCase().includes(q) ||
           (booking.customerData?.phone || '').toLowerCase().includes(q) ||
           (booking.tourTitle || '').toLowerCase().includes(q) ||
@@ -288,6 +306,83 @@ export default function NfcWriteView({
       return cmp !== 0 ? cmp : aDone - bDone;
     });
   }, [activeBookingsWithSummary, searchQuery, statusFilter, dayFilter, sortMode]);
+
+  const unwrittenMatchingIds = useMemo(
+    () =>
+      matchingBookings
+        .filter(({ summary }) => summary.written < summary.required)
+        .map(({ booking }) => booking.id),
+    [matchingBookings]
+  );
+
+  const selectedUnwrittenIds = useMemo(
+    () => checkedBookingIds.filter((id) => unwrittenMatchingIds.includes(id)),
+    [checkedBookingIds, unwrittenMatchingIds]
+  );
+
+  const startMassWrite = (bookingIds: string[]) => {
+    const queue = bookingIds.filter((id) => {
+      const entry = activeBookingsWithSummary.find((x) => x.booking.id === id);
+      return entry && entry.summary.written < entry.summary.required;
+    });
+    if (queue.length === 0) {
+      setFeedback({
+        type: 'info',
+        title: 'Nothing to Mass Write',
+        message: 'All selected bookings already have their wristbands written.',
+      });
+      return;
+    }
+    setMassWriteQueue(queue);
+    setMassWriteIndex(0);
+    setSelectedBookingId(queue[0]);
+    setWrittenSuccess(null);
+    setFeedback({
+      type: 'info',
+      title: `Mass Write Started (${queue.length} booking${queue.length === 1 ? '' : 's'})`,
+      message: 'Tap, scan, or pick a ready band for each guest. The queue advances automatically.',
+    });
+  };
+
+  const exitMassWrite = () => {
+    setMassWriteQueue([]);
+    setMassWriteIndex(0);
+    setSelectedBookingId('');
+    setWrittenSuccess(null);
+    setFeedback(null);
+  };
+
+  const skipMassWriteBooking = () => {
+    if (massWriteQueue.length === 0) return;
+    const nextIdx = massWriteIndex + 1;
+    if (nextIdx < massWriteQueue.length) {
+      setMassWriteIndex(nextIdx);
+      setSelectedBookingId(massWriteQueue[nextIdx]);
+      setWrittenSuccess(null);
+      setBandIdInput('');
+      setFeedback({
+        type: 'info',
+        title: `Moved to Booking ${nextIdx + 1} of ${massWriteQueue.length}`,
+        message: 'Ready to write next booking wristbands.',
+      });
+    } else {
+      exitMassWrite();
+    }
+  };
+
+  const fillNextReadyStockBand = () => {
+    const nextReady = stockOptions.find((o) => !o.activeOn && !o.needsClear);
+    if (!nextReady) {
+      setFeedback({
+        type: 'warning',
+        title: 'No Ready Stock Bands Available',
+        message: 'Register new bands in Band Stock or scan a physical wristband directly.',
+      });
+      return;
+    }
+    setBandIdInput(nextReady.band.bandId);
+    bandInputRef.current?.focus();
+  };
 
   const selectedBooking = useMemo(
     () => bookings.find((b) => b.id === selectedBookingId) || null,
@@ -1157,7 +1252,26 @@ export default function NfcWriteView({
         bandInputRef.current?.focus();
       }, 80);
     } else {
-      // Single band or final band written: show brief confirmation and auto-close
+      // Final band of current booking written
+      if (massWriteQueue.length > 0 && massWriteIndex + 1 < massWriteQueue.length) {
+        const nextIdx = massWriteIndex + 1;
+        const nextBookingId = massWriteQueue[nextIdx];
+        const nextEntry = bookings.find((b) => b.id === nextBookingId);
+        setMassWriteIndex(nextIdx);
+        setSelectedBookingId(nextBookingId);
+        setWrittenSuccess(null);
+        setFeedback({
+          type: 'success',
+          title: `Completed ${selectedBooking.customerData.fullName} · Moving to Booking ${nextIdx + 1} of ${massWriteQueue.length}`,
+          message: `Ready to write wristband for ${nextEntry?.customerData?.fullName || `#${nextBookingId.slice(-6).toUpperCase()}`}.`,
+        });
+        setTimeout(() => {
+          bandInputRef.current?.focus();
+        }, 120);
+        return;
+      }
+
+      const wasMassWriteBatch = massWriteQueue.length > 0;
       setWrittenSuccess({
         bandId: canonicalUid,
         bandCode: currentSlot.bandCode,
@@ -1177,18 +1291,23 @@ export default function NfcWriteView({
       });
       setFeedback({
         type: 'success',
-        title: `Band Saved (${totalWrittenAfter}/${nfcSummary.required}) — ${currentSlot.label}`,
-        message: onClose ? 'All bands written. Closing automatically...' : 'All bands written. Returning to list...',
+        title: wasMassWriteBatch
+          ? `Mass Write Complete (${massWriteQueue.length} booking${massWriteQueue.length === 1 ? '' : 's'})`
+          : `Band Saved (${totalWrittenAfter}/${nfcSummary.required}) — ${currentSlot.label}`,
+        message: onClose ? 'All bands written. Closing automatically...' : 'All bands written. Returning to Write Band list...',
       });
       setTimeout(() => {
         if (onClose) {
           onClose();
         } else {
+          setMassWriteQueue([]);
+          setMassWriteIndex(0);
+          setCheckedBookingIds([]);
           setSelectedBookingId('');
           setWrittenSuccess(null);
           setFeedback(null);
         }
-      }, 650);
+      }, 800);
     }
   };
 
@@ -1362,7 +1481,7 @@ export default function NfcWriteView({
   };
 
   return (
-    <div className={cn('mx-auto space-y-3 tabular-nums', focusedBookingOnly ? 'w-full' : 'max-w-4xl')}>
+    <div className={cn('mx-auto space-y-3 tabular-nums', focusedBookingOnly ? 'w-full' : 'max-w-6xl')}>
       {/* Compact Inline Feedback Banner */}
       {feedback && (
         <div
@@ -1405,7 +1524,7 @@ export default function NfcWriteView({
         </div>
       )}
 
-      {/* Brief Auto-Closing Success Strip (only visible during the 650ms close transition) */}
+      {/* Brief Auto-Closing Success Strip (only visible during the transition) */}
       {writtenSuccess && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1465,31 +1584,52 @@ export default function NfcWriteView({
         </div>
       )}
 
-      {/* ==================== VIEW 1: BOOKING LIST (STANDALONE WRITE NFC) ==================== */}
+      {/* ==================== VIEW 1: WRITE BAND BOOKING TABLE ==================== */}
       {!selectedBooking ? (
-        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
+          {/* Header & Mass Write Action */}
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold tracking-tight text-slate-950">Write NFC Bands</h2>
+              <h2 className="text-lg font-bold tracking-tight text-slate-950">Write Band</h2>
               <p className="text-xs font-medium text-slate-500 mt-0.5">
                 {statusCounts.notWritten > 0
-                  ? `${statusCounts.notWritten} booking${statusCounts.notWritten === 1 ? '' : 's'} waiting for wristbands`
+                  ? `${statusCounts.notWritten} booking${statusCounts.notWritten === 1 ? '' : 's'} pending wristband encoding`
                   : 'All active bookings have wristbands written'}
               </p>
             </div>
-            {bandIdInput.trim() && (
-              <span className="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-xs font-mono font-bold text-slate-950 shrink-0">
-                Band: {bandIdInput.trim()}
-              </span>
-            )}
+            <div className="flex items-center gap-2 shrink-0">
+              {bandIdInput.trim() && (
+                <span className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono font-bold text-slate-950 shrink-0">
+                  Band: {bandIdInput.trim()}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={unwrittenMatchingIds.length === 0}
+                onClick={() =>
+                  startMassWrite(
+                    selectedUnwrittenIds.length > 0 ? selectedUnwrittenIds : unwrittenMatchingIds
+                  )
+                }
+                className="h-9 px-4 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span>
+                  {selectedUnwrittenIds.length > 0
+                    ? `Mass Write (${selectedUnwrittenIds.length})`
+                    : `Mass Write (${unwrittenMatchingIds.length})`}
+                </span>
+              </button>
+            </div>
           </div>
 
-          {/* Swiss Hairline Tabs + Filter Bar */}
+          {/* Filter Tabs + Search Bar */}
           <div className="px-5 pt-3 pb-3 border-b border-slate-200 space-y-3 bg-white">
             <div className="flex items-center gap-6 border-b border-slate-100 text-xs overflow-x-auto">
               {[
                 { id: 'all' as const, label: `All (${statusCounts.all})` },
-                { id: 'pending_nfc' as const, label: `Unwritten (${statusCounts.notWritten})` },
+                { id: 'pending_nfc' as const, label: `Unwritten (${statusCounts.notWritten - statusCounts.partial})` },
+                { id: 'partial_nfc' as const, label: `Partial (${statusCounts.partial})` },
                 { id: 'complete_nfc' as const, label: `Written (${statusCounts.written})` },
               ].map((tab) => (
                 <button
@@ -1515,7 +1655,7 @@ export default function NfcWriteView({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search guest, tour, or #ID..."
+                  placeholder="Search #ID, agent, or guest name..."
                   className="w-full h-10 bg-white border border-slate-200 rounded-lg pl-9 pr-3 text-sm font-medium text-slate-950 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
                 />
               </div>
@@ -1541,106 +1681,330 @@ export default function NfcWriteView({
                 onChange={(e) => setSortMode(e.target.value as any)}
                 className="sm:col-span-3 h-10 bg-white border border-slate-200 rounded-lg px-3 text-xs font-semibold text-slate-800 outline-none focus:border-[#0F766E] cursor-pointer"
               >
+                <option value="nfc_pending_first">Unwritten First</option>
                 <option value="day_desc">Newest First</option>
                 <option value="day_asc">Oldest First</option>
-                <option value="nfc_pending_first">Unwritten First</option>
               </select>
             </div>
           </div>
 
-          {/* Flat Hairline Rows */}
+          {/* Exact-Column Write Band Table: ID | Agent | Guest | No of Guest/Band | Status | Action */}
           {matchingBookings.length === 0 ? (
-            <div className="py-10 px-5 text-center text-sm font-medium text-slate-500">
+            <div className="py-12 px-5 text-center text-sm font-medium text-slate-500">
               No bookings match this filter.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
-              {matchingBookings.map(({ booking: b, summary: sum }, idx) => {
-                const currentDay = (b.date || '').slice(0, 10);
-                const prevDay =
-                  idx > 0 ? (matchingBookings[idx - 1].booking.date || '').slice(0, 10) : '';
-                const showDayHeader = currentDay && currentDay !== prevDay;
-                const isWritten = sum.written >= sum.required;
+            <>
+              {/* Desktop Zero-Scroll Table */}
+              <table className="hidden md:table w-full table-fixed border-collapse text-left bg-white tabular-nums">
+                <thead>
+                  <tr className="bg-slate-50/80 text-slate-500 border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider">
+                    <th className="py-3 pl-4 pr-2 text-center w-[40px]">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all unwritten bookings for mass write"
+                        disabled={unwrittenMatchingIds.length === 0}
+                        checked={
+                          unwrittenMatchingIds.length > 0 &&
+                          unwrittenMatchingIds.every((id) => checkedBookingIds.includes(id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setCheckedBookingIds(unwrittenMatchingIds);
+                          } else {
+                            setCheckedBookingIds([]);
+                          }
+                        }}
+                        className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer h-4 w-4 disabled:opacity-40"
+                      />
+                    </th>
+                    <th className="py-3 px-3 w-[112px]">ID</th>
+                    <th className="py-3 px-3 w-[18%]">Agent</th>
+                    <th className="py-3 px-3">Guest</th>
+                    <th className="py-3 px-3 w-[148px]">No of Guest/Band</th>
+                    <th className="py-3 px-3 w-[144px]">Status</th>
+                    <th className="py-3 pl-3 pr-5 text-right w-[204px]">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {matchingBookings.map(({ booking: b, summary: sum }) => {
+                    const isWritten = sum.written >= sum.required;
+                    const isPartial = sum.written > 0 && sum.written < sum.required;
+                    const isChecked = checkedBookingIds.includes(b.id);
+                    const totalGuests =
+                      Math.max(
+                        1,
+                        Number(b.participants?.adults || 0) + Number(b.participants?.children || 0)
+                      ) || sum.required;
+                    const agentDisplay =
+                      b.agentName && !b.isWalkIn
+                        ? b.agentName
+                        : b.isWalkIn
+                        ? 'Walk-In'
+                        : b.bookingSource || 'Direct';
+                    const statusText = isWritten
+                      ? 'Written'
+                      : isPartial
+                      ? `${sum.written} of ${sum.required} written`
+                      : 'Unwritten';
 
-                return (
-                  <React.Fragment key={b.id}>
-                    {showDayHeader && (
-                      <div className="bg-slate-50 px-5 py-1.5 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                        {currentDay}
-                      </div>
-                    )}
-                    <div
-                      onClick={() => {
-                        setSelectedBookingId(b.id);
-                        setWrittenSuccess(null);
-                        setFeedback(null);
-                      }}
-                      className="px-5 py-3.5 hover:bg-slate-50 flex items-center justify-between gap-4 transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-bold text-slate-950 truncate">
+                    return (
+                      <tr
+                        key={b.id}
+                        className={cn(
+                          'hover:bg-slate-50/70 transition-colors',
+                          isChecked && 'bg-[#F0FDFA]/50'
+                        )}
+                      >
+                        <td className="py-3.5 pl-4 pr-2 text-center align-middle">
+                          <input
+                            type="checkbox"
+                            disabled={isWritten}
+                            checked={isChecked}
+                            aria-label={`Select booking ${b.id.slice(-6).toUpperCase()}`}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setCheckedBookingIds((prev) =>
+                                  prev.includes(b.id) ? prev : [...prev, b.id]
+                                );
+                              } else {
+                                setCheckedBookingIds((prev) => prev.filter((id) => id !== b.id));
+                              }
+                            }}
+                            className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E] cursor-pointer h-4 w-4 disabled:opacity-30"
+                          />
+                        </td>
+
+                        {/* ID */}
+                        <td className="py-3.5 px-3 align-middle min-w-0">
+                          <div className="font-mono text-xs font-bold text-slate-950 truncate">
+                            #{b.id.slice(-6).toUpperCase()}
+                          </div>
+                          {b.agentBookingId && (
+                            <div className="font-mono text-[11px] text-slate-500 truncate mt-0.5">
+                              {b.agentBookingId}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Agent */}
+                        <td className="py-3.5 px-3 align-middle min-w-0">
+                          <div className="text-[13px] font-medium text-slate-800 truncate">
+                            {agentDisplay}
+                          </div>
+                        </td>
+
+                        {/* Guest */}
+                        <td className="py-3.5 px-3 align-middle min-w-0">
+                          <div className="text-[13.5px] font-semibold text-slate-950 truncate">
                             {b.customerData?.fullName || 'Guest'}
+                          </div>
+                          <div className="text-xs text-slate-500 truncate mt-0.5">
+                            {b.date || '—'}
+                          </div>
+                        </td>
+
+                        {/* No of Guest/Band */}
+                        <td className="py-3.5 px-3 align-middle whitespace-nowrap">
+                          <span className="text-[13px] font-semibold text-slate-900">
+                            {totalGuests} {totalGuests === 1 ? 'Guest' : 'Guests'} / {sum.required}{' '}
+                            {sum.required === 1 ? 'Band' : 'Bands'}
                           </span>
-                          <span className="font-mono text-xs text-slate-500 shrink-0">
+                        </td>
+
+                        {/* Status: Written / Unwritten / X of Y written */}
+                        <td className="py-3.5 px-3 align-middle whitespace-nowrap">
+                          <span
+                            className={cn(
+                              'text-xs font-bold',
+                              isWritten
+                                ? 'text-emerald-700'
+                                : isPartial
+                                ? 'text-[#0F766E]'
+                                : 'text-amber-700'
+                            )}
+                          >
+                            {statusText}
+                          </span>
+                        </td>
+
+                        {/* Action: Write Band | Mass Write */}
+                        <td className="py-3.5 pl-3 pr-5 text-right align-middle whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMassWriteQueue([]);
+                                setMassWriteIndex(0);
+                                setSelectedBookingId(b.id);
+                                setWrittenSuccess(null);
+                                setFeedback(null);
+                              }}
+                              className={cn(
+                                'h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                                isWritten
+                                  ? 'bg-white border border-slate-200 text-slate-800 hover:bg-slate-50'
+                                  : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                              )}
+                            >
+                              <Radio className="h-3.5 w-3.5" />
+                              <span>{isWritten ? 'Manage' : 'Write Band'}</span>
+                            </button>
+
+                            {!isWritten && sum.required - sum.written > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => startMassWrite([b.id])}
+                                title="Write all bands for this booking sequentially"
+                                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-[#F0FDFA] hover:border-[#0F766E] text-slate-800 hover:text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Zap className="h-3 w-3" />
+                                <span>Mass</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {/* Mobile Compact Cards */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {matchingBookings.map(({ booking: b, summary: sum }) => {
+                  const isWritten = sum.written >= sum.required;
+                  const isPartial = sum.written > 0 && sum.written < sum.required;
+                  const totalGuests =
+                    Math.max(
+                      1,
+                      Number(b.participants?.adults || 0) + Number(b.participants?.children || 0)
+                    ) || sum.required;
+                  const agentDisplay =
+                    b.agentName && !b.isWalkIn
+                      ? b.agentName
+                      : b.isWalkIn
+                      ? 'Walk-In'
+                      : b.bookingSource || 'Direct';
+                  const statusText = isWritten
+                    ? 'Written'
+                    : isPartial
+                    ? `${sum.written} of ${sum.required} written`
+                    : 'Unwritten';
+
+                  return (
+                    <div key={b.id} className="p-4 flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-slate-700">
                             #{b.id.slice(-6).toUpperCase()}
                           </span>
+                          <span className="text-xs text-slate-500 truncate">{agentDisplay}</span>
                         </div>
-                        <p className="text-xs text-slate-600 truncate mt-0.5">{b.tourTitle}</p>
+                        <p className="text-sm font-bold text-slate-950 truncate">
+                          {b.customerData?.fullName || 'Guest'}
+                        </p>
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-slate-600">
+                            {totalGuests}G / {sum.required}B
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span
+                            className={cn(
+                              'font-bold',
+                              isWritten
+                                ? 'text-emerald-700'
+                                : isPartial
+                                ? 'text-[#0F766E]'
+                                : 'text-amber-700'
+                            )}
+                          >
+                            {statusText}
+                          </span>
+                        </div>
                       </div>
-
-                      <div className="flex items-center gap-3 shrink-0">
-                        <span
-                          className={cn(
-                            'text-xs font-bold tabular-nums',
-                            isWritten
-                              ? 'text-emerald-700'
-                              : sum.written > 0
-                              ? 'text-red-600'
-                              : 'text-[#0F766E]'
-                          )}
-                        >
-                          {isWritten
-                            ? `Written ${sum.written}/${sum.required}`
-                            : sum.written > 0
-                            ? `${sum.written}/${sum.required} Written`
-                            : `Unwritten 0/${sum.required}`}
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedBookingId(b.id);
-                            setWrittenSuccess(null);
-                            setFeedback(null);
-                          }}
-                          className={cn(
-                            'min-h-[38px] px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors',
-                            isWritten
-                              ? 'bg-white border border-slate-200 text-slate-900 hover:bg-slate-100'
-                              : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
-                          )}
-                        >
-                          <span>{isWritten ? 'Manage' : 'Write'}</span>
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMassWriteQueue([]);
+                          setMassWriteIndex(0);
+                          setSelectedBookingId(b.id);
+                          setWrittenSuccess(null);
+                          setFeedback(null);
+                        }}
+                        className={cn(
+                          'h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer',
+                          isWritten
+                            ? 'bg-white border border-slate-200 text-slate-900'
+                            : 'bg-[#0F766E] text-white'
+                        )}
+                      >
+                        <span>{isWritten ? 'Manage' : 'Write Band'}</span>
+                      </button>
                     </div>
-                  </React.Fragment>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            </>
           )}
         </section>
       ) : (
         /* ==================== VIEW 2: ZERO-SCROLL SWISS POS WRITER ==================== */
         <div className="space-y-3">
+          {/* Active Mass Write Queue Progress Bar */}
+          {massWriteQueue.length > 0 && (
+            <div className="rounded-xl border border-[#99F6E4] bg-[#F0FDFA] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                  <Zap className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#115E59] uppercase tracking-wider">
+                    Mass Write Queue · Booking {massWriteIndex + 1} of {massWriteQueue.length}
+                  </p>
+                  <p className="text-xs text-slate-700 truncate">
+                    Auto-advances every unwritten band and moves straight to the next booking.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {stockOptions.some((o) => !o.activeOn && !o.needsClear) && (
+                  <button
+                    type="button"
+                    onClick={fillNextReadyStockBand}
+                    className="h-8 px-3 rounded-lg bg-white border border-[#99F6E4] hover:bg-teal-50 text-[#0F766E] text-xs font-bold cursor-pointer"
+                  >
+                    Auto-Fill Next Band
+                  </button>
+                )}
+                {massWriteIndex + 1 < massWriteQueue.length && (
+                  <button
+                    type="button"
+                    onClick={skipMassWriteBooking}
+                    className="h-8 px-3 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Skip Booking</span>
+                    <SkipForward className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={exitMassWrite}
+                  className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Exit Mass Write
+                </button>
+              </div>
+            </div>
+          )}
+
           {!focusedBookingOnly && (
             <div>
               <button
                 type="button"
                 onClick={() => {
+                  setMassWriteQueue([]);
+                  setMassWriteIndex(0);
                   setSelectedBookingId('');
                   setWrittenSuccess(null);
                   setFeedback(null);
@@ -1648,7 +2012,7 @@ export default function NfcWriteView({
                 className="rounded-lg bg-white border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>Back to Bookings</span>
+                <span>Back to Write Band List</span>
               </button>
             </div>
           )}

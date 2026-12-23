@@ -6715,7 +6715,7 @@ export default function Admin() {
     if (activeMenu === 'nfc-station' || activeMenu === 'nfc-read') {
       return 'Band Scanner';
     }
-    if (activeMenu === 'nfc-bands' || activeMenu === 'nfc-activity') {
+    if (activeMenu === 'nfc-bands' || activeMenu === 'nfc-write' || activeMenu === 'nfc-activity') {
       return 'Wristband';
     }
     if (activeMenu === 'agents' || activeMenu === 'payouts') return 'Agent';
@@ -9770,9 +9770,10 @@ export default function Admin() {
               tabs: Array<{ id: MenuId; label: string; badge?: number }>;
             }> = [
               {
-                match: ['nfc-bands', 'nfc-activity'],
+                match: ['nfc-bands', 'nfc-write', 'nfc-activity'],
                 tabs: [
-                  { id: 'nfc-bands', label: 'Wristband Management' },
+                  { id: 'nfc-bands', label: 'Band Stock' },
+                  { id: 'nfc-write', label: 'Write Band' },
                   { id: 'nfc-activity', label: 'Wristband Log' },
                 ],
               },
@@ -9893,6 +9894,7 @@ export default function Admin() {
             const isWristbandGroup = activeGroup.match.includes('nfc-bands');
             const showAddBandBtn =
               isWristbandGroup &&
+              activeMenu === 'nfc-bands' &&
               canRegisterPhysicalBand(
                 effectiveRole,
                 effectiveRole ? undefined : currentUserProfile?.email
@@ -9928,7 +9930,13 @@ export default function Admin() {
                       <button
                         key={tab.id}
                         type="button"
-                        onClick={() => setActiveMenu(tab.id)}
+                        onClick={() => {
+                          if (tab.id === 'nfc-write') {
+                            setNfcTargetBookingId('');
+                            setNfcTargetSlotIndex(undefined);
+                          }
+                          setActiveMenu(tab.id);
+                        }}
                         className={cn(
                           'inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0',
                           isWristbandGroup
