@@ -143,7 +143,7 @@
         "email": { "type": "string" },
         "displayName": { "type": "string" },
         "photoURL": { "type": "string" },
-        "role": { "type": "string", "enum": ["boss", "superadmin", "manager", "reservation", "counter", "boat_staff", "tour_staff", "watersport_staff", "fnb_staff", "package_staff", "field", "operator", "accounting", "tour_operation", "band_admin", "admin", "customer", "supplier", "agent"] },
+        "role": { "type": "string", "enum": ["boss", "superadmin", "manager", "reservation", "ticketing_staff", "counter", "boat_staff", "tour_staff", "watersport_staff", "fnb_staff", "package_staff", "field", "operator", "accounting", "tour_operation", "band_admin", "admin", "customer", "supplier", "agent"] },
         "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
         "commissionRate": { "type": "number" },
         "discountRate": { "type": "number" },

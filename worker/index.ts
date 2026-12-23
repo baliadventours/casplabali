@@ -62,12 +62,20 @@ const STAFF_ROLES = new Set([
   'superadmin',
   'manager',
   'reservation',
+  'ticketing_staff',
+  'ticketing',
+  'ticketing staff',
   'boat_staff',
   'watersport_staff',
   'fnb_staff',
   'tour_staff',
+  'package_staff',
   'accounting',
   'counter',
+  'field',
+  'operator',
+  'tour_operation',
+  'band_admin',
 ]);
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
