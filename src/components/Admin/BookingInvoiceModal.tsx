@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   Check,
@@ -51,6 +52,7 @@ export default function BookingInvoiceModal({
   const [payMethod, setPayMethod] = useState('Bank Transfer (BCA)');
   const [payRef, setPayRef] = useState('');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
 
   const effectiveBooking = useMemo<Booking | null>(() => {
     if (!booking) return null;
@@ -81,20 +83,22 @@ export default function BookingInvoiceModal({
     }
   }, [booking?.id]);
 
-  // Escape key closes modal; clean up print class if closed/unmounted
+  // Escape key closes modal; keep printing-invoice active while modal is open so native print & button print both isolate the invoice cleanly
   useEffect(() => {
     if (!booking) return;
+    document.body.classList.add('printing-invoice');
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
-    const onAfterPrint = () => {
-      document.body.classList.remove('printing-invoice');
+    const onBeforePrint = () => {
+      document.body.classList.add('printing-invoice');
+      if (overlayRef.current) overlayRef.current.scrollTop = 0;
     };
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('afterprint', onAfterPrint);
+    window.addEventListener('beforeprint', onBeforePrint);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('afterprint', onAfterPrint);
+      window.removeEventListener('beforeprint', onBeforePrint);
       document.body.classList.remove('printing-invoice');
     };
   }, [booking, onClose]);
@@ -158,12 +162,13 @@ export default function BookingInvoiceModal({
 
   const handlePrintInvoice = () => {
     document.body.classList.add('printing-invoice');
-    window.setTimeout(() => {
-      window.print();
+    if (overlayRef.current) overlayRef.current.scrollTop = 0;
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    window.requestAnimationFrame(() => {
       window.setTimeout(() => {
-        document.body.classList.remove('printing-invoice');
-      }, 400);
-    }, 60);
+        window.print();
+      }, 60);
+    });
   };
 
   const handleEnsureInvoice = async () => {
@@ -280,15 +285,17 @@ export default function BookingInvoiceModal({
     ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
     : 'border-amber-300 bg-amber-50 text-amber-800';
 
-  return (
-    <div
-      className="invoice-print-overlay fixed inset-0 z-[220] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
-      onClick={onClose}
-    >
+  const modalNode = (
+    <div className="invoice-print-portal">
       <div
-        className="invoice-print-sheet w-full max-w-[790px] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto"
-        onClick={(e) => e.stopPropagation()}
+        ref={overlayRef}
+        className="invoice-print-overlay fixed inset-0 z-[220] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto print:static print:inset-auto print:block print:bg-white print:p-0 print:overflow-visible"
+        onClick={onClose}
       >
+        <div
+          className="invoice-print-sheet w-full max-w-[790px] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto print:max-w-none print:rounded-none print:border-0 print:shadow-none print:my-0 print:overflow-visible"
+          onClick={(e) => e.stopPropagation()}
+        >
         {/* Modal Chrome Toolbar (Hidden on Print) */}
         <div className="no-print px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-[#FAF9F6]">
           <div className="flex items-center gap-3 min-w-0">
@@ -326,7 +333,7 @@ export default function BookingInvoiceModal({
         </div>
 
         {/* Printable A4 Invoice Body */}
-        <div className="invoice-print-body p-6 sm:p-8 space-y-6 text-xs tabular-nums max-h-[78vh] overflow-y-auto bg-white">
+        <div className="invoice-print-body p-6 sm:p-8 space-y-6 print:p-0 print:space-y-4 text-xs tabular-nums max-h-[78vh] print:max-h-none overflow-y-auto print:overflow-visible bg-white">
           {/* Inline Feedback Notice (Hidden on Print) */}
           {notice && (
             <div
@@ -349,15 +356,15 @@ export default function BookingInvoiceModal({
           )}
 
           {/* Brand Top Accent Strip + Header */}
-          <div className="border-t-[3px] border-[#0F766E] pt-5 flex flex-col sm:flex-row sm:items-start justify-between gap-6 pb-5 border-b border-slate-200">
+          <div className="border-t-[3px] border-[#0F766E] pt-5 print:pt-4 flex flex-col sm:flex-row print:flex-row sm:items-start print:items-start justify-between gap-6 print:gap-5 pb-5 print:pb-4 border-b border-slate-200 invoice-avoid-break">
             {/* Company Identity + Dynamic Logo */}
-            <div className="space-y-2 max-w-md">
+            <div className="space-y-2 max-w-md print:max-w-[60%]">
               {companyLogo ? (
-                <div className="mb-2.5">
+                <div className="mb-2.5 print:mb-2">
                   <img
                     src={companyLogo}
                     alt={company.companyLegalName || company.siteName}
-                    className="max-h-14 max-w-[220px] w-auto object-contain object-left"
+                    className="max-h-14 print:max-h-12 max-w-[220px] w-auto object-contain object-left"
                   />
                 </div>
               ) : (
@@ -395,8 +402,8 @@ export default function BookingInvoiceModal({
             </div>
 
             {/* Right Invoice Title & Metadata */}
-            <div className="sm:text-right space-y-2 shrink-0">
-              <div className="flex sm:flex-col sm:items-end items-center justify-between gap-2">
+            <div className="sm:text-right print:text-right space-y-2 shrink-0">
+              <div className="flex sm:flex-col print:flex-col sm:items-end print:items-end items-center justify-between gap-2">
                 <h1 className="text-2xl font-bold tracking-tight text-slate-950 uppercase">
                   Invoice
                 </h1>
@@ -411,15 +418,15 @@ export default function BookingInvoiceModal({
               </div>
 
               <div className="pt-1 space-y-1 text-[11.5px]">
-                <div className="flex sm:justify-end justify-between gap-4">
+                <div className="flex sm:justify-end print:justify-end justify-between gap-4">
                   <span className="text-slate-500">Invoice No.</span>
                   <strong className="font-mono text-slate-950">{invoiceSummary.invoiceNumber}</strong>
                 </div>
-                <div className="flex sm:justify-end justify-between gap-4">
+                <div className="flex sm:justify-end print:justify-end justify-between gap-4">
                   <span className="text-slate-500">Issue Date</span>
                   <strong className="text-slate-900">{invoiceSummary.invoiceDate}</strong>
                 </div>
-                <div className="flex sm:justify-end justify-between gap-4">
+                <div className="flex sm:justify-end print:justify-end justify-between gap-4">
                   <span className="text-slate-500">Due Date</span>
                   <strong className="text-slate-900">{invoiceSummary.invoiceDueDate}</strong>
                 </div>
@@ -428,7 +435,7 @@ export default function BookingInvoiceModal({
           </div>
 
           {/* Bill To & Booking Reference */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 invoice-avoid-break">
+          <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-4 print:gap-3 invoice-avoid-break">
             <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-4 space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                 Billed To
@@ -510,9 +517,9 @@ export default function BookingInvoiceModal({
           </div>
 
           {/* Payment Instructions (Left) + Totals Summary (Right) */}
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-start invoice-avoid-break">
+          <div className="grid grid-cols-1 sm:grid-cols-12 print:grid-cols-12 gap-5 print:gap-4 items-start invoice-avoid-break">
             {/* Bank Transfer Info */}
-            <div className="sm:col-span-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+            <div className="sm:col-span-6 print:col-span-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4 print:p-3.5 space-y-2">
               <p className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                 <Landmark className="h-3.5 w-3.5 text-[#0F766E]" />
                 <span>Bank Transfer Information</span>
@@ -545,7 +552,7 @@ export default function BookingInvoiceModal({
             </div>
 
             {/* Totals Breakdown */}
-            <div className="sm:col-span-6 space-y-2 sm:pl-4">
+            <div className="sm:col-span-6 print:col-span-6 space-y-2 sm:pl-4 print:pl-3">
               <div className="flex justify-between text-slate-600 py-1">
                 <span>
                   {invoiceSummary.agentContractMode === 'net_rate'
@@ -580,14 +587,14 @@ export default function BookingInvoiceModal({
           </div>
 
           {/* Authorized Signatory Footer (Always crisp on print) */}
-          <div className="pt-5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end justify-between gap-4 invoice-avoid-break">
+          <div className="pt-5 print:pt-4 border-t border-slate-200 flex flex-col sm:flex-row print:flex-row sm:items-end print:items-end justify-between gap-4 invoice-avoid-break">
             <div className="text-[11px] text-slate-500 space-y-0.5">
               <p className="font-semibold text-slate-700">
                 Thank you for choosing {company.siteName || company.companyLegalName}.
               </p>
               <p>This is a computer-generated invoice and is valid without a wet signature.</p>
             </div>
-            <div className="sm:text-right shrink-0">
+            <div className="sm:text-right print:text-right shrink-0">
               <p className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold">
                 Authorized By
               </p>
@@ -745,7 +752,10 @@ export default function BookingInvoiceModal({
             </div>
           )}
         </div>
+        </div>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 }
