@@ -229,6 +229,13 @@ export default function AdminSidebar({
         icon: Radio,
         matchIds: ['nfc-bands', 'nfc-write', 'nfc-activity', 'plugin-rfid'],
       });
+    } else if (allow('nfc-write')) {
+      operationItems.push({
+        id: 'nfc-write',
+        label: 'Write Band',
+        icon: Radio,
+        matchIds: ['nfc-write'],
+      });
     }
     if ((allow('agents') || allow('payouts')) && role !== 'agent') {
       operationItems.push({

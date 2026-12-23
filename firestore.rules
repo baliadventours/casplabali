@@ -45,6 +45,7 @@ service cloud.firestore {
     function isStaff() {
       return isManagerOrBoss() || userRole() in [
         'reservation',
+        'ticketing_staff',
         'counter',
         'boat_staff',
         'tour_staff',

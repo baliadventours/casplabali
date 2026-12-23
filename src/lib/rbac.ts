@@ -4,6 +4,7 @@ export type NormalizedRole =
   | 'boss'
   | 'manager'
   | 'reservation'
+  | 'ticketing_staff'
   | 'boat_staff'
   | 'watersport_staff'
   | 'fnb_staff'
@@ -30,6 +31,7 @@ const VALID_ROLES = new Set<NormalizedRole>([
   'boss',
   'manager',
   'reservation',
+  'ticketing_staff',
   'boat_staff',
   'watersport_staff',
   'fnb_staff',
@@ -67,6 +69,7 @@ export function normalizeRole(
   // Legacy role consolidation mapping
   if (rawRole === 'package_staff') return 'tour_staff';
   if (rawRole === 'band_admin') return 'reservation';
+  if (rawRole === 'ticketing' || rawRole === 'ticketing staff') return 'ticketing_staff';
   if (rawRole === 'tour_operation') return 'manager';
   if (rawRole === 'field' || rawRole === 'operator') return 'counter';
   if (rawRole === 'supplier') return 'agent';
@@ -142,6 +145,21 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
       'Manage Agent Directory, partner contracts & guest check-ins',
       'Write NFC wristbands and manage Band Stock lifecycle (register, clear, return)',
       'Cannot access Accounting, Payout settlements, or Settings',
+    ],
+  },
+  {
+    value: 'ticketing_staff',
+    label: 'Ticketing Staff',
+    shortLabel: 'Ticketing',
+    category: 'staff',
+    description: 'Dedicated wristband writer: list all bookings and encode NFC wristbands sequentially',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200',
+    landingMenu: 'nfc-write',
+    permissions: [
+      'Direct access to Wristband Writer (list all bookings & encode NFC wristbands)',
+      'Auto-selects the next ready wristband from stock after every successful write',
+      'Supports single-guest writes, multi-guest parties, and batch Mass Write',
+      'Focused workspace with no Booking edits, Accounting, Products, or Settings',
     ],
   },
   {
@@ -274,6 +292,7 @@ export const ALL_ROLE_BADGE_MAP: Record<string, { label: string; badgeClass: str
   superadmin: { label: 'Super Admin', badgeClass: 'bg-[#F0FDFA] text-[#115E59] border border-[#99F6E4]' },
   manager: { label: 'Manager', badgeClass: 'bg-slate-900 text-white' },
   reservation: { label: 'Reservation', badgeClass: 'bg-sky-50 text-sky-700 border border-sky-200' },
+  ticketing_staff: { label: 'Ticketing Staff', badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200' },
   boat_staff: { label: 'Boat', badgeClass: 'bg-sky-50 text-sky-800 border border-sky-200' },
   watersport_staff: { label: 'Watersport', badgeClass: 'bg-teal-50 text-teal-800 border border-teal-200' },
   fnb_staff: { label: 'F&B', badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200' },
@@ -337,6 +356,13 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
     section: 'operational',
     description: 'Scan wristband to Redeem, Purchase add-ons, Top Up points, Point of Sales & Restaurant F&B',
     includedMenuIds: ['nfc-station', 'nfc-read', 'plugin-pos', 'field-addons', 'restaurant-fnb'],
+  },
+  {
+    id: 'nfc-write',
+    label: 'Wristband Writer (Ticketing)',
+    section: 'operational',
+    description: 'List all bookings and write NFC wristbands sequentially with auto-next band selection',
+    includedMenuIds: ['nfc-write'],
   },
   {
     id: 'nfc-bands',
@@ -611,6 +637,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'bookings',
       'invoices',
       'transactions',
+      'nfc-write',
       'nfc-bands',
       'agents',
       'schedule',
@@ -622,6 +649,17 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       requiresPhysicalScanToRedeem: true,
       canRegisterPhysicalBand: true,
       canManageBandLifecycle: true,
+      canDirectDelete: false,
+      canViewSystemLogs: false,
+    },
+  },
+  ticketing_staff: {
+    modules: ['nfc-write'],
+    capabilities: {
+      canRedeemBand: false,
+      requiresPhysicalScanToRedeem: true,
+      canRegisterPhysicalBand: false,
+      canManageBandLifecycle: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
@@ -934,6 +972,7 @@ export function getDefaultMenuForRole(
 ): string {
   const norm = normalizeRole(role, email);
   if (norm === 'reservation') return 'bookings';
+  if (norm === 'ticketing_staff') return 'nfc-write';
   if (norm === 'boat_staff') return 'nfc-station';
   if (norm === 'watersport_staff') return 'nfc-station';
   if (norm === 'tour_staff') return 'nfc-station';
@@ -967,7 +1006,7 @@ export function getOperationalToolTarget(
     case 'products':
       return 'inventory-activities';
     case 'nfc':
-      return norm === 'counter' ? 'nfc-station' : 'nfc-bands';
+      return norm === 'counter' ? 'nfc-station' : norm === 'ticketing_staff' ? 'nfc-write' : 'nfc-bands';
     case 'accounting':
       return 'plugin-accounting';
     case 'crm':

@@ -5784,6 +5784,7 @@ export default function Admin() {
     const baseViews: { id: NormalizedRole; label: string }[] = [
       { id: 'manager', label: 'Manager' },
       { id: 'reservation', label: 'Reservation' },
+      { id: 'ticketing_staff', label: 'Ticketing Staff' },
       { id: 'boat_staff', label: 'Boat' },
       { id: 'watersport_staff', label: 'Watersport' },
       { id: 'fnb_staff', label: 'F&B' },
@@ -6716,7 +6717,7 @@ export default function Admin() {
       return 'Band Scanner';
     }
     if (activeMenu === 'nfc-bands' || activeMenu === 'nfc-write' || activeMenu === 'nfc-activity') {
-      return 'Wristband';
+      return effectiveRole === 'ticketing_staff' ? 'Wristband Writer' : 'Wristband';
     }
     if (activeMenu === 'agents' || activeMenu === 'payouts') return 'Agent';
     if (activeMenu === 'schedule') return 'Calendar';
@@ -9891,6 +9892,14 @@ export default function Admin() {
             const activeGroup = subTabGroups.find((g) => g.match.includes(activeMenu));
             if (!activeGroup) return null;
 
+            const isPreviewingRole = Boolean(viewAsRole && viewAsRole !== realRole);
+            const tabRoleCheckTarget = isPreviewingRole ? effectiveRole : currentUserProfile;
+            const tabEmailCheck = isPreviewingRole ? undefined : currentUserProfile?.email;
+            const visibleTabs = activeGroup.tabs.filter((t) =>
+              canAccessMenu(t.id, tabRoleCheckTarget, tabEmailCheck)
+            );
+            if (visibleTabs.length <= 1) return null;
+
             const isWristbandGroup = activeGroup.match.includes('nfc-bands');
             const showAddBandBtn =
               isWristbandGroup &&
@@ -9910,7 +9919,7 @@ export default function Admin() {
                       : 'gap-1.5'
                   )}
                 >
-                  {activeGroup.tabs.map((tab) => {
+                  {visibleTabs.map((tab) => {
                     const isTabActive =
                       activeMenu === tab.id ||
                       (tab.id === 'all-tours' &&
@@ -10751,7 +10760,7 @@ export default function Admin() {
               initialPhysicalBandId={nfcTargetPhysicalBandId || undefined}
               onWriteRecorded={() => setNfcTargetPhysicalBandId('')}
               onNavigateToRead={
-                effectiveRole === 'reservation'
+                effectiveRole === 'reservation' || effectiveRole === 'ticketing_staff'
                   ? undefined
                   : (bookingId, uid) => {
                       if (bookingId) setNfcTargetBookingId(bookingId);
