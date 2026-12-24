@@ -9,7 +9,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import { auth } from '../lib/firebase';
-import { confirmConvexPasswordReset } from '../lib/convexAuthAdapter';
+import { confirmD1PasswordReset } from '../lib/d1AuthAdapter';
 import {
   Mail,
   Lock,
@@ -172,7 +172,7 @@ export default function Auth() {
         if (password !== confirmPassword) {
           throw new Error('Passwords do not match.');
         }
-        const credential = await confirmConvexPasswordReset(resetToken, password);
+        const credential = await confirmD1PasswordReset(resetToken, password);
         const signedInUser = credential.user;
         await completeSignInRedirect({
           uid: signedInUser.uid,

@@ -1,0 +1,382 @@
+import type { Express, Request, Response } from 'express';
+import {
+  D1AppError,
+  d1AuthAdminProvisionUser,
+  d1AuthConfirmPasswordReset,
+  d1AuthCreateResetToken,
+  d1AuthSignIn,
+  d1AuthSignInWithGoogle,
+  d1AuthSignOut,
+  d1AuthSignUp,
+  d1AuthUpdateProfile,
+  d1DeductWristbandCoins,
+  d1DeleteDocument,
+  d1GetDocument,
+  d1ListCollection,
+  d1ReserveInventory,
+  d1UpsertDocument,
+  ensureD1Schema,
+  resolveActorFromToken,
+} from './d1Engine';
+import { getLocalSqliteD1 } from './localSqliteD1';
+
+const SESSION_COOKIE_NAME = 'caspla_session';
+const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+
+function isSecureRequest(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  return req.secure || xfProto === 'https';
+}
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() === name) {
+      const raw = part.slice(eq + 1).trim();
+      return raw ? decodeURIComponent(raw) : null;
+    }
+  }
+  return null;
+}
+
+function setSessionCookie(res: Response, token: string, secure: boolean) {
+  const encoded = encodeURIComponent(token);
+  const cookie = secure
+    ? `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_MAX_AGE_SEC}`
+    : `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`;
+  res.setHeader('Set-Cookie', cookie);
+}
+
+function clearSessionCookie(res: Response, secure: boolean) {
+  const cookie = secure
+    ? `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+    : `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+  res.setHeader('Set-Cookie', cookie);
+}
+
+function extractToken(req: Request): { token: string | null; viaCookie: boolean } {
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer && bearer !== 'undefined' && bearer !== 'null') {
+      return { token: bearer, viaCookie: false };
+    }
+  }
+  const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    return { token: cookieToken, viaCookie: true };
+  }
+  return { token: null, viaCookie: false };
+}
+
+function assertCsrfSafe(req: Request, viaCookie: boolean) {
+  if (!viaCookie) return;
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+  if (req.headers['x-requested-with'] === 'CasplaOps') return;
+  const origin = req.headers.origin;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+  if (origin && host) {
+    try {
+      if (new URL(origin).host === host) return;
+    } catch {
+      // ignore invalid origin
+    }
+  }
+  throw new D1AppError(403, 'csrf-blocked', 'Forbidden: Cross-site request blocked.');
+}
+
+function handleError(res: Response, err: any) {
+  if (err instanceof D1AppError) {
+    return res.status(err.status).json({ error: err.message, code: err.code });
+  }
+  console.error('[Local D1 Express Error]:', err?.message || err);
+  return res.status(500).json({ error: err?.message || 'Internal Server Error' });
+}
+
+export function registerLocalD1Routes(
+  app: Express,
+  opts?: {
+    sendEmail?: (payload: { to: string[]; subject: string; html: string }) => Promise<any>;
+  }
+) {
+  const db = getLocalSqliteD1();
+  const adminEmail = process.env.ADMIN_EMAIL || 'baliadventours@gmail.com';
+  void ensureD1Schema(db).catch((err) => {
+    console.error('[Local SQLite D1] Schema init error:', err?.message || err);
+  });
+
+  app.post('/api/auth/signup', async (req, res) => {
+    try {
+      const result = await d1AuthSignUp(
+        db,
+        {
+          email: String(req.body?.email || ''),
+          password: String(req.body?.password || ''),
+          displayName: req.body?.displayName,
+        },
+        adminEmail
+      );
+      setSessionCookie(res, result.token, isSecureRequest(req));
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/signin', async (req, res) => {
+    try {
+      const result = await d1AuthSignIn(
+        db,
+        {
+          email: String(req.body?.email || ''),
+          password: String(req.body?.password || ''),
+        },
+        adminEmail
+      );
+      setSessionCookie(res, result.token, isSecureRequest(req));
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.get('/api/auth/session', async (req, res) => {
+    try {
+      const { token } = extractToken(req);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      if (!actor.authenticated || !actor.uid) {
+        return res.json({ user: null });
+      }
+      return res.json({
+        user: {
+          uid: actor.uid,
+          email: actor.email,
+          displayName: actor.displayName || actor.email?.split('@')[0] || '',
+          photoURL: actor.photoURL,
+          role: actor.role,
+        },
+        token: token || undefined,
+      });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/signout', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      await d1AuthSignOut(db, token);
+      clearSessionCookie(res, isSecureRequest(req));
+      return res.json({ signedOut: true });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/profile', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      if (!token) {
+        return res.status(401).json({ error: 'Unauthorized: Please sign in again.', code: 'auth/unauthorized' });
+      }
+      const updated = await d1AuthUpdateProfile(db, token, req.body || {}, adminEmail);
+      return res.json(updated);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/admin-provision', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      if (!token) {
+        return res.status(401).json({ error: 'Unauthorized: Sign in required.', code: 'auth/unauthorized' });
+      }
+      const result = await d1AuthAdminProvisionUser(
+        db,
+        token,
+        {
+          email: String(req.body?.email || ''),
+          password: String(req.body?.password || ''),
+          displayName: String(req.body?.displayName || ''),
+          role: req.body?.role,
+        },
+        adminEmail
+      );
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    try {
+      const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+      const resetPayload = await d1AuthCreateResetToken(db, cleanEmail, adminEmail);
+      if (resetPayload.found && resetPayload.token && opts?.sendEmail) {
+        const origin = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+        const resetLink = `${origin.replace(/\/+$/, '')}/login?mode=reset&token=${encodeURIComponent(
+          resetPayload.token
+        )}`;
+        const safeName = String(resetPayload.displayName || cleanEmail.split('@')[0])
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+        await opts
+          .sendEmail({
+            to: [cleanEmail],
+            subject: 'Reset your Caspla Bali Group password',
+            html: `<p>Hello ${safeName},</p><p>Click to reset your password: <a href="${resetLink}">${resetLink}</a></p>`,
+          })
+          .catch(() => {});
+      }
+      return res.json({ success: true });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/confirm-reset', async (req, res) => {
+    try {
+      const result = await d1AuthConfirmPasswordReset(
+        db,
+        {
+          token: String(req.body?.token || ''),
+          newPassword: String(req.body?.newPassword || ''),
+        },
+        adminEmail
+      );
+      setSessionCookie(res, result.token, isSecureRequest(req));
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/auth/google', async (req, res) => {
+    try {
+      const result = await d1AuthSignInWithGoogle(
+        db,
+        String(req.body?.idToken || ''),
+        adminEmail
+      );
+      setSessionCookie(res, result.token, isSecureRequest(req));
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/d1/list', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      const rows = await d1ListCollection(db, actor, {
+        collection: String(req.body?.collection || ''),
+        limit: req.body?.limit,
+        status: req.body?.status,
+        userId: req.body?.userId,
+        bookingId: req.body?.bookingId,
+        email: req.body?.email,
+        chatId: req.body?.chatId,
+      });
+      return res.json({ data: rows });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/d1/get', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      const doc = await d1GetDocument(
+        db,
+        actor,
+        String(req.body?.collection || ''),
+        String(req.body?.docId || '')
+      );
+      return res.json({ data: doc });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/d1/upsert', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      const result = await d1UpsertDocument(db, actor, {
+        collection: String(req.body?.collection || ''),
+        docId: String(req.body?.docId || ''),
+        data: req.body?.data || {},
+        merge: req.body?.merge,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/d1/delete', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      const result = await d1DeleteDocument(
+        db,
+        actor,
+        String(req.body?.collection || ''),
+        String(req.body?.docId || '')
+      );
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/d1/reserve-inventory', async (req, res) => {
+    try {
+      const result = await d1ReserveInventory(db, {
+        tourId: String(req.body?.tourId || ''),
+        date: String(req.body?.date || ''),
+        quantity: Number(req.body?.quantity || 0),
+        defaultMaxCapacity: req.body?.defaultMaxCapacity,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/d1/deduct-wristband', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      const result = await d1DeductWristbandCoins(db, actor, {
+        bandDocId: String(req.body?.bandDocId || ''),
+        amount: Number(req.body?.amount || 0),
+        idempotencyKey: String(req.body?.idempotencyKey || ''),
+        itemName: req.body?.itemName,
+        station: req.body?.station,
+        cashierId: req.body?.cashierId,
+      });
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+}

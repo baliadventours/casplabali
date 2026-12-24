@@ -10,7 +10,6 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { ConvexError } from 'convex/values';
 import { db } from './firebase';
 import {
   getDefaultMenuForRole,
@@ -42,23 +41,23 @@ export function canUseRedeemPosPwa(
  * Formats Firebase Auth & Firestore error codes into clear, actionable user messages.
  */
 export function formatAuthErrorMessage(err: any): string {
-  const convexData = err instanceof ConvexError ? err.data : err?.data;
-  const convexCode =
-    convexData && typeof convexData === 'object' && typeof convexData.code === 'string'
-      ? convexData.code.toLowerCase()
+  const errData = err?.data;
+  const errDataCode =
+    errData && typeof errData === 'object' && typeof errData.code === 'string'
+      ? errData.code.toLowerCase()
       : '';
-  const convexMessage =
-    typeof convexData === 'string'
-      ? convexData.trim()
-      : convexData && typeof convexData === 'object' && typeof convexData.message === 'string'
-      ? convexData.message.trim()
+  const errDataMessage =
+    typeof errData === 'string'
+      ? errData.trim()
+      : errData && typeof errData === 'object' && typeof errData.message === 'string'
+      ? errData.message.trim()
       : '';
 
-  if (convexMessage) {
-    return convexMessage;
+  if (errDataMessage) {
+    return errDataMessage;
   }
 
-  const code = String(convexCode || err?.code || '').toLowerCase();
+  const code = String(errDataCode || err?.code || '').toLowerCase();
   const rawMessage = String(err?.message || '');
 
   if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
@@ -108,7 +107,7 @@ export function formatAuthErrorMessage(err: any): string {
     .trim();
 
   if (!cleanedConvex) {
-    return 'Sign-in could not be completed. If this is a new Convex account, click "Sign up" first or double-check your email and password.';
+    return 'Sign-in could not be completed. If this is a new account, click "Sign up" first or double-check your email and password.';
   }
 
   return cleanedConvex;

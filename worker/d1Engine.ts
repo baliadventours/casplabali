@@ -1,0 +1,1755 @@
+import {
+  ACCOUNTING_OR_ABOVE_ROLES,
+  ACCOUNTING_STRICT_WRITE_COLLECTIONS,
+  APP_COLLECTIONS,
+  APP_COLLECTION_SET,
+  BOSS_EMAILS,
+  BOSS_ONLY_READ_COLLECTIONS,
+  BOSS_ROLES,
+  COUNTER_OR_FIELD_ROLES,
+  MANAGER_OR_BOSS_DELETE_COLLECTIONS,
+  MANAGER_OR_BOSS_ROLES,
+  PUBLIC_CREATE_COLLECTIONS,
+  PUBLIC_READ_COLLECTIONS,
+  RESERVATION_OR_ABOVE_ROLES,
+  STAFF_ROLES,
+  TICKETING_OR_ABOVE_ROLES,
+} from './collections';
+
+export interface D1LikePreparedStatement {
+  bind(...values: unknown[]): D1LikePreparedStatement;
+  first<T = Record<string, any>>(): Promise<T | null>;
+  all<T = Record<string, any>>(): Promise<{ results: T[] }>;
+  run(): Promise<any>;
+}
+
+export interface D1LikeDatabase {
+  prepare(query: string): D1LikePreparedStatement;
+  batch?<T = unknown>(statements: D1LikePreparedStatement[]): Promise<T[]>;
+}
+
+export interface D1ActorContext {
+  authenticated: boolean;
+  uid: string | null;
+  email: string | null;
+  displayName?: string;
+  photoURL?: string;
+  role: string;
+  isBoss: boolean;
+  isManagerOrBoss: boolean;
+  isStaff: boolean;
+}
+
+export class D1AppError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'D1AppError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+const initializedDbs = new WeakSet<object>();
+
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS documents (
+    collection TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    status TEXT,
+    email TEXT,
+    uid TEXT,
+    user_id TEXT,
+    booking_id TEXT,
+    tour_id TEXT,
+    date TEXT,
+    code TEXT,
+    chat_id TEXT,
+    slug TEXT,
+    category TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (collection, doc_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_status ON documents (collection, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_user_id ON documents (collection, user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_email ON documents (collection, email)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_booking_id ON documents (collection, booking_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_date ON documents (collection, date)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_code ON documents (collection, code)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_chat_id ON documents (collection, chat_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_slug ON documents (collection, slug)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_col_updated_at ON documents (collection, updated_at)`,
+  `CREATE TABLE IF NOT EXISTS auth_accounts (
+    uid TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    photo_url TEXT,
+    password_hash TEXT,
+    password_salt TEXT,
+    provider TEXT NOT NULL DEFAULT 'password',
+    role TEXT NOT NULL DEFAULT 'customer',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_accounts_email ON auth_accounts (email)`,
+  `CREATE TABLE IF NOT EXISTS auth_sessions (
+    token_hash TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    email TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    photo_url TEXT,
+    role TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_sessions_uid ON auth_sessions (uid)`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions (expires_at)`,
+  `CREATE TABLE IF NOT EXISTS auth_reset_tokens (
+    token_hash TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    email TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_reset_email ON auth_reset_tokens (email)`,
+  `CREATE TABLE IF NOT EXISTS uploads (
+    doc_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    mimetype TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    r2_key TEXT,
+    blob_data BLOB,
+    created_at TEXT NOT NULL
+  )`,
+];
+
+export async function ensureD1Schema(db: D1LikeDatabase): Promise<void> {
+  if (initializedDbs.has(db as object)) return;
+  for (const sql of SCHEMA_STATEMENTS) {
+    await db.prepare(sql).run();
+  }
+  initializedDbs.add(db as object);
+}
+
+// =============================================================================
+// Crypto Helpers (Web Crypto — works in Cloudflare Workers & Node 22+)
+// =============================================================================
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function randomHex(byteLength = 24): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < a.length; i++) {
+    mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return mismatch === 0;
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  const encoded = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+async function hashPassword(password: string, saltHex: string): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const saltBytes = hexToBytes(saltHex);
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes.buffer as ArrayBuffer,
+      iterations: 100_000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(derived));
+}
+
+// =============================================================================
+// Helpers & Field Extraction
+// =============================================================================
+
+function isBossEmail(email: string, adminEmail?: string): boolean {
+  const clean = email.trim().toLowerCase();
+  const extra = (adminEmail || '').trim().toLowerCase();
+  return BOSS_EMAILS.includes(clean) || (Boolean(extra) && clean === extra);
+}
+
+function assertValidCollection(collection: string): void {
+  if (!APP_COLLECTION_SET.has(collection)) {
+    throw new D1AppError(400, 'invalid-collection', `Invalid or unsupported collection: ${collection}`);
+  }
+}
+
+function parseDocRow(row: any): Record<string, any> | null {
+  if (!row) return null;
+  try {
+    const parsed = typeof row.data === 'string' ? JSON.parse(row.data) : row.data || {};
+    return {
+      ...parsed,
+      id: row.doc_id || parsed.id,
+    };
+  } catch {
+    return { id: row.doc_id };
+  }
+}
+
+function extractIndexedColumns(docId: string, payload: Record<string, any>) {
+  const now = new Date().toISOString();
+  const str = (val: unknown): string | null =>
+    typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+
+  const dataWithId = { ...payload, id: payload.id || docId };
+  return {
+    doc_id: docId,
+    status: str(payload.status),
+    email:
+      str(payload.email)?.toLowerCase() ||
+      str(payload.customerData?.email)?.toLowerCase() ||
+      str(payload.customerEmail)?.toLowerCase() ||
+      null,
+    uid: str(payload.uid),
+    user_id: str(payload.userId),
+    booking_id: str(payload.bookingId),
+    tour_id: str(payload.tourId),
+    date: str(payload.date) || str(payload.entryDate),
+    code: str(payload.code) || str(payload.rfidCode) || str(payload.couponCode),
+    chat_id: str(payload.chatId),
+    slug: str(payload.slug),
+    category: str(payload.category),
+    created_at: str(payload.createdAt) || now,
+    updated_at: str(payload.updatedAt) || now,
+    data: JSON.stringify(dataWithId),
+  };
+}
+
+function hasLockedBookingAgent(data: Record<string, any> | null | undefined): boolean {
+  if (!data) return false;
+  if (data.agentReferralLocked === true) return true;
+  if (typeof data.agentId === 'string' && data.agentId.trim().length > 0) return true;
+  if (
+    typeof data.agentName === 'string' &&
+    data.agentName.trim().length > 0 &&
+    !/^OTA\s*-/i.test(data.agentName)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function preserveLockedAgentReferral(
+  existingData: Record<string, any> | null | undefined,
+  incomingData: Record<string, any>
+): Record<string, any> {
+  if (!existingData || !hasLockedBookingAgent(existingData)) {
+    return incomingData;
+  }
+  const merged = { ...incomingData };
+  if (existingData.agentId) merged.agentId = existingData.agentId;
+  if (existingData.agentName && !/^OTA\s*-/i.test(existingData.agentName)) {
+    merged.agentName = existingData.agentName;
+  }
+  if (existingData.agentReferralLocked === true) {
+    merged.agentReferralLocked = true;
+  }
+  if (existingData.isWalkIn !== true && merged.isWalkIn === true) {
+    merged.isWalkIn = existingData.isWalkIn ?? false;
+  }
+  return merged;
+}
+
+// =============================================================================
+// Auth & Session Primitives
+// =============================================================================
+
+async function resolveUserDocRole(
+  db: D1LikeDatabase,
+  uid: string,
+  email: string,
+  fallbackRole = 'customer',
+  adminEmail?: string
+): Promise<string> {
+  if (isBossEmail(email, adminEmail)) {
+    return 'boss';
+  }
+  let userRow: any = await db
+    .prepare('SELECT data FROM documents WHERE collection = ? AND doc_id = ? LIMIT 1')
+    .bind('users', uid)
+    .first();
+
+  if (!userRow && email) {
+    userRow = await db
+      .prepare('SELECT data FROM documents WHERE collection = ? AND email = ? LIMIT 1')
+      .bind('users', email)
+      .first();
+  }
+
+  const parsed = parseDocRow(userRow);
+  const resolved = String(parsed?.role || fallbackRole || 'customer')
+    .trim()
+    .toLowerCase();
+  if (resolved === 'admin' || resolved === 'superadmin') return 'boss';
+  return resolved || 'customer';
+}
+
+async function ensureUsersProfileDoc(
+  db: D1LikeDatabase,
+  params: {
+    uid: string;
+    email: string;
+    displayName: string;
+    photoURL?: string;
+    role: string;
+    adminEmail?: string;
+  }
+): Promise<string> {
+  const now = new Date().toISOString();
+  const existingRow: any = await db
+    .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND doc_id = ? LIMIT 1')
+    .bind('users', params.uid)
+    .first();
+
+  let preAssignedRow: any = null;
+  if (!existingRow && params.email) {
+    preAssignedRow = await db
+      .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND email = ? LIMIT 1')
+      .bind('users', params.email)
+      .first();
+  }
+
+  const existingData = parseDocRow(existingRow);
+  const preAssignedData = parseDocRow(preAssignedRow);
+
+  const resolvedRole = isBossEmail(params.email, params.adminEmail)
+    ? 'boss'
+    : String(existingData?.role || preAssignedData?.role || params.role || 'customer').toLowerCase();
+
+  const mergedData: Record<string, any> = {
+    ...(preAssignedData || {}),
+    ...(existingData || {}),
+    id: params.uid,
+    uid: params.uid,
+    email: params.email,
+    displayName:
+      existingData?.displayName ||
+      preAssignedData?.displayName ||
+      params.displayName ||
+      params.email.split('@')[0],
+    ...(params.photoURL ? { photoURL: params.photoURL } : {}),
+    role: resolvedRole,
+    status: existingData?.status || preAssignedData?.status || 'active',
+    updatedAt: now,
+    createdAt: existingData?.createdAt || preAssignedData?.createdAt || now,
+  };
+
+  await rawUpsertDocument(db, 'users', params.uid, mergedData, false);
+
+  if (preAssignedRow && preAssignedRow.doc_id && preAssignedRow.doc_id !== params.uid) {
+    await db
+      .prepare('DELETE FROM documents WHERE collection = ? AND doc_id = ?')
+      .bind('users', preAssignedRow.doc_id)
+      .run();
+  }
+
+  return resolvedRole;
+}
+
+async function issueSession(
+  db: D1LikeDatabase,
+  user: {
+    uid: string;
+    email: string;
+    displayName: string;
+    photoURL?: string;
+    role: string;
+  }
+) {
+  const token = `caspla_sess_${randomHex(32)}`;
+  const tokenHash = await sha256Hex(token);
+  const nowIso = new Date().toISOString();
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+
+  await db
+    .prepare(
+      `INSERT INTO auth_sessions (token_hash, uid, email, display_name, photo_url, role, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      tokenHash,
+      user.uid,
+      user.email,
+      user.displayName,
+      user.photoURL || null,
+      user.role,
+      expiresAt,
+      nowIso
+    )
+    .run();
+
+  return { token, user };
+}
+
+export async function resolveActorFromToken(
+  db: D1LikeDatabase,
+  token?: string | null,
+  adminEmail?: string
+): Promise<D1ActorContext> {
+  await ensureD1Schema(db);
+  const clean = (token || '').trim();
+  if (!clean || clean === 'undefined' || clean === 'null') {
+    return {
+      authenticated: false,
+      uid: null,
+      email: null,
+      role: 'guest',
+      isBoss: false,
+      isManagerOrBoss: false,
+      isStaff: false,
+    };
+  }
+
+  const tokenHash = await sha256Hex(clean);
+  const session: any = await db
+    .prepare(
+      `SELECT uid, email, display_name, photo_url, role, expires_at
+       FROM auth_sessions WHERE token_hash = ? LIMIT 1`
+    )
+    .bind(tokenHash)
+    .first();
+
+  if (!session || Number(session.expires_at) <= Date.now()) {
+    return {
+      authenticated: false,
+      uid: null,
+      email: null,
+      role: 'guest',
+      isBoss: false,
+      isManagerOrBoss: false,
+      isStaff: false,
+    };
+  }
+
+  const email = String(session.email || '').trim().toLowerCase();
+  const uid = String(session.uid || '');
+  const role = await resolveUserDocRole(
+    db,
+    uid,
+    email,
+    String(session.role || 'customer'),
+    adminEmail
+  );
+  const bossByEmail = isBossEmail(email, adminEmail);
+  const isBoss = bossByEmail || BOSS_ROLES.has(role);
+  const isManagerOrBoss = isBoss || MANAGER_OR_BOSS_ROLES.has(role);
+  const isStaff = isManagerOrBoss || STAFF_ROLES.has(role);
+
+  return {
+    authenticated: true,
+    uid,
+    email,
+    displayName: String(session.display_name || ''),
+    photoURL: typeof session.photo_url === 'string' && session.photo_url ? session.photo_url : undefined,
+    role,
+    isBoss,
+    isManagerOrBoss,
+    isStaff,
+  };
+}
+
+// =============================================================================
+// Auth Operations
+// =============================================================================
+
+export async function d1AuthSignUp(
+  db: D1LikeDatabase,
+  args: { email: string; password: string; displayName?: string },
+  adminEmail?: string
+) {
+  await ensureD1Schema(db);
+  const email = String(args.email || '').trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    throw new D1AppError(400, 'auth/invalid-email', 'Please enter a valid email address.');
+  }
+  if (!args.password || args.password.length < 6) {
+    throw new D1AppError(400, 'auth/weak-password', 'Password must be at least 6 characters.');
+  }
+
+  const existingAccount: any = await db
+    .prepare('SELECT * FROM auth_accounts WHERE email = ? LIMIT 1')
+    .bind(email)
+    .first();
+
+  if (existingAccount && existingAccount.password_hash) {
+    throw new D1AppError(
+      409,
+      'auth/email-already-in-use',
+      'An account with this email already exists. Please sign in.'
+    );
+  }
+
+  const existingUserRow: any = await db
+    .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND email = ? LIMIT 1')
+    .bind('users', email)
+    .first();
+  const existingUserDoc = parseDocRow(existingUserRow);
+
+  const anyAccount: any = await db.prepare('SELECT uid FROM auth_accounts LIMIT 1').first();
+  const isFirstAccountEver = !anyAccount;
+
+  const uid = existingAccount?.uid || existingUserRow?.doc_id || `usr_${randomHex(12)}`;
+  const salt = randomHex(16);
+  const passwordHash = await hashPassword(args.password, salt);
+  const now = new Date().toISOString();
+  const cleanName =
+    args.displayName?.trim() || existingUserDoc?.displayName || email.split('@')[0];
+
+  const initialRole =
+    isBossEmail(email, adminEmail) || isFirstAccountEver
+      ? 'boss'
+      : String(existingUserDoc?.role || existingAccount?.role || 'customer').toLowerCase();
+
+  const finalRole = await ensureUsersProfileDoc(db, {
+    uid,
+    email,
+    displayName: cleanName,
+    photoURL: existingAccount?.photo_url || existingUserDoc?.photoURL,
+    role: initialRole,
+    adminEmail,
+  });
+
+  if (existingAccount) {
+    await db
+      .prepare(
+        `UPDATE auth_accounts
+         SET display_name = ?, password_hash = ?, password_salt = ?, provider = 'password', role = ?, updated_at = ?
+         WHERE email = ?`
+      )
+      .bind(cleanName, passwordHash, salt, finalRole, now, email)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO auth_accounts (uid, email, display_name, photo_url, password_hash, password_salt, provider, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'password', ?, ?, ?)`
+      )
+      .bind(
+        uid,
+        email,
+        cleanName,
+        existingUserDoc?.photoURL || null,
+        passwordHash,
+        salt,
+        finalRole,
+        now,
+        now
+      )
+      .run();
+  }
+
+  return await issueSession(db, {
+    uid,
+    email,
+    displayName: cleanName,
+    photoURL: existingAccount?.photo_url || existingUserDoc?.photoURL,
+    role: finalRole,
+  });
+}
+
+export async function d1AuthSignIn(
+  db: D1LikeDatabase,
+  args: { email: string; password: string },
+  adminEmail?: string
+) {
+  await ensureD1Schema(db);
+  const email = String(args.email || '').trim().toLowerCase();
+  if (!email || !args.password) {
+    throw new D1AppError(400, 'auth/invalid-credential', 'Email and password are required.');
+  }
+
+  const account: any = await db
+    .prepare('SELECT * FROM auth_accounts WHERE email = ? LIMIT 1')
+    .bind(email)
+    .first();
+
+  if (!account) {
+    const anyAccount = await db.prepare('SELECT uid FROM auth_accounts LIMIT 1').first();
+    if (!anyAccount) {
+      throw new D1AppError(
+        401,
+        'auth/setup-required',
+        'No accounts exist in the database yet. Click "Sign up" below to create your Super Admin account.'
+      );
+    }
+    const migratedUser = await db
+      .prepare('SELECT doc_id FROM documents WHERE collection = ? AND email = ? LIMIT 1')
+      .bind('users', email)
+      .first();
+    if (migratedUser) {
+      throw new D1AppError(
+        401,
+        'auth/password-setup-required',
+        'This account does not have a password set yet. Click "Sign up" or "Forgot password?" to set your password.'
+      );
+    }
+    throw new D1AppError(401, 'auth/invalid-credential', 'Invalid email or password.');
+  }
+
+  if (!account.password_hash || !account.password_salt) {
+    throw new D1AppError(
+      401,
+      'auth/password-setup-required',
+      'This account uses Google Sign-In or needs a password. Use Google Sign-In, "Sign up", or "Forgot password?".'
+    );
+  }
+
+  const computed = await hashPassword(args.password, account.password_salt);
+  if (!timingSafeEqual(computed, account.password_hash)) {
+    throw new D1AppError(401, 'auth/invalid-credential', 'Invalid email or password.');
+  }
+
+  const finalRole = await ensureUsersProfileDoc(db, {
+    uid: account.uid,
+    email,
+    displayName: account.display_name,
+    photoURL: account.photo_url || undefined,
+    role: account.role,
+    adminEmail,
+  });
+
+  if (finalRole !== account.role) {
+    await db
+      .prepare('UPDATE auth_accounts SET role = ?, updated_at = ? WHERE uid = ?')
+      .bind(finalRole, new Date().toISOString(), account.uid)
+      .run();
+  }
+
+  return await issueSession(db, {
+    uid: String(account.uid),
+    email,
+    displayName: String(account.display_name || email.split('@')[0]),
+    photoURL: account.photo_url || undefined,
+    role: finalRole,
+  });
+}
+
+export async function d1AuthSignOut(db: D1LikeDatabase, token?: string | null) {
+  await ensureD1Schema(db);
+  const clean = (token || '').trim();
+  if (!clean) return { signedOut: true };
+  const tokenHash = await sha256Hex(clean);
+  await db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').bind(tokenHash).run();
+  return { signedOut: true };
+}
+
+export async function d1AuthUpdateProfile(
+  db: D1LikeDatabase,
+  token: string,
+  args: {
+    displayName?: string;
+    photoURL?: string;
+    email?: string;
+    newPassword?: string;
+  },
+  adminEmail?: string
+) {
+  await ensureD1Schema(db);
+  const actor = await resolveActorFromToken(db, token, adminEmail);
+  if (!actor.authenticated || !actor.uid) {
+    throw new D1AppError(401, 'auth/unauthorized', 'Unauthorized: Please sign in again.');
+  }
+
+  const account: any = await db
+    .prepare('SELECT * FROM auth_accounts WHERE uid = ? LIMIT 1')
+    .bind(actor.uid)
+    .first();
+
+  if (!account) {
+    throw new D1AppError(404, 'auth/user-not-found', 'Account not found.');
+  }
+
+  const now = new Date().toISOString();
+  let nextDisplayName = String(account.display_name || '');
+  let nextPhotoURL: string | null = account.photo_url ?? null;
+  let nextEmail = String(account.email || '');
+  let nextPasswordHash: string | null = account.password_hash ?? null;
+  let nextPasswordSalt: string | null = account.password_salt ?? null;
+
+  if (args.displayName !== undefined) {
+    nextDisplayName = args.displayName.trim() || nextDisplayName;
+  }
+  if (args.photoURL !== undefined) {
+    nextPhotoURL = args.photoURL.trim();
+  }
+  if (args.email !== undefined) {
+    const cleanEmail = args.email.trim().toLowerCase();
+    if (cleanEmail && cleanEmail !== nextEmail) {
+      const collision: any = await db
+        .prepare('SELECT uid FROM auth_accounts WHERE email = ? LIMIT 1')
+        .bind(cleanEmail)
+        .first();
+      if (collision && collision.uid !== account.uid) {
+        throw new D1AppError(409, 'auth/email-already-in-use', 'That email address is already in use.');
+      }
+      nextEmail = cleanEmail;
+    }
+  }
+  if (args.newPassword !== undefined) {
+    if (args.newPassword.length < 6) {
+      throw new D1AppError(400, 'auth/weak-password', 'Password must be at least 6 characters.');
+    }
+    nextPasswordSalt = randomHex(16);
+    nextPasswordHash = await hashPassword(args.newPassword, nextPasswordSalt);
+  }
+
+  await db
+    .prepare(
+      `UPDATE auth_accounts
+       SET display_name = ?, photo_url = ?, email = ?, password_hash = ?, password_salt = ?, updated_at = ?
+       WHERE uid = ?`
+    )
+    .bind(nextDisplayName, nextPhotoURL, nextEmail, nextPasswordHash, nextPasswordSalt, now, actor.uid)
+    .run();
+
+  const tokenHash = await sha256Hex(token.trim());
+  await db
+    .prepare(
+      `UPDATE auth_sessions SET display_name = ?, photo_url = ?, email = ? WHERE token_hash = ?`
+    )
+    .bind(nextDisplayName, nextPhotoURL, nextEmail, tokenHash)
+    .run();
+
+  const userRow: any = await db
+    .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND doc_id = ? LIMIT 1')
+    .bind('users', actor.uid)
+    .first();
+  if (userRow) {
+    const existingData = parseDocRow(userRow) || {};
+    await rawUpsertDocument(
+      db,
+      'users',
+      actor.uid,
+      {
+        ...existingData,
+        displayName: nextDisplayName,
+        photoURL: nextPhotoURL || '',
+        email: nextEmail,
+        updatedAt: now,
+      },
+      false
+    );
+  }
+
+  return {
+    uid: actor.uid,
+    email: nextEmail,
+    displayName: nextDisplayName,
+    photoURL: nextPhotoURL || undefined,
+  };
+}
+
+export async function d1AuthAdminProvisionUser(
+  db: D1LikeDatabase,
+  token: string,
+  args: { email: string; password: string; displayName: string; role?: string },
+  adminEmail?: string
+) {
+  await ensureD1Schema(db);
+  const actor = await resolveActorFromToken(db, token, adminEmail);
+  if (!actor.authenticated || !actor.isManagerOrBoss) {
+    throw new D1AppError(
+      403,
+      'auth/permission-denied',
+      'Unauthorized: Super Admin or Manager privileges required to provision accounts.'
+    );
+  }
+
+  const email = String(args.email || '').trim().toLowerCase();
+  const displayName = String(args.displayName || '').trim() || email.split('@')[0];
+  if (!email || !email.includes('@')) {
+    throw new D1AppError(400, 'auth/invalid-email', 'Valid email is required.');
+  }
+  if (!args.password || args.password.length < 6) {
+    throw new D1AppError(400, 'auth/weak-password', 'Temporary password must be at least 6 characters.');
+  }
+
+  const existing: any = await db
+    .prepare('SELECT * FROM auth_accounts WHERE email = ? LIMIT 1')
+    .bind(email)
+    .first();
+
+  if (existing && existing.password_hash) {
+    throw new D1AppError(409, 'auth/email-already-in-use', 'An account with this email already exists.');
+  }
+
+  const existingUserRow: any = await db
+    .prepare('SELECT doc_id FROM documents WHERE collection = ? AND email = ? LIMIT 1')
+    .bind('users', email)
+    .first();
+
+  const uid = existing?.uid || existingUserRow?.doc_id || `usr_${randomHex(12)}`;
+  const salt = randomHex(16);
+  const passwordHash = await hashPassword(args.password, salt);
+  const now = new Date().toISOString();
+
+  const requestedRole = String(args.role || 'customer').trim().toLowerCase();
+  if (!actor.isBoss && MANAGER_OR_BOSS_ROLES.has(requestedRole)) {
+    throw new D1AppError(
+      403,
+      'auth/permission-denied',
+      'Forbidden: Managers cannot create Manager or Super Admin accounts.'
+    );
+  }
+
+  const finalRole = await ensureUsersProfileDoc(db, {
+    uid,
+    email,
+    displayName,
+    role: requestedRole,
+    adminEmail,
+  });
+
+  if (existing) {
+    await db
+      .prepare(
+        `UPDATE auth_accounts
+         SET uid = ?, display_name = ?, password_hash = ?, password_salt = ?, provider = 'password', role = ?, updated_at = ?
+         WHERE email = ?`
+      )
+      .bind(uid, displayName, passwordHash, salt, finalRole, now, email)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO auth_accounts (uid, email, display_name, password_hash, password_salt, provider, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'password', ?, ?, ?)`
+      )
+      .bind(uid, email, displayName, passwordHash, salt, finalRole, now, now)
+      .run();
+  }
+
+  return { uid, email, displayName, role: finalRole };
+}
+
+export async function d1AuthCreateResetToken(
+  db: D1LikeDatabase,
+  emailInput: string,
+  adminEmail?: string
+) {
+  await ensureD1Schema(db);
+  const email = String(emailInput || '').trim().toLowerCase();
+  if (!email) return { found: false as const };
+
+  const account: any = await db
+    .prepare('SELECT uid, display_name FROM auth_accounts WHERE email = ? LIMIT 1')
+    .bind(email)
+    .first();
+  const userRow: any = await db
+    .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND email = ? LIMIT 1')
+    .bind('users', email)
+    .first();
+  const userDoc = parseDocRow(userRow);
+
+  if (!account && !userRow && !isBossEmail(email, adminEmail)) {
+    return { found: false as const };
+  }
+
+  const uid = account?.uid || userRow?.doc_id || `usr_${randomHex(12)}`;
+  const displayName = account?.display_name || userDoc?.displayName || email.split('@')[0];
+  const rawToken = `rst_${randomHex(24)}`;
+  const tokenHash = await sha256Hex(rawToken);
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO auth_reset_tokens (token_hash, uid, email, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .bind(tokenHash, uid, email, Date.now() + RESET_TTL_MS, now)
+    .run();
+
+  return {
+    found: true as const,
+    token: rawToken,
+    email,
+    displayName,
+  };
+}
+
+export async function d1AuthConfirmPasswordReset(
+  db: D1LikeDatabase,
+  args: { token: string; newPassword: string },
+  adminEmail?: string
+) {
+  await ensureD1Schema(db);
+  const cleanToken = String(args.token || '').trim();
+  if (!cleanToken) {
+    throw new D1AppError(400, 'auth/invalid-reset-token', 'Reset token is missing.');
+  }
+  if (!args.newPassword || args.newPassword.length < 6) {
+    throw new D1AppError(400, 'auth/weak-password', 'New password must be at least 6 characters.');
+  }
+
+  const tokenHash = await sha256Hex(cleanToken);
+  const resetRow: any = await db
+    .prepare('SELECT * FROM auth_reset_tokens WHERE token_hash = ? LIMIT 1')
+    .bind(tokenHash)
+    .first();
+
+  if (!resetRow || resetRow.used_at || Number(resetRow.expires_at) <= Date.now()) {
+    throw new D1AppError(
+      400,
+      'auth/invalid-reset-token',
+      'Password reset link is invalid or has expired. Please request a new one.'
+    );
+  }
+
+  const now = new Date().toISOString();
+  const salt = randomHex(16);
+  const passwordHash = await hashPassword(args.newPassword, salt);
+
+  const account: any = await db
+    .prepare('SELECT * FROM auth_accounts WHERE email = ? LIMIT 1')
+    .bind(resetRow.email)
+    .first();
+
+  let uid = String(resetRow.uid);
+  let displayName = String(resetRow.email).split('@')[0];
+  let photoURL: string | undefined;
+
+  if (account) {
+    uid = account.uid;
+    displayName = account.display_name;
+    photoURL = account.photo_url || undefined;
+    await db
+      .prepare(
+        `UPDATE auth_accounts SET password_hash = ?, password_salt = ?, provider = 'password', updated_at = ? WHERE uid = ?`
+      )
+      .bind(passwordHash, salt, now, uid)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO auth_accounts (uid, email, display_name, password_hash, password_salt, provider, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'password', ?, ?, ?)`
+      )
+      .bind(
+        uid,
+        resetRow.email,
+        displayName,
+        passwordHash,
+        salt,
+        isBossEmail(resetRow.email, adminEmail) ? 'boss' : 'customer',
+        now,
+        now
+      )
+      .run();
+  }
+
+  await db
+    .prepare('UPDATE auth_reset_tokens SET used_at = ? WHERE token_hash = ?')
+    .bind(now, tokenHash)
+    .run();
+
+  const finalRole = await ensureUsersProfileDoc(db, {
+    uid,
+    email: resetRow.email,
+    displayName,
+    photoURL,
+    role: isBossEmail(resetRow.email, adminEmail) ? 'boss' : 'customer',
+    adminEmail,
+  });
+
+  return await issueSession(db, {
+    uid,
+    email: resetRow.email,
+    displayName,
+    photoURL,
+    role: finalRole,
+  });
+}
+
+export async function d1AuthSignInWithGoogle(
+  db: D1LikeDatabase,
+  idToken: string,
+  adminEmail?: string
+) {
+  await ensureD1Schema(db);
+  const cleanToken = String(idToken || '').trim();
+  if (!cleanToken) {
+    throw new D1AppError(400, 'auth/invalid-credential', 'Missing Google credential.');
+  }
+
+  const res = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(cleanToken)}`
+  );
+  if (!res.ok) {
+    throw new D1AppError(401, 'auth/invalid-credential', 'Google sign-in token verification failed.');
+  }
+  const payload = (await res.json()) as {
+    email?: string;
+    email_verified?: string | boolean;
+    name?: string;
+    picture?: string;
+    sub?: string;
+  };
+
+  const verified = payload.email_verified === true || payload.email_verified === 'true';
+  if (!payload.email || !verified || !payload.sub) {
+    throw new D1AppError(401, 'auth/invalid-email', 'Google account email is missing or not verified.');
+  }
+
+  const email = payload.email.trim().toLowerCase();
+  const existing: any = await db
+    .prepare('SELECT * FROM auth_accounts WHERE email = ? LIMIT 1')
+    .bind(email)
+    .first();
+  const existingUserRow: any = await db
+    .prepare('SELECT doc_id FROM documents WHERE collection = ? AND email = ? LIMIT 1')
+    .bind('users', email)
+    .first();
+
+  const anyAccount: any = await db.prepare('SELECT uid FROM auth_accounts LIMIT 1').first();
+  const uid = existing?.uid || existingUserRow?.doc_id || `usr_${randomHex(12)}`;
+  const now = new Date().toISOString();
+  const displayName = payload.name || existing?.display_name || email.split('@')[0];
+  const photoURL = payload.picture || existing?.photo_url || undefined;
+
+  const finalRole = await ensureUsersProfileDoc(db, {
+    uid,
+    email,
+    displayName,
+    photoURL,
+    role: isBossEmail(email, adminEmail) || !anyAccount ? 'boss' : String(existing?.role || 'customer'),
+    adminEmail,
+  });
+
+  if (existing) {
+    await db
+      .prepare('UPDATE auth_accounts SET display_name = ?, photo_url = ?, role = ?, updated_at = ? WHERE uid = ?')
+      .bind(displayName, photoURL || null, finalRole, now, uid)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO auth_accounts (uid, email, display_name, photo_url, provider, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'google', ?, ?, ?)`
+      )
+      .bind(uid, email, displayName, photoURL || null, finalRole, now, now)
+      .run();
+  }
+
+  return await issueSession(db, {
+    uid,
+    email,
+    displayName,
+    photoURL,
+    role: finalRole,
+  });
+}
+
+// =============================================================================
+// Raw Internal Document Helpers (Trusted Server/Worker Calls)
+// =============================================================================
+
+export async function rawListCollection(
+  db: D1LikeDatabase,
+  args: {
+    collection: string;
+    limit?: number;
+    status?: string;
+    userId?: string;
+    bookingId?: string;
+    email?: string;
+    chatId?: string;
+  }
+): Promise<Record<string, any>[]> {
+  await ensureD1Schema(db);
+  assertValidCollection(args.collection);
+  const limit = Math.min(Math.max(Number(args.limit) || 500, 1), 5000);
+
+  let stmt: D1LikePreparedStatement;
+  if (args.bookingId) {
+    stmt = db
+      .prepare('SELECT doc_id, user_id, email, data FROM documents WHERE collection = ? AND booking_id = ? LIMIT ?')
+      .bind(args.collection, args.bookingId, limit);
+  } else if (args.chatId) {
+    stmt = db
+      .prepare('SELECT doc_id, user_id, email, data FROM documents WHERE collection = ? AND chat_id = ? LIMIT ?')
+      .bind(args.collection, args.chatId, limit);
+  } else if (args.userId) {
+    stmt = db
+      .prepare('SELECT doc_id, user_id, email, data FROM documents WHERE collection = ? AND user_id = ? LIMIT ?')
+      .bind(args.collection, args.userId, limit);
+  } else if (args.status) {
+    stmt = db
+      .prepare('SELECT doc_id, user_id, email, data FROM documents WHERE collection = ? AND status = ? LIMIT ?')
+      .bind(args.collection, args.status, limit);
+  } else if (args.email) {
+    stmt = db
+      .prepare('SELECT doc_id, user_id, email, data FROM documents WHERE collection = ? AND email = ? LIMIT ?')
+      .bind(args.collection, args.email.trim().toLowerCase(), limit);
+  } else {
+    stmt = db
+      .prepare('SELECT doc_id, user_id, email, data FROM documents WHERE collection = ? LIMIT ?')
+      .bind(args.collection, limit);
+  }
+
+  const { results } = await stmt.all();
+  return (results || []).map((row) => parseDocRow(row)!).filter(Boolean);
+}
+
+export async function rawGetDocument(
+  db: D1LikeDatabase,
+  collection: string,
+  docId: string
+): Promise<Record<string, any> | null> {
+  await ensureD1Schema(db);
+  assertValidCollection(collection);
+  const row = await db
+    .prepare('SELECT doc_id, user_id, email, data FROM documents WHERE collection = ? AND doc_id = ? LIMIT 1')
+    .bind(collection, docId)
+    .first();
+  return parseDocRow(row);
+}
+
+export async function rawUpsertDocument(
+  db: D1LikeDatabase,
+  collection: string,
+  docId: string,
+  data: Record<string, any>,
+  merge = true
+): Promise<{ id: string; created: boolean }> {
+  await ensureD1Schema(db);
+  assertValidCollection(collection);
+  const existingRow = await db
+    .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND doc_id = ? LIMIT 1')
+    .bind(collection, docId)
+    .first();
+  const existingData = parseDocRow(existingRow);
+
+  let nextData: Record<string, any> =
+    merge && existingData ? { ...existingData, ...(data || {}) } : { ...(data || {}) };
+
+  if (collection === 'bookings') {
+    nextData = preserveLockedAgentReferral(existingData, nextData);
+  }
+
+  const cols = extractIndexedColumns(docId, nextData);
+
+  await db
+    .prepare(
+      `INSERT INTO documents (
+        collection, doc_id, status, email, uid, user_id, booking_id, tour_id,
+        date, code, chat_id, slug, category, created_at, updated_at, data
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(collection, doc_id) DO UPDATE SET
+        status = excluded.status,
+        email = excluded.email,
+        uid = excluded.uid,
+        user_id = excluded.user_id,
+        booking_id = excluded.booking_id,
+        tour_id = excluded.tour_id,
+        date = excluded.date,
+        code = excluded.code,
+        chat_id = excluded.chat_id,
+        slug = excluded.slug,
+        category = excluded.category,
+        updated_at = excluded.updated_at,
+        data = excluded.data`
+    )
+    .bind(
+      collection,
+      cols.doc_id,
+      cols.status,
+      cols.email,
+      cols.uid,
+      cols.user_id,
+      cols.booking_id,
+      cols.tour_id,
+      cols.date,
+      cols.code,
+      cols.chat_id,
+      cols.slug,
+      cols.category,
+      cols.created_at,
+      cols.updated_at,
+      cols.data
+    )
+    .run();
+
+  return { id: docId, created: !existingRow };
+}
+
+export async function rawExportAllCollections(
+  db: D1LikeDatabase,
+  collections?: string[]
+) {
+  await ensureD1Schema(db);
+  const targetCollections = collections?.length
+    ? collections.filter((c) => APP_COLLECTION_SET.has(c))
+    : [...APP_COLLECTIONS];
+
+  const snapshot: Record<string, any[]> = {};
+  for (const col of targetCollections) {
+    snapshot[col] = await rawListCollection(db, { collection: col, limit: 5000 });
+  }
+  return {
+    exportedAt: new Date().toISOString(),
+    collectionCount: targetCollections.length,
+    data: snapshot,
+  };
+}
+
+export async function rawBatchUpsertDocuments(
+  db: D1LikeDatabase,
+  collection: string,
+  documents: Array<{ docId: string; data: Record<string, any> }>
+) {
+  await ensureD1Schema(db);
+  assertValidCollection(collection);
+  let inserted = 0;
+  let updated = 0;
+  for (const item of documents) {
+    const res = await rawUpsertDocument(db, collection, item.docId, item.data || {}, false);
+    if (res.created) inserted++;
+    else updated++;
+  }
+  return { success: true, collection, inserted, updated };
+}
+
+// =============================================================================
+// RBAC-Enforced Document Operations (Client-Facing API)
+// =============================================================================
+
+export async function d1ListCollection(
+  db: D1LikeDatabase,
+  actor: D1ActorContext,
+  args: {
+    collection: string;
+    limit?: number;
+    status?: string;
+    userId?: string;
+    bookingId?: string;
+    email?: string;
+    chatId?: string;
+  }
+): Promise<Record<string, any>[]> {
+  await ensureD1Schema(db);
+  assertValidCollection(args.collection);
+
+  if (BOSS_ONLY_READ_COLLECTIONS.has(args.collection) && !actor.isManagerOrBoss) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Unauthorized: Manager or Boss privileges required for ${args.collection}.`
+    );
+  }
+
+  const isPublic = PUBLIC_READ_COLLECTIONS.has(args.collection);
+  if (!isPublic && !actor.isStaff) {
+    const customerScoped = new Set([
+      'bookings',
+      'waivers',
+      'supportTickets',
+      'saved_itineraries',
+      'users',
+    ]);
+    if (!actor.authenticated || !customerScoped.has(args.collection)) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        `Unauthorized: Staff authentication required to list ${args.collection}.`
+      );
+    }
+  }
+
+  let rows = await rawListCollection(db, {
+    ...args,
+    limit: Math.min(Math.max(Number(args.limit) || 500, 1), 2000),
+  });
+
+  if (!isPublic && !actor.isStaff) {
+    rows = rows.filter((d) => {
+      return (
+        (actor.uid && (d.userId === actor.uid || d.id === actor.uid || d.uid === actor.uid)) ||
+        (actor.email &&
+          (String(d.email || '').toLowerCase() === actor.email ||
+            String(d.customerData?.email || '').toLowerCase() === actor.email))
+      );
+    });
+  }
+
+  return rows;
+}
+
+export async function d1GetDocument(
+  db: D1LikeDatabase,
+  actor: D1ActorContext,
+  collection: string,
+  docId: string
+): Promise<Record<string, any> | null> {
+  await ensureD1Schema(db);
+  assertValidCollection(collection);
+
+  if (BOSS_ONLY_READ_COLLECTIONS.has(collection) && !actor.isManagerOrBoss) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Unauthorized: Manager or Boss privileges required for ${collection}.`
+    );
+  }
+
+  const docData = await rawGetDocument(db, collection, docId);
+  if (!docData) return null;
+
+  if (!PUBLIC_READ_COLLECTIONS.has(collection) && !actor.isStaff) {
+    const isOwner =
+      actor.authenticated &&
+      ((actor.uid && (docData.userId === actor.uid || docId === actor.uid || docData.uid === actor.uid)) ||
+        (actor.email &&
+          (String(docData.email || '').toLowerCase() === actor.email ||
+            String(docData.customerData?.email || '').toLowerCase() === actor.email)));
+
+    if (!isOwner) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        `Unauthorized: Cannot read ${collection}/${docId}.`
+      );
+    }
+  }
+
+  return docData;
+}
+
+export async function d1UpsertDocument(
+  db: D1LikeDatabase,
+  actor: D1ActorContext,
+  args: {
+    collection: string;
+    docId: string;
+    data: Record<string, any>;
+    merge?: boolean;
+  }
+) {
+  await ensureD1Schema(db);
+  assertValidCollection(args.collection);
+
+  const existingData = await rawGetDocument(db, args.collection, args.docId);
+  const isPublicCreate = !existingData && PUBLIC_CREATE_COLLECTIONS.has(args.collection);
+  const isSelfProfile =
+    args.collection === 'users' && actor.authenticated && actor.uid === args.docId;
+
+  if (!actor.isStaff && !isPublicCreate && !isSelfProfile) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Unauthorized: Staff authentication required to write ${args.collection}.`
+    );
+  }
+
+  if (args.collection === 'system_logs' && existingData) {
+    throw new D1AppError(403, 'permission-denied', 'Forbidden: system_logs entries are append-only.');
+  }
+
+  // 1. Settings: RBAC matrix is strictly Super Admin only; other settings Manager/Boss only
+  if (args.collection === 'settings') {
+    if (args.docId === 'rbac_config' && !actor.isBoss) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Forbidden: Only Super Admin can modify RBAC configuration.'
+      );
+    }
+    if (!actor.isManagerOrBoss) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Forbidden: Only Manager or Super Admin can modify settings.'
+      );
+    }
+  }
+
+  // 2. Users: strict role hierarchy (no self-escalation, Manager cannot edit/assign Boss or Manager)
+  if (args.collection === 'users' && !actor.isBoss) {
+    const targetExistingRole = String(existingData?.role || 'customer').toLowerCase();
+    const requestedRole = String(args.data?.role ?? targetExistingRole).toLowerCase();
+    if (isSelfProfile) {
+      if (
+        requestedRole !== targetExistingRole ||
+        args.data?.useCustomPermissions !== undefined ||
+        args.data?.customPermissions !== undefined ||
+        (args.data?.status !== undefined && args.data?.status !== existingData?.status)
+      ) {
+        throw new D1AppError(
+          403,
+          'permission-denied',
+          'Forbidden: Users cannot change their own role, status, or custom permissions.'
+        );
+      }
+    } else if (actor.isManagerOrBoss) {
+      if (MANAGER_OR_BOSS_ROLES.has(targetExistingRole) || MANAGER_OR_BOSS_ROLES.has(requestedRole)) {
+        throw new D1AppError(
+          403,
+          'permission-denied',
+          'Forbidden: Managers cannot edit or assign Manager or Super Admin accounts.'
+        );
+      }
+    } else {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Forbidden: Only Super Admin or Manager can modify other user accounts.'
+      );
+    }
+  }
+
+  // 3. Accounting & Payouts: Accounting / Manager / Boss only
+  if (
+    ACCOUNTING_STRICT_WRITE_COLLECTIONS.has(args.collection) &&
+    !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+    !actor.isBoss
+  ) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Forbidden: Accounting, Manager, or Super Admin role required to write ${args.collection}.`
+    );
+  }
+  if (
+    args.collection === 'accounting_docs' &&
+    existingData &&
+    !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+    !actor.isBoss
+  ) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      'Forbidden: Only Accounting, Manager, or Super Admin can update or settle invoices.'
+    );
+  }
+
+  // 4. Wristband Stock & Issued Bands
+  if (
+    args.collection === 'rfid_band_inventory' &&
+    !TICKETING_OR_ABOVE_ROLES.has(actor.role) &&
+    !actor.isBoss
+  ) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      'Forbidden: Ticketing Staff, Manager, or Super Admin role required for Band Stock.'
+    );
+  }
+  if (
+    args.collection === 'rfid_wristbands' &&
+    !TICKETING_OR_ABOVE_ROLES.has(actor.role) &&
+    !COUNTER_OR_FIELD_ROLES.has(actor.role) &&
+    !actor.isBoss
+  ) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      'Forbidden: Ticketing, Counter, or Field Staff role required to modify wristbands.'
+    );
+  }
+
+  let nextData: Record<string, any> =
+    args.merge !== false && existingData
+      ? { ...existingData, ...(args.data || {}) }
+      : { ...(args.data || {}) };
+
+  // 5. Bookings: enforce Reservation vs Ticketing vs Accounting boundaries
+  if (args.collection === 'bookings' && actor.authenticated && !actor.isManagerOrBoss) {
+    const existingPay = String(existingData?.paymentStatus || 'pending').toLowerCase();
+    const nextPay = String(nextData.paymentStatus || existingPay).toLowerCase();
+    if (
+      actor.role === 'reservation' &&
+      nextPay !== existingPay &&
+      (nextPay === 'paid' || nextPay === 'partially_paid')
+    ) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Forbidden: Only Accounting, Manager, or Super Admin can mark bookings Paid.'
+      );
+    }
+    if (TICKETING_OR_ABOVE_ROLES.has(actor.role) && !RESERVATION_OR_ABOVE_ROLES.has(actor.role)) {
+      const allowedTicketingFields = new Set([
+        'rfidUid',
+        'wristbandStatus',
+        'rfidConverted',
+        'nfcBandsWritten',
+        'nfcBands',
+        'rfidWriteMethod',
+        'rfidWrittenAt',
+        'bandWritten',
+        'bandUids',
+        'wristbandUids',
+        'bandStatus',
+        'rfidStatus',
+        'customerId',
+        'gtCode',
+        'bandCode',
+        'bandBookingId',
+        'pointsBalance',
+        'logs',
+        'updatedAt',
+      ]);
+      const touchedKeys = Object.keys(args.data || {});
+      if (touchedKeys.some((k) => !allowedTicketingFields.has(k))) {
+        throw new D1AppError(
+          403,
+          'permission-denied',
+          'Forbidden: Ticketing Staff can only update wristband fields on bookings.'
+        );
+      }
+    }
+  }
+
+  return await rawUpsertDocument(db, args.collection, args.docId, nextData, false);
+}
+
+export async function d1DeleteDocument(
+  db: D1LikeDatabase,
+  actor: D1ActorContext,
+  collection: string,
+  docId: string
+) {
+  await ensureD1Schema(db);
+  assertValidCollection(collection);
+
+  if (collection === 'system_logs') {
+    throw new D1AppError(403, 'permission-denied', 'Forbidden: system_logs records are immutable.');
+  }
+
+  if (collection === 'rfid_band_inventory') {
+    if (!TICKETING_OR_ABOVE_ROLES.has(actor.role) && !actor.isBoss) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Unauthorized: Ticketing, Manager, or Super Admin required to remove band stock.'
+      );
+    }
+  } else if (MANAGER_OR_BOSS_DELETE_COLLECTIONS.has(collection)) {
+    if (!actor.isManagerOrBoss) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        `Unauthorized: Manager or Boss approval required to delete from ${collection}.`
+      );
+    }
+  } else if (!actor.isManagerOrBoss) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Unauthorized: Manager or Boss access required to delete from ${collection}.`
+    );
+  }
+
+  const existing = await rawGetDocument(db, collection, docId);
+  if (!existing) {
+    return { deleted: false, reason: 'not_found' };
+  }
+
+  if (collection === 'users') {
+    const role = String(existing.role || '').toLowerCase();
+    const email = String(existing.email || '').toLowerCase();
+    if (BOSS_ROLES.has(role) || BOSS_EMAILS.includes(email)) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Forbidden: Superadmin / Boss accounts cannot be deleted.'
+      );
+    }
+    if (!actor.isBoss && MANAGER_OR_BOSS_ROLES.has(role)) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Forbidden: Managers cannot delete other Manager accounts.'
+      );
+    }
+    if (actor.uid && docId === actor.uid) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Forbidden: Users cannot delete their own account.'
+      );
+    }
+  }
+
+  await db
+    .prepare('DELETE FROM documents WHERE collection = ? AND doc_id = ?')
+    .bind(collection, docId)
+    .run();
+
+  return { deleted: true, id: docId };
+}
+
+export async function d1ReserveInventory(
+  db: D1LikeDatabase,
+  args: { tourId: string; date: string; quantity: number; defaultMaxCapacity?: number }
+) {
+  await ensureD1Schema(db);
+  if (!args.quantity || args.quantity <= 0) {
+    throw new D1AppError(400, 'invalid-argument', 'Quantity must be greater than zero.');
+  }
+  const inventoryId = `${args.tourId}_${args.date}_daily`;
+  const existing = await rawGetDocument(db, 'inventory', inventoryId);
+  const maxCapacity = existing?.maxCapacity ?? args.defaultMaxCapacity ?? 20;
+  const bookedCount = Number(existing?.bookedCount ?? 0);
+
+  if (bookedCount + args.quantity > maxCapacity) {
+    return {
+      success: false,
+      error: 'Insufficient remaining capacity for selected date.',
+      remainingSlots: Math.max(0, maxCapacity - bookedCount),
+    };
+  }
+
+  await rawUpsertDocument(
+    db,
+    'inventory',
+    inventoryId,
+    {
+      ...(existing || {}),
+      tourId: args.tourId,
+      date: args.date,
+      maxCapacity,
+      bookedCount: bookedCount + args.quantity,
+      updatedAt: new Date().toISOString(),
+    },
+    false
+  );
+
+  return {
+    success: true,
+    remainingSlots: maxCapacity - (bookedCount + args.quantity),
+    bookedCount: bookedCount + args.quantity,
+  };
+}
+
+export async function d1DeductWristbandCoins(
+  db: D1LikeDatabase,
+  actor: D1ActorContext,
+  args: {
+    bandDocId: string;
+    amount: number;
+    idempotencyKey: string;
+    itemName?: string;
+    station?: string;
+    cashierId?: string;
+  }
+) {
+  await ensureD1Schema(db);
+  if (!actor.isStaff) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      'Unauthorized: Staff role required for wristband redemption.'
+    );
+  }
+  if (!args.amount || args.amount <= 0) {
+    throw new D1AppError(400, 'invalid-argument', 'Deduction amount must be greater than zero.');
+  }
+
+  const existingTap = await rawGetDocument(db, 'nfc_tap_logs', args.idempotencyKey);
+  if (existingTap) {
+    return {
+      success: true,
+      deduplicated: true,
+      balanceAfter: existingTap.balanceAfter ?? 0,
+    };
+  }
+
+  const band = await rawGetDocument(db, 'rfid_wristbands', args.bandDocId);
+  if (!band) {
+    throw new D1AppError(404, 'not-found', `Wristband ${args.bandDocId} not found.`);
+  }
+
+  const currentCoins = Number(band.balance ?? band.coins ?? 0);
+  if (currentCoins < args.amount) {
+    return {
+      success: false,
+      error: 'Insufficient wristband coin balance.',
+      currentBalance: currentCoins,
+    };
+  }
+
+  const newBalance = currentCoins - args.amount;
+  const now = new Date().toISOString();
+
+  await rawUpsertDocument(
+    db,
+    'rfid_wristbands',
+    args.bandDocId,
+    {
+      ...band,
+      balance: newBalance,
+      coins: newBalance,
+      totalSpent: Number(band.totalSpent || 0) + args.amount,
+      lastTapAt: now,
+      updatedAt: now,
+    },
+    false
+  );
+
+  await rawUpsertDocument(
+    db,
+    'nfc_tap_logs',
+    args.idempotencyKey,
+    {
+      id: args.idempotencyKey,
+      bandId: args.bandDocId,
+      code: band.code || args.bandDocId,
+      amount: args.amount,
+      balanceBefore: currentCoins,
+      balanceAfter: newBalance,
+      itemName: args.itemName || 'POS Redemption',
+      station: args.station || 'Redeem Station',
+      cashierId: args.cashierId || actor.uid || 'staff',
+      createdAt: now,
+    },
+    false
+  );
+
+  return {
+    success: true,
+    deduplicated: false,
+    balanceAfter: newBalance,
+  };
+}

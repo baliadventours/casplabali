@@ -9,8 +9,8 @@ import {
   inMemoryPersistence,
 } from 'firebase/auth';
 import { getFirestore, initializeFirestore } from 'firebase/firestore';
-import { isConvexConfigured } from './convexClient';
-import { adminProvisionConvexUser } from './convexAuthAdapter';
+import { isD1BackendEnabled } from './d1Client';
+import { adminProvisionD1User } from './d1AuthAdapter';
 
 declare const __FIREBASE_WEB_CONFIG__: {
   apiKey?: string;
@@ -79,12 +79,11 @@ export const db = firestoreDb;
 export const auth = getAuth(app);
 
 export function bindConvexAuthToken() {
-  // Convex queries, mutations, and storage requests authenticate directly via
-  // native Convex session tokens (`caspla_convex_session_token`).
+  // Sessions authenticate automatically via server-issued HttpOnly cookies & in-memory tokens.
 }
 
 /**
- * Provisions a real email/password user inside Convex Auth (`auth_accounts` + `users`)
+ * Provisions a real email/password user inside Cloudflare D1 Auth (`auth_accounts` + `users`)
  * so the active Superadmin session is never interrupted and no double signup is required.
  */
 export async function provisionAuthUserBySuperadmin(params: {
@@ -96,8 +95,8 @@ export async function provisionAuthUserBySuperadmin(params: {
   const cleanEmail = params.email.trim().toLowerCase();
   const cleanName = params.displayName.trim();
 
-  if (isConvexConfigured()) {
-    return await adminProvisionConvexUser({
+  if (isD1BackendEnabled()) {
+    return await adminProvisionD1User({
       email: cleanEmail,
       password: params.password,
       displayName: cleanName,

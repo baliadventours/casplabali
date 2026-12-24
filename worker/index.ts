@@ -1,13 +1,44 @@
-import type { ExecutionContext, Fetcher } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  ExecutionContext,
+  Fetcher,
+  R2Bucket,
+} from '@cloudflare/workers-types';
+import {
+  D1AppError,
+  d1AuthAdminProvisionUser,
+  d1AuthConfirmPasswordReset,
+  d1AuthCreateResetToken,
+  d1AuthSignIn,
+  d1AuthSignInWithGoogle,
+  d1AuthSignOut,
+  d1AuthSignUp,
+  d1AuthUpdateProfile,
+  d1DeductWristbandCoins,
+  d1DeleteDocument,
+  d1GetDocument,
+  d1ListCollection,
+  d1ReserveInventory,
+  d1UpsertDocument,
+  ensureD1Schema,
+  randomHex,
+  rawBatchUpsertDocuments,
+  rawExportAllCollections,
+  rawGetDocument,
+  rawListCollection,
+  rawUpsertDocument,
+  resolveActorFromToken,
+  type D1ActorContext,
+} from './d1Engine';
 
 export interface Env {
   ASSETS: Fetcher;
 
-  // Convex Edge Connection (Required in production)
-  CONVEX_SITE_URL?: string;
-  CONVEX_URL?: string;
-  VITE_CONVEX_URL?: string;
-  CONVEX_WORKER_SECRET?: string;
+  // Cloudflare D1 Primary Database (Required)
+  DB?: D1Database;
+
+  // Optional Cloudflare R2 Bucket for large media uploads (falls back to D1 BLOB if unbound)
+  UPLOADS?: R2Bucket;
 
   // Governance & Auth
   ADMIN_EMAIL?: string;
@@ -38,282 +69,115 @@ export interface Env {
   WABA_VERIFY_TOKEN?: string;
 }
 
-interface VerifiedCaller {
-  authenticated: boolean;
-  uid: string | null;
-  email: string | null;
-  role: string;
-  isBoss: boolean;
-  isManagerOrBoss: boolean;
-  isStaff: boolean;
-}
-
-const BOSS_EMAILS = new Set([
-  'baliadventours@gmail.com',
-  'admin@tripbone.com',
-  'kuotabox@gmail.com',
-]);
-
-const BOSS_ROLES = new Set(['boss', 'admin', 'superadmin']);
-const MANAGER_OR_BOSS_ROLES = new Set(['boss', 'admin', 'superadmin', 'manager']);
-const STAFF_ROLES = new Set([
-  'boss',
-  'admin',
-  'superadmin',
-  'manager',
-  'reservation',
-  'ticketing_staff',
-  'ticketing',
-  'ticketing staff',
-  'boat_staff',
-  'watersport_staff',
-  'fnb_staff',
-  'tour_staff',
-  'package_staff',
-  'accounting',
-  'counter',
-  'field',
-  'operator',
-  'tour_operation',
-  'band_admin',
-]);
+const SESSION_COOKIE_NAME = 'caspla_session';
+const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'X-Powered-By': 'Caspla-Cloudflare-Worker',
+      'X-Powered-By': 'Caspla-Cloudflare-Worker-D1',
       ...extraHeaders,
     },
   });
 }
 
-function corsHeaders(request: Request): Record<string, string> {
-  const origin = request.headers.get('Origin') || '*';
-  return {
-    'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
-  };
+function sameOriginCorsHeaders(request: Request, url: URL): Record<string, string> {
+  const origin = request.headers.get('Origin');
+  if (!origin) return {};
+  if (origin === url.origin) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
+      Vary: 'Origin',
+    };
+  }
+  return {};
 }
 
-function getConvexCloudUrl(env: Env): string {
-  return (env.CONVEX_URL || env.VITE_CONVEX_URL || '').trim().replace(/\/+$/, '');
+function parseCookieValue(cookieHeader: string | null, name: string): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      const val = part.slice(eqIdx + 1).trim();
+      return val ? decodeURIComponent(val) : null;
+    }
+  }
+  return null;
 }
 
-function getConvexSiteUrl(env: Env): string {
-  const raw = (env.CONVEX_SITE_URL || '').trim().replace(/\/+$/, '');
-  if (raw) return raw;
-  const cloudUrl = getConvexCloudUrl(env);
-  if (cloudUrl.endsWith('.convex.cloud')) {
-    return cloudUrl.replace(/\.convex\.cloud$/, '.convex.site');
+function buildSessionCookieHeader(token: string, isSecure: boolean): string {
+  const encoded = encodeURIComponent(token);
+  if (isSecure) {
+    return `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_MAX_AGE_SEC}`;
   }
-  return '';
+  return `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`;
 }
 
-async function callConvexQuery<T = any>(
-  env: Env,
-  payload: {
-    action: 'list' | 'get' | 'exportAll';
-    collection?: string;
-    docId?: string;
-    limit?: number;
-    status?: string;
-    chatId?: string;
-    collections?: string[];
+function buildClearCookieHeader(isSecure: boolean): string {
+  if (isSecure) {
+    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`;
   }
-): Promise<T | null> {
-  const baseUrl = getConvexSiteUrl(env);
-  if (!baseUrl || !env.CONVEX_WORKER_SECRET) return null;
-
-  const res = await fetch(`${baseUrl}/api/worker/query`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Worker-Secret': env.CONVEX_WORKER_SECRET,
-    },
-    body: JSON.stringify(payload),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Convex query error (${res.status}): ${errText}`);
-  }
-  const parsed = (await res.json()) as { data?: T } & T;
-  return (payload.action === 'exportAll' ? parsed : parsed.data ?? null) as T | null;
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
-async function callConvexMutate<T = any>(
-  env: Env,
-  payload: {
-    action: 'upsert' | 'batchUpsert' | 'resetCollection';
-    collection?: string;
-    docId?: string;
-    data?: any;
-    merge?: boolean;
-    documents?: Array<{ docId: string; data: any }>;
-  }
-): Promise<T | null> {
-  const baseUrl = getConvexSiteUrl(env);
-  if (!baseUrl || !env.CONVEX_WORKER_SECRET) return null;
-
-  const res = await fetch(`${baseUrl}/api/worker/mutate`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Worker-Secret': env.CONVEX_WORKER_SECRET,
-    },
-    body: JSON.stringify(payload),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Convex mutate error (${res.status}): ${errText}`);
-  }
-  return (await res.json()) as T;
-}
-
-function decodeJwtPayloadUnsafe(token: string): Record<string, any> | null {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-    const jsonStr = atob(padded);
-    return JSON.parse(jsonStr);
-  } catch {
-    return null;
-  }
-}
-
-async function verifyCallerToken(request: Request, env: Env): Promise<VerifiedCaller> {
+function extractCallerToken(request: Request): { token: string | null; viaCookie: boolean } {
   const authHeader = request.headers.get('Authorization') || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  if (!token || token === 'undefined' || token === 'null') {
-    return {
-      authenticated: false,
-      uid: null,
-      email: null,
-      role: 'guest',
-      isBoss: false,
-      isManagerOrBoss: false,
-      isStaff: false,
-    };
-  }
-
-  // Primary: Verify native Convex session token (`caspla_sess_...`)
-  const convexSite = getConvexSiteUrl(env);
-  if (convexSite && env.CONVEX_WORKER_SECRET && !token.includes('.')) {
-    try {
-      const verifyRes = await fetch(`${convexSite}/api/auth/verify`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Worker-Secret': env.CONVEX_WORKER_SECRET,
-        },
-        body: JSON.stringify({ token }),
-      });
-      if (verifyRes.ok) {
-        const result = (await verifyRes.json()) as {
-          valid?: boolean;
-          actor?: VerifiedCaller;
-        };
-        if (result.valid && result.actor) {
-          return {
-            authenticated: true,
-            uid: result.actor.uid,
-            email: result.actor.email,
-            role: result.actor.role,
-            isBoss: Boolean(result.actor.isBoss),
-            isManagerOrBoss: Boolean(result.actor.isManagerOrBoss),
-            isStaff: Boolean(result.actor.isStaff),
-          };
-        }
-      }
-    } catch {
-      // fall through
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer && bearer !== 'undefined' && bearer !== 'null') {
+      return { token: bearer, viaCookie: false };
     }
-    return {
-      authenticated: false,
-      uid: null,
-      email: null,
-      role: 'guest',
-      isBoss: false,
-      isManagerOrBoss: false,
-      isStaff: false,
-    };
   }
+  const cookieToken = parseCookieValue(request.headers.get('Cookie'), SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    return { token: cookieToken, viaCookie: true };
+  }
+  return { token: null, viaCookie: false };
+}
 
-  let claims: Record<string, any> | null = null;
+function assertCsrfSafeForCookieMutation(request: Request, url: URL, viaCookie: boolean): void {
+  if (!viaCookie) return;
+  const method = request.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
 
-  // Verify Google / Firebase OIDC tokens via Google tokeninfo endpoint or standard JWT expiry
-  try {
-    const verifyRes = await fetch(
-      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`
+  const customHeader = request.headers.get('X-Requested-With');
+  if (customHeader === 'CasplaOps') return;
+
+  const origin = request.headers.get('Origin');
+  if (origin && origin === url.origin) return;
+
+  throw new D1AppError(403, 'csrf-blocked', 'Forbidden: Cross-site request blocked.');
+}
+
+function requireD1(env: Env): D1Database {
+  if (!env.DB) {
+    throw new D1AppError(
+      503,
+      'd1-not-bound',
+      'Cloudflare D1 database binding (DB) is not configured. Run `npx wrangler d1 create casplabali-db` and add the database_id to wrangler.toml.'
     );
-    if (verifyRes.ok) {
-      claims = (await verifyRes.json()) as Record<string, any>;
-    }
-  } catch {
-    // fallback to structured JWT expiry inspection if OIDC provider is Clerk/custom
   }
+  return env.DB;
+}
 
-  if (!claims) {
-    const decoded = decodeJwtPayloadUnsafe(token);
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (decoded && (!decoded.exp || Number(decoded.exp) > nowSec)) {
-      claims = decoded;
-    }
-  }
-
-  if (!claims) {
-    return {
-      authenticated: false,
-      uid: null,
-      email: null,
-      role: 'guest',
-      isBoss: false,
-      isManagerOrBoss: false,
-      isStaff: false,
-    };
-  }
-
-  const uid = String(claims.user_id || claims.sub || '').trim() || null;
-  const email = String(claims.email || '').trim().toLowerCase() || null;
-  const configuredAdmin = (env.ADMIN_EMAIL || '').trim().toLowerCase();
-  const isBossEmail =
-    Boolean(email) && (BOSS_EMAILS.has(email!) || (Boolean(configuredAdmin) && email === configuredAdmin));
-
-  let role = String(claims.role || 'customer').toLowerCase();
-  if (uid) {
-    try {
-      const userDoc = await callConvexQuery<any>(env, {
-        action: 'get',
-        collection: 'users',
-        docId: uid,
-      });
-      if (userDoc?.role) {
-        role = String(userDoc.role).toLowerCase();
-      }
-    } catch {
-      // preserve JWT role when Convex lookup is unavailable
-    }
-  }
-
-  const isBoss = isBossEmail || BOSS_ROLES.has(role);
-  const isManagerOrBoss = isBoss || MANAGER_OR_BOSS_ROLES.has(role);
-  const isStaff = isManagerOrBoss || STAFF_ROLES.has(role);
-
-  return {
-    authenticated: true,
-    uid,
-    email,
-    role,
-    isBoss,
-    isManagerOrBoss,
-    isStaff,
-  };
+async function resolveCaller(request: Request, url: URL, env: Env): Promise<{
+  actor: D1ActorContext;
+  token: string | null;
+  viaCookie: boolean;
+}> {
+  const db = requireD1(env);
+  const { token, viaCookie } = extractCallerToken(request);
+  assertCsrfSafeForCookieMutation(request, url, viaCookie);
+  const actor = await resolveActorFromToken(db as any, token, env.ADMIN_EMAIL);
+  return { actor, token, viaCookie };
 }
 
 function isBlockedPrivateHost(hostname: string): boolean {
@@ -329,7 +193,6 @@ function isBlockedPrivateHost(hostname: string): boolean {
     return true;
   }
 
-  // IPv4 private / loopback / link-local ranges
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
     const [, aStr, bStr] = ipv4Match;
@@ -348,7 +211,6 @@ function isBlockedPrivateHost(hostname: string): boolean {
     }
   }
 
-  // IPv6 ULA / link-local
   if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
     return true;
   }
@@ -371,15 +233,13 @@ async function resolveGeminiKey(bodyKey: string | undefined, env: Env): Promise<
   if (env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim().length > 10) {
     return env.GEMINI_API_KEY.trim();
   }
-  try {
-    const commSettings = await callConvexQuery<any>(env, {
-      action: 'get',
-      collection: 'communicationSettings',
-      docId: 'global',
-    });
-    if (commSettings?.geminiApiKey) return String(commSettings.geminiApiKey).trim();
-  } catch {
-    // ignore missing settings
+  if (env.DB) {
+    try {
+      const commSettings = await rawGetDocument(env.DB as any, 'communicationSettings', 'global');
+      if (commSettings?.geminiApiKey) return String(commSettings.geminiApiKey).trim();
+    } catch {
+      // ignore missing settings
+    }
   }
   return '';
 }
@@ -455,15 +315,13 @@ async function callGeminiRest(
 
 async function resolveCommSettings(env: Env): Promise<Record<string, any>> {
   let settings: Record<string, any> = {};
-  try {
-    const doc = await callConvexQuery<Record<string, any>>(env, {
-      action: 'get',
-      collection: 'communicationSettings',
-      docId: 'global',
-    });
-    if (doc) settings = doc;
-  } catch {
-    // use env defaults
+  if (env.DB) {
+    try {
+      const doc = await rawGetDocument(env.DB as any, 'communicationSettings', 'global');
+      if (doc) settings = doc;
+    } catch {
+      // use env defaults
+    }
   }
 
   return {
@@ -711,7 +569,6 @@ async function sendWhatsAppEdge(
     return { success: true, provider: 'whapi', data };
   }
 
-  // Default: OpenWA gateway
   const baseUrl = String(params.baseUrl || comm.openwaBaseUrl || '').replace(/\/+$/, '');
   const apiKey = params.token || comm.openwaApiKey;
   const session = params.sessionId || comm.openwaSessionId || 'baliadventours';
@@ -738,88 +595,220 @@ async function sendWhatsAppEdge(
   return { success: true, provider: 'openwa', data };
 }
 
+function escapeHtml(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const SAFE_UPLOAD_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'application/pdf',
+]);
+
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
+    const isSecure = url.protocol === 'https:';
+    const cors = sameOriginCorsHeaders(request, url);
 
     if (request.method === 'OPTIONS' && pathname.startsWith('/api/')) {
-      return new Response(null, { status: 204, headers: corsHeaders(request) });
+      return new Response(null, { status: 204, headers: cors });
     }
 
     try {
       // -----------------------------------------------------------------------
-      // 1. Health Check
+      // 1. Health & Runtime Config
       // -----------------------------------------------------------------------
       if (pathname === '/api/health' && request.method === 'GET') {
-        const convexUrl = getConvexSiteUrl(env);
-        let convexStatus = convexUrl ? 'configured' : 'missing';
-        if (convexUrl) {
+        let d1Status = env.DB ? 'configured' : 'missing';
+        if (env.DB) {
           try {
-            const ping = await fetch(`${convexUrl}/api/health`);
-            convexStatus = ping.ok ? 'connected' : `http_${ping.status}`;
+            await ensureD1Schema(env.DB as any);
+            await env.DB.prepare('SELECT 1 AS ok').first();
+            d1Status = 'connected';
           } catch {
-            convexStatus = 'unreachable';
+            d1Status = 'error';
           }
         }
-        return json({
-          status: 'ok',
-          runtime: 'cloudflare-workers',
-          database: 'convex',
-          auth: 'convex',
-          convexStatus,
-          timestamp: new Date().toISOString(),
-        });
+        return json(
+          {
+            status: 'ok',
+            runtime: 'cloudflare-workers',
+            database: 'cloudflare-d1',
+            auth: 'd1-native',
+            d1Status,
+            r2Uploads: Boolean(env.UPLOADS),
+            timestamp: new Date().toISOString(),
+          },
+          200,
+          cors
+        );
+      }
+
+      if (pathname === '/api/runtime-config' && request.method === 'GET') {
+        return json(
+          {
+            runtime: 'cloudflare-workers',
+            database: 'd1',
+            adminEmail: env.ADMIN_EMAIL || '',
+          },
+          200,
+          cors
+        );
       }
 
       // -----------------------------------------------------------------------
-      // 1b. Convex Native Password Reset Email Dispatch (No Firebase Domain)
+      // 2. Native Cloudflare D1 Authentication API
       // -----------------------------------------------------------------------
+      if (pathname === '/api/auth/signup' && request.method === 'POST') {
+        const db = requireD1(env);
+        const body = (await request.json().catch(() => ({}))) as {
+          email?: string;
+          password?: string;
+          displayName?: string;
+        };
+        const res = await d1AuthSignUp(
+          db as any,
+          {
+            email: String(body.email || ''),
+            password: String(body.password || ''),
+            displayName: body.displayName,
+          },
+          env.ADMIN_EMAIL
+        );
+        return json(res, 200, {
+          ...cors,
+          'Set-Cookie': buildSessionCookieHeader(res.token, isSecure),
+        });
+      }
+
+      if (pathname === '/api/auth/signin' && request.method === 'POST') {
+        const db = requireD1(env);
+        const body = (await request.json().catch(() => ({}))) as {
+          email?: string;
+          password?: string;
+        };
+        const res = await d1AuthSignIn(
+          db as any,
+          {
+            email: String(body.email || ''),
+            password: String(body.password || ''),
+          },
+          env.ADMIN_EMAIL
+        );
+        return json(res, 200, {
+          ...cors,
+          'Set-Cookie': buildSessionCookieHeader(res.token, isSecure),
+        });
+      }
+
+      if (pathname === '/api/auth/session' && request.method === 'GET') {
+        const { actor, token } = await resolveCaller(request, url, env);
+        if (!actor.authenticated || !actor.uid) {
+          return json({ user: null }, 200, cors);
+        }
+        return json(
+          {
+            user: {
+              uid: actor.uid,
+              email: actor.email,
+              displayName: actor.displayName || actor.email?.split('@')[0] || '',
+              photoURL: actor.photoURL,
+              role: actor.role,
+            },
+            token: token || undefined,
+          },
+          200,
+          cors
+        );
+      }
+
+      if (pathname === '/api/auth/signout' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { token, viaCookie } = extractCallerToken(request);
+        assertCsrfSafeForCookieMutation(request, url, viaCookie);
+        await d1AuthSignOut(db as any, token);
+        return json(
+          { signedOut: true },
+          200,
+          {
+            ...cors,
+            'Set-Cookie': buildClearCookieHeader(isSecure),
+          }
+        );
+      }
+
+      if (pathname === '/api/auth/profile' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { token, viaCookie } = extractCallerToken(request);
+        assertCsrfSafeForCookieMutation(request, url, viaCookie);
+        if (!token) {
+          return json({ error: 'Unauthorized: Please sign in again.', code: 'auth/unauthorized' }, 401, cors);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          displayName?: string;
+          photoURL?: string;
+          email?: string;
+          newPassword?: string;
+        };
+        const updated = await d1AuthUpdateProfile(db as any, token, body, env.ADMIN_EMAIL);
+        return json(updated, 200, cors);
+      }
+
+      if (pathname === '/api/auth/admin-provision' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { token, viaCookie } = extractCallerToken(request);
+        assertCsrfSafeForCookieMutation(request, url, viaCookie);
+        if (!token) {
+          return json({ error: 'Unauthorized: Super Admin or Manager sign in required.', code: 'auth/unauthorized' }, 401, cors);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          email?: string;
+          password?: string;
+          displayName?: string;
+          role?: string;
+        };
+        const res = await d1AuthAdminProvisionUser(
+          db as any,
+          token,
+          {
+            email: String(body.email || ''),
+            password: String(body.password || ''),
+            displayName: String(body.displayName || ''),
+            role: body.role,
+          },
+          env.ADMIN_EMAIL
+        );
+        return json(res, 200, cors);
+      }
+
       if (pathname === '/api/auth/forgot-password' && request.method === 'POST') {
+        const db = requireD1(env);
         const body = (await request.json().catch(() => ({}))) as { email?: string };
         const cleanEmail = String(body.email || '').trim().toLowerCase();
         if (!cleanEmail || !cleanEmail.includes('@')) {
-          return json({ error: 'Please enter a valid email address.' }, 400);
+          return json({ error: 'Please enter a valid email address.' }, 400, cors);
         }
 
-        const convexSite = getConvexSiteUrl(env);
-        if (!convexSite || !env.CONVEX_WORKER_SECRET) {
-          return json(
-            {
-              error:
-                'CONVEX_WORKER_SECRET is required on Cloudflare Worker to send password reset links.',
-            },
-            503
-          );
-        }
-
-        const resetRes = await fetch(`${convexSite}/api/auth/request-reset`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Worker-Secret': env.CONVEX_WORKER_SECRET,
-          },
-          body: JSON.stringify({ email: cleanEmail }),
-        });
-
-        if (!resetRes.ok) {
-          return json({ error: 'Failed to initialize password reset in Convex.' }, 502);
-        }
-
-        const resetPayload = (await resetRes.json()) as {
-          found?: boolean;
-          token?: string;
-          email?: string;
-          displayName?: string;
-        };
-
+        const resetPayload = await d1AuthCreateResetToken(db as any, cleanEmail, env.ADMIN_EMAIL);
         if (resetPayload.found && resetPayload.token) {
           const baseOrigin = (env.APP_URL || url.origin).replace(/\/+$/, '');
           const resetLink = `${baseOrigin}/login?mode=reset&token=${encodeURIComponent(
             resetPayload.token
           )}`;
           const comm = await resolveCommSettings(env);
-          const recipientName = resetPayload.displayName || cleanEmail.split('@')[0];
+          const safeRecipientName = escapeHtml(resetPayload.displayName || cleanEmail.split('@')[0]);
+          const safeEmail = escapeHtml(cleanEmail);
 
           await dispatchEmailHttp(comm, {
             to: [cleanEmail],
@@ -828,8 +817,8 @@ export default {
               <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 32px 24px; color: #0F172A; background: #FFFFFF;">
                 <h2 style="margin: 0 0 12px; font-size: 20px; color: #0F766E;">Reset your Caspla Bali Group password</h2>
                 <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #334155;">
-                  Hello ${recipientName},<br/><br/>
-                  Follow the button below to set a new password for <strong>${cleanEmail}</strong>. This link expires in 1 hour.
+                  Hello ${safeRecipientName},<br/><br/>
+                  Follow the button below to set a new password for <strong>${safeEmail}</strong>. This link expires in 1 hour.
                 </p>
                 <div style="margin: 24px 0;">
                   <a href="${resetLink}" style="display: inline-block; padding: 12px 22px; background: #0F766E; color: #FFFFFF; text-decoration: none; font-weight: 600; font-size: 14px; border-radius: 10px;">
@@ -848,65 +837,271 @@ export default {
           });
         }
 
-        return json({ success: true });
+        return json({ success: true }, 200, cors);
+      }
+
+      if (pathname === '/api/auth/confirm-reset' && request.method === 'POST') {
+        const db = requireD1(env);
+        const body = (await request.json().catch(() => ({}))) as {
+          token?: string;
+          newPassword?: string;
+        };
+        const res = await d1AuthConfirmPasswordReset(
+          db as any,
+          {
+            token: String(body.token || ''),
+            newPassword: String(body.newPassword || ''),
+          },
+          env.ADMIN_EMAIL
+        );
+        return json(res, 200, {
+          ...cors,
+          'Set-Cookie': buildSessionCookieHeader(res.token, isSecure),
+        });
+      }
+
+      if (pathname === '/api/auth/google' && request.method === 'POST') {
+        const db = requireD1(env);
+        const body = (await request.json().catch(() => ({}))) as { idToken?: string };
+        const res = await d1AuthSignInWithGoogle(
+          db as any,
+          String(body.idToken || ''),
+          env.ADMIN_EMAIL
+        );
+        return json(res, 200, {
+          ...cors,
+          'Set-Cookie': buildSessionCookieHeader(res.token, isSecure),
+        });
       }
 
       // -----------------------------------------------------------------------
-      // 2. Convex Storage Media Upload & Delivery
+      // 3. Cloudflare D1 Document CRUD & Transactional API (RBAC-Enforced)
+      // -----------------------------------------------------------------------
+      if (pathname === '/api/d1/list' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        const body = (await request.json().catch(() => ({}))) as any;
+        const rows = await d1ListCollection(db as any, actor, {
+          collection: String(body.collection || ''),
+          limit: body.limit,
+          status: body.status,
+          userId: body.userId,
+          bookingId: body.bookingId,
+          email: body.email,
+          chatId: body.chatId,
+        });
+        return json({ data: rows }, 200, cors);
+      }
+
+      if (pathname === '/api/d1/get' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        const body = (await request.json().catch(() => ({}))) as any;
+        const doc = await d1GetDocument(
+          db as any,
+          actor,
+          String(body.collection || ''),
+          String(body.docId || '')
+        );
+        return json({ data: doc }, 200, cors);
+      }
+
+      if (pathname === '/api/d1/upsert' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        const body = (await request.json().catch(() => ({}))) as any;
+        const res = await d1UpsertDocument(db as any, actor, {
+          collection: String(body.collection || ''),
+          docId: String(body.docId || ''),
+          data: body.data || {},
+          merge: body.merge,
+        });
+        return json(res, 200, cors);
+      }
+
+      if (pathname === '/api/d1/delete' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        const body = (await request.json().catch(() => ({}))) as any;
+        const res = await d1DeleteDocument(
+          db as any,
+          actor,
+          String(body.collection || ''),
+          String(body.docId || '')
+        );
+        return json(res, 200, cors);
+      }
+
+      if (pathname === '/api/d1/reserve-inventory' && request.method === 'POST') {
+        const db = requireD1(env);
+        const body = (await request.json().catch(() => ({}))) as any;
+        const res = await d1ReserveInventory(db as any, {
+          tourId: String(body.tourId || ''),
+          date: String(body.date || ''),
+          quantity: Number(body.quantity || 0),
+          defaultMaxCapacity: body.defaultMaxCapacity,
+        });
+        return json(res, 200, cors);
+      }
+
+      if (pathname === '/api/d1/deduct-wristband' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        const body = (await request.json().catch(() => ({}))) as any;
+        const res = await d1DeductWristbandCoins(db as any, actor, {
+          bandDocId: String(body.bandDocId || ''),
+          amount: Number(body.amount || 0),
+          idempotencyKey: String(body.idempotencyKey || ''),
+          itemName: body.itemName,
+          station: body.station,
+          cashierId: body.cashierId,
+        });
+        return json(res, 200, cors);
+      }
+
+      // -----------------------------------------------------------------------
+      // 4. Media Upload & Delivery (Cloudflare R2 or D1 BLOB)
       // -----------------------------------------------------------------------
       if (pathname === '/api/upload' && request.method === 'POST') {
-        const caller = await verifyCallerToken(request, env);
-        if (!caller.authenticated) {
-          return json({ error: 'Unauthorized: Sign in required to upload files.' }, 401);
-        }
-        const convexSite = getConvexSiteUrl(env);
-        if (!convexSite || !env.CONVEX_WORKER_SECRET) {
-          return json({ error: 'Convex storage backend not configured on Worker.' }, 503);
+        const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        if (!actor.authenticated) {
+          return json({ error: 'Unauthorized: Sign in required to upload files.' }, 401, cors);
         }
 
         const formData = await request.formData();
         const fileEntry = formData.get('image') || formData.get('file');
         if (!fileEntry || typeof fileEntry === 'string') {
-          return json({ error: 'No image file uploaded.' }, 400);
+          return json({ error: 'No image file uploaded.' }, 400, cors);
         }
         const file = fileEntry as File;
         const buffer = await file.arrayBuffer();
+        const maxSize = env.UPLOADS ? 15 * 1024 * 1024 : 4 * 1024 * 1024;
+        if (buffer.byteLength > maxSize) {
+          return json(
+            {
+              error: env.UPLOADS
+                ? 'File exceeds 15 MB limit.'
+                : 'File exceeds 4 MB D1 upload limit. Compress the image or bind an R2 bucket.',
+            },
+            413,
+            cors
+          );
+        }
 
-        const uploadRes = await fetch(`${convexSite}/api/upload`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': file.type || 'image/webp',
-            'X-File-Name': file.name || 'upload.webp',
-            'X-Worker-Secret': env.CONVEX_WORKER_SECRET,
+        const mime = SAFE_UPLOAD_MIME_TYPES.has((file.type || '').toLowerCase())
+          ? file.type.toLowerCase()
+          : 'image/webp';
+        const docId = `upl_${Date.now()}_${randomHex(6)}`;
+        const safeName = (file.name || 'upload.webp').replace(/[^\w.-]/g, '_').slice(0, 120);
+        const now = new Date().toISOString();
+
+        await ensureD1Schema(db as any);
+
+        let r2Key: string | null = null;
+        if (env.UPLOADS) {
+          r2Key = `uploads/${docId}_${safeName}`;
+          await env.UPLOADS.put(r2Key, buffer, {
+            httpMetadata: { contentType: mime },
+          });
+          await db
+            .prepare(
+              `INSERT INTO uploads (doc_id, name, mimetype, size, r2_key, blob_data, created_at)
+               VALUES (?, ?, ?, ?, ?, NULL, ?)`
+            )
+            .bind(docId, safeName, mime, buffer.byteLength, r2Key, now)
+            .run();
+        } else {
+          await db
+            .prepare(
+              `INSERT INTO uploads (doc_id, name, mimetype, size, r2_key, blob_data, created_at)
+               VALUES (?, ?, ?, ?, NULL, ?, ?)`
+            )
+            .bind(docId, safeName, mime, buffer.byteLength, new Uint8Array(buffer), now)
+            .run();
+        }
+
+        const publicUrl = `/api/uploads/${docId}`;
+        await rawUpsertDocument(
+          db as any,
+          'uploads',
+          docId,
+          {
+            id: docId,
+            name: safeName,
+            url: publicUrl,
+            mimetype: mime,
+            size: buffer.byteLength,
+            storage: r2Key ? 'r2' : 'd1',
+            createdAt: now,
           },
-          body: buffer,
-        });
+          false
+        );
 
-        const result = (await uploadRes.json()) as any;
-        return json(result, uploadRes.status);
+        return json(
+          {
+            success: true,
+            id: docId,
+            url: publicUrl,
+            name: safeName,
+            mimetype: mime,
+            size: buffer.byteLength,
+          },
+          200,
+          cors
+        );
       }
 
       if (pathname.startsWith('/api/uploads/') && request.method === 'GET') {
-        const docId = pathname.slice('/api/uploads/'.length);
-        const convexSite = getConvexSiteUrl(env);
-        if (!convexSite) {
-          return new Response('Convex storage unavailable', { status: 503 });
-        }
-        const upstream = await fetch(`${convexSite}/api/uploads/${encodeURIComponent(docId)}`);
-        if (!upstream.ok) {
+        const db = requireD1(env);
+        await ensureD1Schema(db as any);
+        const docId = decodeURIComponent(pathname.slice('/api/uploads/'.length));
+        const row: any = await db
+          .prepare('SELECT mimetype, r2_key, blob_data FROM uploads WHERE doc_id = ? LIMIT 1')
+          .bind(docId)
+          .first();
+
+        if (!row) {
           return new Response('File not found', { status: 404 });
         }
-        return new Response(upstream.body, {
-          status: 200,
-          headers: {
-            'Content-Type': upstream.headers.get('Content-Type') || 'image/webp',
-            'Cache-Control': 'public, max-age=31536000, immutable',
-          },
-        });
+
+        const contentType = SAFE_UPLOAD_MIME_TYPES.has(String(row.mimetype || '').toLowerCase())
+          ? String(row.mimetype)
+          : 'application/octet-stream';
+
+        if (row.r2_key && env.UPLOADS) {
+          const obj = await env.UPLOADS.get(String(row.r2_key));
+          if (!obj) return new Response('File not found', { status: 404 });
+          return new Response(obj.body as any, {
+            status: 200,
+            headers: {
+              'Content-Type': contentType,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'public, max-age=31536000, immutable',
+            },
+          });
+        }
+
+        if (row.blob_data) {
+          const bytes =
+            row.blob_data instanceof Uint8Array
+              ? row.blob_data
+              : new Uint8Array(row.blob_data as ArrayBuffer | number[]);
+          return new Response(bytes, {
+            status: 200,
+            headers: {
+              'Content-Type': contentType,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'public, max-age=31536000, immutable',
+            },
+          });
+        }
+
+        return new Response('File not found', { status: 404 });
       }
 
       // -----------------------------------------------------------------------
-      // 3. Hardened Image Proxy (SSRF-Protected)
+      // 5. Hardened Image Proxy (SSRF-Protected)
       // -----------------------------------------------------------------------
       if (pathname === '/api/image-proxy' && request.method === 'GET') {
         const imageUrl = url.searchParams.get('url');
@@ -941,17 +1136,19 @@ export default {
           status: 200,
           headers: {
             'Content-Type': upstream.headers.get('Content-Type') || 'image/jpeg',
+            'X-Content-Type-Options': 'nosniff',
             'Cache-Control': 'public, max-age=2592000',
           },
         });
       }
 
       // -----------------------------------------------------------------------
-      // 4. Email Sending & Diagnostics
+      // 6. Email Sending & Diagnostics
       // -----------------------------------------------------------------------
       if (pathname === '/api/send-email' && request.method === 'POST') {
+        const db = requireD1(env);
         const body = (await request.json()) as any;
-        const caller = await verifyCallerToken(request, env);
+        const { actor: caller } = await resolveCaller(request, url, env);
         const { to, subject, html, type, booking } = body || {};
 
         const isSelf =
@@ -976,7 +1173,7 @@ export default {
           !isOwner &&
           !(isAnonBooking && typeof type === 'string' && guestTypes.has(type))
         ) {
-          return json({ error: 'Unauthorized: Not permitted to send this email.' }, 403);
+          return json({ error: 'Unauthorized: Not permitted to send this email.' }, 403, cors);
         }
 
         const comm = await resolveCommSettings(env);
@@ -984,15 +1181,15 @@ export default {
         const result = await dispatchEmailHttp(comm, {
           to: recipients,
           subject: subject || `Caspla Bali Notification (${type || 'update'})`,
-          html: html || `<p>${subject || 'Notification from Caspla Bali Group'}</p>`,
+          html: html || `<p>${escapeHtml(String(subject || 'Notification from Caspla Bali Group'))}</p>`,
         });
 
         try {
-          await callConvexMutate(env, {
-            action: 'upsert',
-            collection: 'email_logs',
-            docId: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            data: {
+          await rawUpsertDocument(
+            db as any,
+            'email_logs',
+            `log_${Date.now()}_${randomHex(4)}`,
+            {
               to: recipients.join(', '),
               type: type || 'custom',
               bookingId: booking?.id || null,
@@ -1001,95 +1198,98 @@ export default {
               provider: comm.emailProvider,
               createdAt: new Date().toISOString(),
             },
-          });
+            false
+          );
         } catch {
           // non-fatal log error
         }
 
-        return json(result);
+        return json(result, 200, cors);
       }
 
       if (pathname === '/api/admin/email-diagnostic' && request.method === 'GET') {
-        const caller = await verifyCallerToken(request, env);
+        const db = requireD1(env);
+        const { actor: caller } = await resolveCaller(request, url, env);
         if (!caller.isManagerOrBoss) {
-          return json({ error: 'Unauthorized: Manager or Boss privileges required.' }, 403);
+          return json({ error: 'Unauthorized: Manager or Boss privileges required.' }, 403, cors);
         }
         const comm = await resolveCommSettings(env);
-        const recentLogs =
-          (await callConvexQuery<any[]>(env, {
-            action: 'list',
-            collection: 'email_logs',
-            limit: 30,
-          })) || [];
-
-        return json({
-          success: true,
-          runtime: 'cloudflare-workers',
-          database: 'convex',
-          resolvedConfiguration: {
-            emailProvider: comm.emailProvider,
-            senderEmail: comm.senderEmail,
-            senderName: comm.senderName,
-            adminNotificationEmail: comm.adminNotificationEmail,
-            emailApiKey_masked: maskSecret(comm.emailApiKey),
-          },
-          recentLogs,
+        const recentLogs = await rawListCollection(db as any, {
+          collection: 'email_logs',
+          limit: 30,
         });
+
+        return json(
+          {
+            success: true,
+            runtime: 'cloudflare-workers',
+            database: 'cloudflare-d1',
+            resolvedConfiguration: {
+              emailProvider: comm.emailProvider,
+              senderEmail: comm.senderEmail,
+              senderName: comm.senderName,
+              adminNotificationEmail: comm.adminNotificationEmail,
+              emailApiKey_masked: maskSecret(comm.emailApiKey),
+            },
+            recentLogs,
+          },
+          200,
+          cors
+        );
       }
 
       // -----------------------------------------------------------------------
-      // 5. Boss Backup & Restore (Proxied securely to Convex)
+      // 7. Boss Backup & Restore (Directly in Cloudflare D1)
       // -----------------------------------------------------------------------
       if (pathname === '/api/admin/backup' && request.method === 'GET') {
-        const caller = await verifyCallerToken(request, env);
+        const db = requireD1(env);
+        const { actor: caller } = await resolveCaller(request, url, env);
         if (!caller.isBoss) {
-          return json({ error: 'Unauthorized: Boss (Superadmin) access required.' }, 403);
+          return json({ error: 'Unauthorized: Boss (Superadmin) access required.' }, 403, cors);
         }
-        const snapshot = await callConvexQuery(env, { action: 'exportAll' });
-        if (!snapshot) {
-          return json({ error: 'Convex backend is not configured on Worker.' }, 503);
-        }
-        return json(snapshot);
+        const snapshot = await rawExportAllCollections(db as any);
+        return json(snapshot, 200, cors);
       }
 
       if (pathname === '/api/admin/restore' && request.method === 'POST') {
-        const caller = await verifyCallerToken(request, env);
+        const db = requireD1(env);
+        const { actor: caller } = await resolveCaller(request, url, env);
         if (!caller.isBoss) {
-          return json({ error: 'Unauthorized: Boss (Superadmin) access required.' }, 403);
+          return json({ error: 'Unauthorized: Boss (Superadmin) access required.' }, 403, cors);
         }
         const body = (await request.json()) as {
           collection?: string;
           documents?: Array<{ docId?: string; id?: string; [k: string]: any }>;
         };
         if (!body.collection || !Array.isArray(body.documents)) {
-          return json({ error: 'Invalid restore payload: collection and documents[] required.' }, 400);
+          return json(
+            { error: 'Invalid restore payload: collection and documents[] required.' },
+            400,
+            cors
+          );
         }
         const formatted = body.documents.map((d) => ({
-          docId: String(d.docId || d.id || `restored_${Math.random().toString(36).slice(2, 9)}`),
+          docId: String(d.docId || d.id || `restored_${randomHex(5)}`),
           data: d,
         }));
-        const result = await callConvexMutate(env, {
-          action: 'batchUpsert',
-          collection: body.collection,
-          documents: formatted,
-        });
-        return json(result || { success: true });
+        const result = await rawBatchUpsertDocuments(db as any, body.collection, formatted);
+        return json(result, 200, cors);
       }
 
       // -----------------------------------------------------------------------
-      // 6. Gemini AI & Chatbot Endpoints (Native Fetch — Edge Compatible)
+      // 8. Gemini AI & Chatbot Endpoints (Native Fetch — Edge Compatible)
       // -----------------------------------------------------------------------
       if (pathname === '/api/admin/generate-ai-hub' && request.method === 'POST') {
-        const caller = await verifyCallerToken(request, env);
+        const { actor: caller } = await resolveCaller(request, url, env);
         if (!caller.isManagerOrBoss) {
-          return json({ error: 'Unauthorized: Admin access required.' }, 403);
+          return json({ error: 'Unauthorized: Admin access required.' }, 403, cors);
         }
         const { type, prompt, category, apiKey: bodyKey } = (await request.json()) as any;
         if (!type || !prompt || !category) {
-          return json({ error: 'Missing required fields: type, prompt, category.' }, 400);
+          return json({ error: 'Missing required fields: type, prompt, category.' }, 400, cors);
         }
         const apiKey = await resolveGeminiKey(bodyKey, env);
-        if (!apiKey) return json({ error: 'Gemini API key is not configured.' }, 400);
+        if (!apiKey) return json({ error: 'Gemini API key is not configured.' }, 400, cors);
 
         const aiPrompt =
           type === 'faq'
@@ -1102,16 +1302,16 @@ export default {
             'You are an expert Bali travel SEO content writer for Caspla Bali Group / Bali Adventours.',
           responseMimeType: 'application/json',
         });
-        return json({ data: JSON.parse(stripJsonCodeFences(out.text)) });
+        return json({ data: JSON.parse(stripJsonCodeFences(out.text)) }, 200, cors);
       }
 
       if (pathname === '/api/gemini/ask-concierge' && request.method === 'POST') {
         const { query, apiKey: bodyKey } = (await request.json()) as any;
         if (!query || typeof query !== 'string') {
-          return json({ error: 'Missing query parameter.' }, 400);
+          return json({ error: 'Missing query parameter.' }, 400, cors);
         }
         const apiKey = await resolveGeminiKey(bodyKey, env);
-        if (!apiKey) return json({ error: 'Gemini API key is not configured.' }, 400);
+        if (!apiKey) return json({ error: 'Gemini API key is not configured.' }, 400, cors);
 
         let fellBack = false;
         let out: { text: string; candidates?: any[] };
@@ -1137,14 +1337,14 @@ export default {
         const sources = chunks
           .filter((c: any) => c.web?.uri)
           .map((c: any) => ({ title: c.web.title || 'Source', url: c.web.uri }));
-        return json({ answer: out.text, sources, fellBack });
+        return json({ answer: out.text, sources, fellBack }, 200, cors);
       }
 
       if (pathname === '/api/gemini/generate-tour' && request.method === 'POST') {
         const { prompt, apiKey: bodyKey } = (await request.json()) as any;
-        if (!prompt) return json({ error: 'Missing required field: prompt' }, 400);
+        if (!prompt) return json({ error: 'Missing required field: prompt' }, 400, cors);
         const apiKey = await resolveGeminiKey(bodyKey, env);
-        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400);
+        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         const out = await callGeminiRest(apiKey, {
           contents: prompt,
@@ -1152,14 +1352,14 @@ export default {
             'Design a professional Bali tour in JSON: { title, description, duration, highlights: string[], inclusions: string[], exclusions: string[], itinerary: [{day, title, description}], importantInfo }. First itinerary item must be hotel pickup and last item hotel return.',
           responseMimeType: 'application/json',
         });
-        return json(JSON.parse(stripJsonCodeFences(out.text)));
+        return json(JSON.parse(stripJsonCodeFences(out.text)), 200, cors);
       }
 
       if (pathname === '/api/gemini/generate-inventory' && request.method === 'POST') {
         const { prompt, category, title, apiKey: bodyKey } = (await request.json()) as any;
-        if (!prompt && !title) return json({ error: 'Missing prompt or title.' }, 400);
+        if (!prompt && !title) return json({ error: 'Missing prompt or title.' }, 400, cors);
         const apiKey = await resolveGeminiKey(bodyKey, env);
-        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400);
+        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         const out = await callGeminiRest(apiKey, {
           contents: `Category: ${category || 'activity'}\nTitle: ${title || ''}\nPrompt: ${prompt || ''}`,
@@ -1167,14 +1367,14 @@ export default {
             'Write conversion-focused copy in JSON: { title, description, duration, inclusions: string[] } for Caspla Bali Group.',
           responseMimeType: 'application/json',
         });
-        return json(JSON.parse(stripJsonCodeFences(out.text)));
+        return json(JSON.parse(stripJsonCodeFences(out.text)), 200, cors);
       }
 
       if (pathname === '/api/gemini/generate-blog' && request.method === 'POST') {
         const { prompt, apiKey: bodyKey } = (await request.json()) as any;
-        if (!prompt) return json({ error: 'Missing prompt.' }, 400);
+        if (!prompt) return json({ error: 'Missing prompt.' }, 400, cors);
         const apiKey = await resolveGeminiKey(bodyKey, env);
-        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400);
+        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         const out = await callGeminiRest(apiKey, {
           contents: prompt,
@@ -1182,26 +1382,26 @@ export default {
             'Write an SEO-optimized Bali travel blog post (600-800 words HTML content) in JSON: { title, excerpt, content, category, tags: string[] }.',
           responseMimeType: 'application/json',
         });
-        return json(JSON.parse(stripJsonCodeFences(out.text)));
+        return json(JSON.parse(stripJsonCodeFences(out.text)), 200, cors);
       }
 
       if (pathname === '/api/gemini/generate-itinerary' && request.method === 'POST') {
         const { userData, apiKey: bodyKey } = (await request.json()) as any;
-        if (!userData) return json({ error: 'Missing userData.' }, 400);
+        if (!userData) return json({ error: 'Missing userData.' }, 400, cors);
         const apiKey = await resolveGeminiKey(bodyKey, env);
-        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400);
+        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         let tours: any[] = [];
-        try {
-          tours =
-            (await callConvexQuery<any[]>(env, {
-              action: 'list',
+        if (env.DB) {
+          try {
+            tours = await rawListCollection(env.DB as any, {
               collection: 'tours',
               status: 'active',
               limit: 20,
-            })) || [];
-        } catch {
-          // proceed without catalog if unseeded
+            });
+          } catch {
+            // proceed without catalog
+          }
         }
 
         const out = await callGeminiRest(apiKey, {
@@ -1214,14 +1414,14 @@ export default {
             'You are Didi, AI Travel Planner for Bali Adventours. Return valid JSON matching { planTitle, summary, dailyPlans: [{ day, title, activities: [{ time, title, description, type }], accommodationRecommendation: { name, reason, estimatedPrice } }], recommendedTours: [{ tourId, title, reason, slug }], estimatedTotalBudget: { amount, breakdown }, travelTips: string[] }.',
           responseMimeType: 'application/json',
         });
-        return json(JSON.parse(stripJsonCodeFences(out.text)));
+        return json(JSON.parse(stripJsonCodeFences(out.text)), 200, cors);
       }
 
       if (pathname === '/api/gemini/extract-booking' && request.method === 'POST') {
         const { emailText, apiKey: bodyKey } = (await request.json()) as any;
-        if (!emailText) return json({ error: 'Missing emailText.' }, 400);
+        if (!emailText) return json({ error: 'Missing emailText.' }, 400, cors);
         const apiKey = await resolveGeminiKey(bodyKey, env);
-        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400);
+        if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         const out = await callGeminiRest(apiKey, {
           contents: `Extract structured booking fields from:\n"""\n${emailText}\n"""`,
@@ -1229,30 +1429,34 @@ export default {
             'Extract JSON { customerName, customerEmail, customerPhone, customerCountry, tourTitle, date, time, adults, children, totalAmount, currency, packageName, specialRequirements, bookingReference, source, agentName, agentAgencyName, isWalkIn, commissionPercent, commissionAmount, netAmount, items: [{ category, title, quantity, unitPrice }] }.',
           responseMimeType: 'application/json',
         });
-        return json(JSON.parse(stripJsonCodeFences(out.text)));
+        return json(JSON.parse(stripJsonCodeFences(out.text)), 200, cors);
       }
 
       if (pathname === '/api/chatbot' && request.method === 'POST') {
         const { messages } = (await request.json()) as any;
         const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) {
-          return json({
-            reply:
-              'Halo! Our AI Travel Assistant is currently offline. Please reach us on WhatsApp for immediate assistance with your Bali trip.',
-          });
+          return json(
+            {
+              reply:
+                'Halo! Our AI Travel Assistant is currently offline. Please reach us on WhatsApp for immediate assistance with your Bali trip.',
+            },
+            200,
+            cors
+          );
         }
 
         let activeTours: any[] = [];
-        try {
-          activeTours =
-            (await callConvexQuery<any[]>(env, {
-              action: 'list',
+        if (env.DB) {
+          try {
+            activeTours = await rawListCollection(env.DB as any, {
               collection: 'tours',
               status: 'active',
               limit: 15,
-            })) || [];
-        } catch {
-          // ignore
+            });
+          } catch {
+            // ignore
+          }
         }
 
         const formattedHistory = Array.isArray(messages)
@@ -1268,14 +1472,14 @@ export default {
             activeTours.map((t) => ({ id: t.id, title: t.title, price: t.regularPrice, slug: t.slug }))
           )}`,
         });
-        return json({ reply: out.text });
+        return json({ reply: out.text }, 200, cors);
       }
 
       // -----------------------------------------------------------------------
-      // 7. WhatsApp Edge Gateway & Webhook Persistence in Convex
+      // 9. WhatsApp Edge Gateway & Webhook Persistence in D1
       // -----------------------------------------------------------------------
       if (pathname === '/api/send-whatsapp' && request.method === 'POST') {
-        const caller = await verifyCallerToken(request, env);
+        const { actor: caller } = await resolveCaller(request, url, env);
         const body = (await request.json()) as any;
         const { type, booking, customMessage, message, receiver } = body || {};
         const finalMsg = customMessage || message || '';
@@ -1283,7 +1487,7 @@ export default {
         const isAnon = booking && booking.userId === 'anonymous';
 
         if (!caller.isStaff && !isOwner && !isAnon) {
-          return json({ error: 'Forbidden: Not authorized to send WhatsApp notification.' }, 403);
+          return json({ error: 'Forbidden: Not authorized to send WhatsApp notification.' }, 403, cors);
         }
 
         const comm = await resolveCommSettings(env);
@@ -1312,7 +1516,7 @@ export default {
         }
 
         if (!targetPhone) {
-          return json({ success: false, error: 'No receiver phone number provided.' }, 400);
+          return json({ success: false, error: 'No receiver phone number provided.' }, 400, cors);
         }
 
         const result = await sendWhatsAppEdge(
@@ -1323,7 +1527,7 @@ export default {
           },
           comm
         );
-        return json(result);
+        return json(result, 200, cors);
       }
 
       if (pathname === '/api/whatsapp/webhook' && request.method === 'GET') {
@@ -1341,14 +1545,14 @@ export default {
         const body = (await request.json().catch(() => ({}))) as any;
         const msg = body?.payload || body?.data || body;
         const chatId = msg?.chatId || msg?.from;
-        if (chatId) {
+        if (chatId && env.DB) {
           const msgId = msg.id || `wa_${Date.now()}`;
           const nowIso = new Date().toISOString();
-          await callConvexMutate(env, {
-            action: 'upsert',
-            collection: 'whatsapp_messages',
-            docId: msgId,
-            data: {
+          await rawUpsertDocument(
+            env.DB as any,
+            'whatsapp_messages',
+            msgId,
+            {
               id: msgId,
               chatId,
               from: msg.from || chatId,
@@ -1359,13 +1563,14 @@ export default {
               timestamp: Math.floor(Date.now() / 1000),
               createdAt: nowIso,
             },
-          }).catch(() => {});
+            true
+          ).catch(() => {});
 
-          await callConvexMutate(env, {
-            action: 'upsert',
-            collection: 'whatsapp_chats',
-            docId: chatId,
-            data: {
+          await rawUpsertDocument(
+            env.DB as any,
+            'whatsapp_chats',
+            chatId,
+            {
               chatId,
               name: msg.pushName || msg.senderName || String(chatId).split('@')[0],
               updatedAt: nowIso,
@@ -1377,53 +1582,52 @@ export default {
                 createdAt: nowIso,
               },
             },
-          }).catch(() => {});
+            true
+          ).catch(() => {});
         }
-        return json({ received: true });
+        return json({ received: true }, 200, cors);
       }
 
       if (pathname === '/api/whatsapp-chats' && request.method === 'GET') {
-        const caller = await verifyCallerToken(request, env);
-        if (!caller.isStaff) return json({ error: 'Unauthorized' }, 403);
-        const chats =
-          (await callConvexQuery<any[]>(env, {
-            action: 'list',
-            collection: 'whatsapp_chats',
-            limit: 100,
-          })) || [];
-        return json({ chats });
+        const db = requireD1(env);
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isStaff) return json({ error: 'Unauthorized' }, 403, cors);
+        const chats = await rawListCollection(db as any, {
+          collection: 'whatsapp_chats',
+          limit: 100,
+        });
+        return json({ chats }, 200, cors);
       }
 
       if (pathname === '/api/whatsapp-messages' && request.method === 'GET') {
-        const caller = await verifyCallerToken(request, env);
-        if (!caller.isStaff) return json({ error: 'Unauthorized' }, 403);
+        const db = requireD1(env);
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isStaff) return json({ error: 'Unauthorized' }, 403, cors);
         const chatId = url.searchParams.get('chatId') || undefined;
-        const messages =
-          (await callConvexQuery<any[]>(env, {
-            action: 'list',
-            collection: 'whatsapp_messages',
-            chatId,
-            limit: 200,
-          })) || [];
-        return json({ messages });
+        const messages = await rawListCollection(db as any, {
+          collection: 'whatsapp_messages',
+          chatId,
+          limit: 200,
+        });
+        return json({ messages }, 200, cors);
       }
 
       if (pathname === '/api/whatsapp-status' && request.method === 'GET') {
-        const caller = await verifyCallerToken(request, env);
-        if (!caller.isStaff) return json({ error: 'Unauthorized' }, 403);
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isStaff) return json({ error: 'Unauthorized' }, 403, cors);
         const comm = await resolveCommSettings(env);
         const baseUrl = String(comm.openwaBaseUrl || '').replace(/\/+$/, '');
-        if (!baseUrl) return json({ status: 'UNCONFIGURED' });
+        if (!baseUrl) return json({ status: 'UNCONFIGURED' }, 200, cors);
         const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(comm.openwaSessionId)}`, {
           headers: comm.openwaApiKey ? { 'x-api-key': comm.openwaApiKey } : {},
         });
         const data = await res.json().catch(() => ({ status: 'UNKNOWN' }));
-        return json(data, res.status);
+        return json(data, res.status, cors);
       }
 
       if (pathname === '/api/whatsapp-send' && request.method === 'POST') {
-        const caller = await verifyCallerToken(request, env);
-        if (!caller.isStaff) return json({ error: 'Unauthorized' }, 403);
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isStaff) return json({ error: 'Unauthorized' }, 403, cors);
         const body = (await request.json()) as any;
         const comm = await resolveCommSettings(env);
         const result = await sendWhatsAppEdge(
@@ -1435,12 +1639,12 @@ export default {
           },
           comm
         );
-        return json(result);
+        return json(result, 200, cors);
       }
 
       if (pathname === '/api/whatsapp-start' && request.method === 'POST') {
-        const caller = await verifyCallerToken(request, env);
-        if (!caller.isManagerOrBoss) return json({ error: 'Unauthorized' }, 403);
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isManagerOrBoss) return json({ error: 'Unauthorized' }, 403, cors);
         const comm = await resolveCommSettings(env);
         const baseUrl = String(comm.openwaBaseUrl || '').replace(/\/+$/, '');
         const res = await fetch(`${baseUrl}/api/sessions/start`, {
@@ -1451,12 +1655,12 @@ export default {
           },
           body: JSON.stringify({ name: comm.openwaSessionId }),
         });
-        return json(await res.json().catch(() => ({ ok: res.ok })), res.status);
+        return json(await res.json().catch(() => ({ ok: res.ok })), res.status, cors);
       }
 
       if (pathname === '/api/whatsapp-qr' && request.method === 'GET') {
-        const caller = await verifyCallerToken(request, env);
-        if (!caller.isManagerOrBoss) return json({ error: 'Unauthorized' }, 403);
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isManagerOrBoss) return json({ error: 'Unauthorized' }, 403, cors);
         const comm = await resolveCommSettings(env);
         const baseUrl = String(comm.openwaBaseUrl || '').replace(/\/+$/, '');
         const res = await fetch(
@@ -1474,38 +1678,27 @@ export default {
       }
 
       if (pathname === '/api/reicons' && request.method === 'GET') {
-        return json({ icons: [] });
+        return json({ icons: [] }, 200, cors);
       }
 
       if (pathname.startsWith('/api/reicons/icon/') && request.method === 'GET') {
-        return json({ error: 'Dynamic icon SVG bundle handled client-side via reicon-react.' }, 404);
-      }
-
-      if (pathname === '/api/runtime-config' && request.method === 'GET') {
-        return json({
-          runtime: 'cloudflare-workers',
-          database: 'convex',
-          convexUrl: getConvexCloudUrl(env),
-          convexSiteUrl: getConvexSiteUrl(env),
-          adminEmail: env.ADMIN_EMAIL || '',
-        });
+        return json({ error: 'Dynamic icon SVG bundle handled client-side via reicon-react.' }, 404, cors);
       }
 
       if (pathname.startsWith('/api/')) {
-        return json({ error: `API route not found: ${pathname}` }, 404);
+        return json({ error: `API route not found: ${pathname}` }, 404, cors);
       }
 
       // -----------------------------------------------------------------------
-      // 8. Static Assets & Single Page Application Fallback
+      // 10. Static Assets & Single Page Application Fallback
       // -----------------------------------------------------------------------
       const assetResponse = (await env.ASSETS.fetch(request as any)) as unknown as Response;
       const contentType = assetResponse.headers.get('content-type') || '';
-      const runtimeConvexUrl = getConvexCloudUrl(env);
 
-      if (runtimeConvexUrl && contentType.includes('text/html')) {
+      if (contentType.includes('text/html')) {
         const html = await assetResponse.text();
         const runtimePayload = JSON.stringify({
-          convexUrl: runtimeConvexUrl,
+          database: 'd1',
           adminEmail: env.ADMIN_EMAIL || '',
         }).replace(/</g, '\\u003c');
         const injectedHtml = html.replace(
@@ -1523,8 +1716,11 @@ export default {
 
       return assetResponse;
     } catch (error: any) {
-      console.error('[Cloudflare Worker Error]:', error?.message || error);
-      return json({ error: error?.message || 'Internal Worker Error' }, 500);
+      if (error instanceof D1AppError) {
+        return json({ error: error.message, code: error.code }, error.status, cors);
+      }
+      console.error('[Cloudflare Worker D1 Error]:', error?.message || error);
+      return json({ error: error?.message || 'Internal Worker Error' }, 500, cors);
     }
   },
 };

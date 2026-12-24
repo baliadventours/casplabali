@@ -16,6 +16,7 @@ import { generateManifestPdf } from "./src/services/email/manifestGenerator.js";
 import { resolveEmailConfig } from "./src/services/email/recipientResolver.js";
 import { handleChatbotRequest } from "./src/services/chatbotHandler.js";
 import { fallbackHtmlTemplate } from "./src/indexHtmlFallback.js";
+import { registerLocalD1Routes } from "./worker/expressD1Routes.js";
 
 dotenv.config();
 
@@ -290,69 +291,22 @@ export async function createServer() {
   const PORT = resolveListenPort();
 
   app.get("/api/health", (_req, res) => {
-    const convexUrl = (process.env.CONVEX_URL || process.env.VITE_CONVEX_URL || "https://next-falcon-268.convex.cloud").trim();
-    const convexSiteUrl = (process.env.CONVEX_SITE_URL || convexUrl.replace(/\.convex\.cloud$/, ".convex.site")).trim();
     res.status(200).json({
       status: "ok",
-      database: "convex",
-      convexUrl,
-      convexSiteUrl,
+      runtime: "node-express",
+      database: "cloudflare-d1-local-sqlite",
+      auth: "d1-native",
       port: PORT,
       uptime: Math.round(process.uptime()),
     });
   });
 
   app.get("/api/runtime-config", (_req, res) => {
-    const convexUrl = (process.env.CONVEX_URL || process.env.VITE_CONVEX_URL || "https://next-falcon-268.convex.cloud").trim();
-    const convexSiteUrl = (process.env.CONVEX_SITE_URL || convexUrl.replace(/\.convex\.cloud$/, ".convex.site")).trim();
     res.status(200).json({
       runtime: "node-express",
-      database: "convex",
-      convexUrl,
-      convexSiteUrl,
+      database: "d1",
       adminEmail: process.env.ADMIN_EMAIL || "baliadventours@gmail.com",
     });
-  });
-
-  app.post("/api/auth/forgot-password", async (req, res) => {
-    try {
-      const cleanEmail = String(req.body?.email || "").trim().toLowerCase();
-      if (!cleanEmail || !cleanEmail.includes("@")) {
-        return res.status(400).json({ error: "Please enter a valid email address." });
-      }
-      const convexUrl = (process.env.CONVEX_URL || process.env.VITE_CONVEX_URL || "https://next-falcon-268.convex.cloud").trim();
-      const convexSiteUrl = (process.env.CONVEX_SITE_URL || convexUrl.replace(/\.convex\.cloud$/, ".convex.site")).trim();
-      const workerSecret = (process.env.CONVEX_WORKER_SECRET || "").trim();
-      if (!convexSiteUrl || !workerSecret) {
-        return res.status(503).json({
-          error: "CONVEX_WORKER_SECRET is required on server to issue password reset links.",
-        });
-      }
-      const resetRes = await fetch(`${convexSiteUrl}/api/auth/request-reset`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Worker-Secret": workerSecret,
-        },
-        body: JSON.stringify({ email: cleanEmail }),
-      });
-      if (!resetRes.ok) {
-        return res.status(502).json({ error: "Failed to create password reset token in Convex." });
-      }
-      const resetPayload = (await resetRes.json()) as { found?: boolean; token?: string; displayName?: string };
-      if (resetPayload.found && resetPayload.token) {
-        const origin = process.env.APP_URL || `${req.protocol}://${req.get("host")}`;
-        const resetLink = `${origin.replace(/\/+$/, "")}/login?mode=reset&token=${encodeURIComponent(resetPayload.token)}`;
-        await handleSendEmail({
-          to: [cleanEmail],
-          subject: "Reset your Caspla Bali Group password",
-          html: `<p>Hello ${resetPayload.displayName || cleanEmail.split("@")[0]},</p><p>Click to reset your password: <a href="${resetLink}">${resetLink}</a></p>`,
-        } as any);
-      }
-      return res.json({ success: true });
-    } catch (err: any) {
-      return res.status(500).json({ error: err?.message || "Failed to send password reset email." });
-    }
   });
 
   // --- REICON.DEV CATALOG SEARCH & ICON SVG API (READS FROM INSTALLED reicon-react) ---
@@ -467,7 +421,10 @@ export async function createServer() {
   });
 
   app.use(compression());
-  app.use(express.json());
+  app.use(express.json({ limit: "10mb" }));
+  registerLocalD1Routes(app, {
+    sendEmail: (payload) => handleSendEmail(payload as any),
+  });
 
   // Configure multer for in-memory file uploads (max 10MB)
   const upload = multer({

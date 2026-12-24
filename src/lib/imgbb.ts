@@ -1,16 +1,9 @@
 /**
- * Service to handle image uploads to Convex File Storage with built-in client-side WebP
- * conversion, Worker proxy upload (/api/upload), direct Convex _storage upload,
- * and Convex `uploads` table fallback.
+ * Service to handle image uploads to Cloudflare Worker (/api/upload backed by R2/D1)
+ * with built-in client-side WebP conversion and `uploads` collection fallback.
  */
 import { collection, addDoc } from 'firebase/firestore';
 import { db, auth } from './firebase';
-import {
-  convexRefs,
-  getConvexReactClient,
-  getStoredSessionToken,
-  isConvexConfigured,
-} from './convexClient';
 
 function fileToDataUrl(file: File, timeoutMs = 4000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -121,12 +114,14 @@ export async function uploadImage(file: File): Promise<string> {
     console.warn('[Image Converter] Optimization skipped, uploading original file:', optError);
   }
 
-  // 1. Primary path: Server Firebase Upload Proxy (/api/upload) with 12s timeout
+  // 1. Primary path: Cloudflare Worker / Server Upload API (/api/upload) with 12s timeout
   try {
     const formData = new FormData();
     formData.append('image', fileToUpload);
 
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'CasplaOps',
+    };
     if (auth?.currentUser) {
       try {
         const token = await Promise.race([
@@ -134,8 +129,8 @@ export async function uploadImage(file: File): Promise<string> {
           new Promise<string>((_, rej) => setTimeout(() => rej(new Error('token timeout')), 2000))
         ]);
         if (token) headers['Authorization'] = `Bearer ${token}`;
-      } catch (e) {
-        // Proceed without token
+      } catch {
+        // Proceed using HttpOnly session cookie
       }
     }
 
@@ -144,6 +139,7 @@ export async function uploadImage(file: File): Promise<string> {
 
     const response = await fetch('/api/upload', {
       method: 'POST',
+      credentials: 'same-origin',
       headers,
       body: formData,
       signal: controller.signal,
@@ -152,52 +148,15 @@ export async function uploadImage(file: File): Promise<string> {
 
     if (response.ok) {
       const data = await response.json();
-      if (data.success && data.url) {
-        console.log('[Convex Upload Proxy] Upload successful! URL:', data.url);
+      if (data?.url) {
         return data.url;
       }
     }
   } catch (proxyError: any) {
-    console.warn('[Convex Upload Proxy] Server upload warning, trying direct Convex Storage upload:', proxyError?.message || proxyError);
+    console.warn('[Upload API] Server upload warning, using fallback:', proxyError?.message || proxyError);
   }
 
-  // 2. Direct Convex File Storage upload (`_storage` + `uploads_meta`) when authenticated
-  if (isConvexConfigured() && auth?.currentUser) {
-    try {
-      const client = getConvexReactClient();
-      const sessionToken = getStoredSessionToken();
-      if (client) {
-        const uploadUrl = (await client.mutation(convexRefs.generateUploadUrl, {
-          ...(sessionToken ? { sessionToken } : {}),
-        })) as string;
-        const uploadResp = await fetch(uploadUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': fileToUpload.type || 'image/webp' },
-          body: fileToUpload,
-        });
-        if (uploadResp.ok) {
-          const { storageId } = (await uploadResp.json()) as { storageId: string };
-          const docId = `img_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-          const saved = (await client.mutation(convexRefs.saveUploadMetadata, {
-            docId,
-            storageId,
-            name: fileToUpload.name || 'upload.webp',
-            mimetype: fileToUpload.type || 'image/webp',
-            size: fileToUpload.size,
-            ...(sessionToken ? { sessionToken } : {}),
-          })) as { url?: string };
-          if (saved?.url) {
-            console.log('[Convex Storage] Direct upload successful! URL:', saved.url);
-            return saved.url;
-          }
-        }
-      }
-    } catch (convexStorageErr) {
-      console.warn('[Convex Storage] Direct upload skipped, trying Convex uploads collection:', convexStorageErr);
-    }
-  }
-
-  // 3. Tertiary path: Direct Convex `uploads` table fallback
+  // 2. Fallback path: Direct `uploads` collection record
   const dataUrl = await fileToDataUrl(fileToUpload);
   const commaIdx = dataUrl.indexOf(',');
   const base64 = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl;
@@ -211,15 +170,13 @@ export async function uploadImage(file: File): Promise<string> {
           base64,
           createdAt: new Date().toISOString(),
         }),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Convex direct upload timeout')), 6000))
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Upload timeout')), 6000))
       ]);
       if (docRef?.id) {
-        const url = `/api/uploads/${docRef.id}`;
-        console.log('[Convex Uploads] Saved to Convex uploads table:', url);
-        return url;
+        return `/api/uploads/${docRef.id}`;
       }
     } catch (directErr) {
-      console.warn('[Convex Uploads] Direct table upload skipped, using inline data URL:', directErr);
+      console.warn('[Upload API] Fallback table upload skipped, using inline data URL:', directErr);
     }
   }
 

@@ -29,8 +29,8 @@ function loadPublicFirebaseWebConfig(): Record<string, string> {
 export default defineConfig(({ mode }) => {
   const publicFirebaseWebConfig = loadPublicFirebaseWebConfig();
   const env = loadEnv(mode, __dirname, '');
-  const dbBackend = (process.env.VITE_DB_BACKEND || env.VITE_DB_BACKEND || '').trim().toLowerCase();
-  const useConvexDb = dbBackend !== 'firestore';
+  const dbBackend = (process.env.VITE_DB_BACKEND || env.VITE_DB_BACKEND || 'd1').trim().toLowerCase();
+  const useD1Db = dbBackend !== 'firestore';
   return {
     plugins: [
       react(),
@@ -200,10 +200,10 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
-        ...(useConvexDb
+        ...(useD1Db
           ? {
-              'firebase/firestore': path.resolve(__dirname, 'src/lib/firestoreConvexAdapter.ts'),
-              'firebase/auth': path.resolve(__dirname, 'src/lib/convexAuthAdapter.ts'),
+              'firebase/firestore': path.resolve(__dirname, 'src/lib/firestoreD1Adapter.ts'),
+              'firebase/auth': path.resolve(__dirname, 'src/lib/d1AuthAdapter.ts'),
             }
           : {}),
       },

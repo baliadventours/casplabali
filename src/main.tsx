@@ -1,7 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HelmetProvider } from 'react-helmet-async';
-import { OptionalConvexProvider, ensureRuntimeConvexConfig } from './lib/convexClient.ts';
 import './index.css';
 
 import { registerSW } from 'virtual:pwa-register';
@@ -22,22 +21,13 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 }
 
 async function mountApp() {
-  if (!(import.meta.env.VITE_CONVEX_URL as string | undefined)?.trim()) {
-    await ensureRuntimeConvexConfig();
-  }
-  const [{ default: App }, { bindConvexAuthToken }] = await Promise.all([
-    import('./App.tsx'),
-    import('./lib/firebase.ts'),
-  ]);
-  bindConvexAuthToken();
+  const { default: App } = await import('./App.tsx');
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <OptionalConvexProvider>
-        <HelmetProvider>
-          <App />
-        </HelmetProvider>
-      </OptionalConvexProvider>
+      <HelmetProvider>
+        <App />
+      </HelmetProvider>
     </StrictMode>
   );
 }
