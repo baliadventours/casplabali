@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "build:cloudflare": "rm -rf dist && VITE_DB_BACKEND=d1 vite build && rm -f dist/_redirects",
+    "build:cloudflare": "rm -rf dist && node -e \"const fs=require('fs');const id=(process.env.D1_DATABASE_ID||'').trim();if(id){const s=fs.readFileSync('wrangler.toml','utf8').replace(/database_id\\s*=\\s*\\\"[^\\\"]*\\\"/,'database_id = \\\"'+id+'\\\"');fs.writeFileSync('wrangler.toml',s);}\" && VITE_DB_BACKEND=d1 vite build && rm -f dist/_redirects",
     "cf:dev": "npm run build:cloudflare && npx wrangler dev",
     "cf:deploy": "npm run build:cloudflare && npx wrangler deploy",
     "d1:create": "npx wrangler d1 create casplabali-db",
