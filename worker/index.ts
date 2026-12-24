@@ -1692,7 +1692,36 @@ export default {
       // -----------------------------------------------------------------------
       // 10. Static Assets & Single Page Application Fallback
       // -----------------------------------------------------------------------
-      const assetResponse = (await env.ASSETS.fetch(request as any)) as unknown as Response;
+      const isStaticAssetRequest =
+        pathname.startsWith('/assets/') ||
+        /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|webmanifest|json|txt|xml)$/i.test(
+          pathname
+        );
+
+      let assetResponse = (await env.ASSETS.fetch(request as any)) as unknown as Response;
+
+      if (isStaticAssetRequest) {
+        const assetContentType = (assetResponse.headers.get('content-type') || '').toLowerCase();
+        // Never serve HTML as a JS/CSS/media module — prevents MIME errors & SW cache poisoning
+        if (!assetResponse.ok || assetContentType.includes('text/html')) {
+          return new Response('Not Found', {
+            status: 404,
+            headers: {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          });
+        }
+        return assetResponse;
+      }
+
+      if (assetResponse.status === 404) {
+        const spaUrl = new URL('/index.html', url.origin);
+        assetResponse = (await env.ASSETS.fetch(
+          new Request(spaUrl.toString(), { method: 'GET' }) as any
+        )) as unknown as Response;
+      }
+
       const contentType = assetResponse.headers.get('content-type') || '';
 
       if (contentType.includes('text/html')) {
@@ -1707,9 +1736,10 @@ export default {
         );
         const headers = new Headers(assetResponse.headers);
         headers.delete('content-length');
+        headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
         return new Response(injectedHtml, {
-          status: assetResponse.status,
-          statusText: assetResponse.statusText,
+          status: assetResponse.status === 404 ? 200 : assetResponse.status,
+          statusText: assetResponse.status === 404 ? 'OK' : assetResponse.statusText,
           headers,
         });
       }

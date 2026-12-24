@@ -101,22 +101,26 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2,webmanifest}'],
+          globPatterns: ['**/*.{ico,png,svg,woff,woff2,webmanifest}'],
+          globIgnores: ['assets/aistudio/**', '**/*.map'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           navigateFallback: null,
           runtimeCaching: [
             {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'pages-cache',
-                networkTimeoutSeconds: 3,
+                cacheName: 'pages-cache-v2',
+                networkTimeoutSeconds: 4,
                 expiration: {
-                  maxEntries: 25,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },
