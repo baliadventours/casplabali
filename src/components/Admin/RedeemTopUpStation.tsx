@@ -43,8 +43,6 @@ import {
   detectDeviceNfcCapabilities,
   parsePhysicalBandId,
   physicalIdsMatch,
-  parseNdefReadingEvent,
-  attachHidKeyboardScanner,
 } from '../../lib/nfcEngine';
 import { requiresPhysicalScanToRedeem } from '../../lib/rbac';
 import { CASPLA_V31_PARSED_IMPORT } from '../../lib/casplaPdfCatalogData';
@@ -73,9 +71,11 @@ import {
   idrToNfcCoins,
   formatBandBookingCode,
   getBandBookingId,
+  playNfcBeep,
   useLiveNfcCatalog,
   useRegisteredBandInventory,
 } from './nfcHubHelpers';
+import { useContinuousNfcScanner } from './useContinuousNfcScanner';
 
 export interface RedeemTopUpStationProps {
   bookings: Booking[];
@@ -182,6 +182,7 @@ export default function RedeemTopUpStation({
   initialSuffix,
   initialSlotIndex,
   embedded = false,
+  soundEnabled = true,
   onClose,
 }: RedeemTopUpStationProps) {
   const { products: legacyCatalogProducts, loading: catalogLoading } = useLiveNfcCatalog();
@@ -781,6 +782,7 @@ export default function RedeemTopUpStation({
         return;
       }
 
+      playNfcBeep('ok', soundEnabled);
       setAttachedBandDocId(matched.id);
       setVerifiedByPhysicalScan(true);
       setScanInput('');
@@ -788,61 +790,44 @@ export default function RedeemTopUpStation({
       setActionFeedback({
         type: 'success',
         title: `Band Scanned: ${matched.guestName || 'Guest'} (${getBandCodeForDoc(matched)})`,
-        detail: `${matched.tourTitle || 'Package Booking'} loaded.`,
+        detail: `${matched.tourTitle || 'Package Booking'} loaded — tap any item to auto-confirm.`,
       });
     },
-    [wristbands, registeredBands]
+    [wristbands, registeredBands, soundEnabled]
   );
 
-  // Attach USB HID keyboard wedge scanner listener
-  useEffect(() => {
-    return attachHidKeyboardScanner({
-      onScan: (code) => {
-        handleAttachByScanPayload(code);
-      },
-    });
-  }, [handleAttachByScanPayload]);
+  // Always-on Android Web NFC + USB HID continuous scanner (stays live across guests like a POS scanner)
+  const redeemScanner = useContinuousNfcScanner({
+    enabled: !showQrModal,
+    cooldownMs: 1800,
+    onScan: (payload) => {
+      const candidate = payload.bandBookingId || payload.uid;
+      if (candidate) {
+        handleAttachByScanPayload(candidate);
+      }
+    },
+    onReadError: (msg) => {
+      playNfcBeep('err', soundEnabled);
+      setScanError(msg);
+    },
+  });
 
   const handleBigTapBandButton = async () => {
     setScanError(null);
     setScanHintNotice(null);
 
-    if (!deviceCaps.supportsWebNfc || typeof (window as any).NDEFReader === 'undefined') {
-      scanInputRef.current?.focus();
-      setScanHintNotice('USB & Manual Scanner Ready — tap the wristband on your USB reader or type the Band Code below.');
+    if (redeemScanner.status === 'tap_to_arm') {
+      await redeemScanner.armScanner();
       return;
     }
 
-    try {
-      setIsWebNfcScanning(true);
-      const controller = new AbortController();
-      webNfcAbortRef.current = controller;
-      const NDEFReaderCtor = (window as any).NDEFReader;
-      const reader = new NDEFReaderCtor();
-      await reader.scan({ signal: controller.signal });
-      reader.onreading = (event: any) => {
-        const parsed = parseNdefReadingEvent(event);
-        controller.abort();
-        setIsWebNfcScanning(false);
-        const candidate =
-          parsed.casplaMeta?.bandBookingId ||
-          parsed.casplaMeta?.uid ||
-          parsed.uid;
-        if (candidate) {
-          handleAttachByScanPayload(candidate);
-        }
-      };
-      reader.onreadingerror = () => {
-        setIsWebNfcScanning(false);
-        setScanError('Could not read NFC tag. Hold wristband steady against phone.');
-      };
-    } catch (err: any) {
-      setIsWebNfcScanning(false);
-      if (err?.name !== 'AbortError') {
-        scanInputRef.current?.focus();
-        setScanHintNotice('Tap wristband on USB reader or enter Band UID / #Code below.');
-      }
+    if (redeemScanner.status === 'scanning') {
+      setScanHintNotice('Auto-scanner is live — just hold any customer wristband against the phone.');
+      return;
     }
+
+    scanInputRef.current?.focus();
+    setScanHintNotice('USB & Manual Scanner Ready — tap the wristband on your USB reader or type the Band Code below.');
   };
 
   const handleOpenQrCamera = async () => {
@@ -1063,12 +1048,14 @@ export default function RedeemTopUpStation({
         // Non-blocking auto-journal sync
       }
 
+      playNfcBeep('ok', soundEnabled);
       setActionFeedback({
         type: 'success',
-        title: `Redeemed: ${item.label}`,
-        detail: `${attachedBand.guestName} (${getBandCodeForDoc(attachedBand)}) · Final Revenue Recognized`,
+        title: `Confirmed: ${item.label}`,
+        detail: `${attachedBand.guestName} (${getBandCodeForDoc(attachedBand)}) · Auto-confirmed`,
       });
     } catch (err: any) {
+      playNfcBeep('err', soundEnabled);
       setActionFeedback({
         type: 'error',
         title: 'Redemption Failed',
@@ -1451,29 +1438,40 @@ export default function RedeemTopUpStation({
               type="button"
               onClick={handleBigTapBandButton}
               className={`md:col-span-8 rounded-2xl p-6 sm:p-7 border-2 transition-all cursor-pointer flex flex-col items-center justify-center gap-2.5 text-center shadow-xs ${
-                isWebNfcScanning
+                redeemScanner.status === 'scanning'
                   ? 'bg-[#F0FDFA] border-[#0F766E] text-[#0F766E]'
                   : 'bg-[#0F766E] border-[#0F766E] hover:bg-[#115E59] text-white'
               }`}
             >
               <div
-                className={`h-13 w-13 rounded-2xl flex items-center justify-center ${
-                  isWebNfcScanning ? 'bg-[#0F766E] text-white' : 'bg-white/15 text-white'
+                className={`h-13 w-13 rounded-2xl flex items-center justify-center relative ${
+                  redeemScanner.status === 'scanning'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'bg-white/15 text-white'
                 }`}
               >
                 <ScanLine className="w-7 h-7" />
+                {redeemScanner.status === 'scanning' && (
+                  <span className="absolute -top-1 -right-1 h-3 w-3 rounded-full bg-emerald-400 ring-2 ring-white animate-pulse" />
+                )}
               </div>
               <div className="text-lg sm:text-xl font-bold tracking-tight">
-                {isWebNfcScanning ? 'Hold Wristband Near Phone...' : 'Tap Band Here'}
+                {redeemScanner.status === 'scanning'
+                  ? 'Scanner Ready — Tap Customer Band'
+                  : redeemScanner.status === 'tap_to_arm'
+                  ? 'Tap Once to Enable Auto-Scanner'
+                  : 'USB Scanner Ready — Tap Band'}
               </div>
               <p
                 className={`text-xs sm:text-sm font-medium ${
-                  isWebNfcScanning ? 'text-[#115E59]' : 'text-white/90'
+                  redeemScanner.status === 'scanning' ? 'text-[#115E59]' : 'text-white/90'
                 }`}
               >
-                {deviceCaps.supportsWebNfc
-                  ? 'Tap this button, then touch the guest NFC wristband'
-                  : 'Tap band on USB reader or scan QR pass'}
+                {redeemScanner.status === 'scanning'
+                  ? 'Auto-detects bands continuously — tap an item to auto-confirm'
+                  : redeemScanner.status === 'tap_to_arm'
+                  ? 'Tap once to arm continuous Android NFC scanning'
+                  : 'Hold band to USB reader or scan QR pass'}
               </p>
             </button>
 
@@ -1748,11 +1746,21 @@ export default function RedeemTopUpStation({
                   {roleScopedRedeem.visibleItems.map((item) => {
                     const isProcessing = processingId === item.id;
                     const catMeta = CATEGORY_MODULE_BY_KEY[item.categoryKey];
+                    const canTapToRedeem = !item.isRedeemed && !isProcessing;
                     return (
-                      <div
+                      <button
                         key={item.id}
-                        className={`p-4 sm:px-5 flex items-center justify-between gap-3 transition-colors ${
-                          item.isRedeemed ? 'bg-slate-50/70' : 'bg-white hover:bg-slate-50/50'
+                        type="button"
+                        disabled={!canTapToRedeem}
+                        onClick={() => {
+                          if (canTapToRedeem) {
+                            void handleRedeemBundledItem(item);
+                          }
+                        }}
+                        className={`w-full text-left p-4 sm:px-5 flex items-center justify-between gap-3 transition-colors ${
+                          item.isRedeemed
+                            ? 'bg-slate-50/70 cursor-default'
+                            : 'bg-white hover:bg-[#F0FDFA] active:bg-[#CCFBF1] cursor-pointer'
                         }`}
                       >
                         <div className="flex items-center gap-3.5 min-w-0">
@@ -1787,13 +1795,17 @@ export default function RedeemTopUpStation({
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium text-[11px]">
                                 {catMeta.label}
                               </span>
-                              {item.isRedeemed && item.redeemedAt && (
+                              {item.isRedeemed && item.redeemedAt ? (
                                 <span className="text-emerald-700 font-medium tabular-nums">
-                                  Redeemed at{' '}
+                                  Confirmed at{' '}
                                   {new Date(item.redeemedAt).toLocaleTimeString([], {
                                     hour: '2-digit',
                                     minute: '2-digit',
                                   })}
+                                </span>
+                              ) : (
+                                <span className="text-[#0F766E] font-medium">
+                                  Tap to auto-confirm
                                 </span>
                               )}
                             </div>
@@ -1804,19 +1816,14 @@ export default function RedeemTopUpStation({
                           {item.isRedeemed ? (
                             <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              Redeemed
+                              Confirmed
                             </span>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleRedeemBundledItem(item)}
-                              disabled={isProcessing}
-                              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
-                            >
+                            <span className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-xs sm:text-sm font-bold shadow-xs">
                               {isProcessing ? (
                                 <>
                                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                  <span>Redeeming...</span>
+                                  <span>Confirming...</span>
                                 </>
                               ) : (
                                 <>
@@ -1824,10 +1831,10 @@ export default function RedeemTopUpStation({
                                   <span>Redeem</span>
                                 </>
                               )}
-                            </button>
+                            </span>
                           )}
                         </div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>

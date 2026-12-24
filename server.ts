@@ -279,7 +279,12 @@ function resolveListenHost(): string {
 
 // Start of server logic
 export async function createServer() {
-  const db = getAdminDb();
+  let db: any = null;
+  try {
+    db = getAdminDb();
+  } catch (err) {
+    console.warn("[Server] Firebase Admin initialization skipped on startup:", (err as any)?.message || err);
+  }
   const app = express();
   const httpServer = http.createServer(app);
   const PORT = resolveListenPort();
@@ -3602,19 +3607,12 @@ RULES:
       const vite = await viteReady;
       try {
         const url = req.originalUrl;
-        let type: 'tour' | 'blog' | undefined;
-        if (url.startsWith('/tour/')) type = 'tour';
-        if (url.startsWith('/blog/')) type = 'blog';
-
-        const seo = await getSEOContent(req.path, type);
         let template = await fs.promises.readFile(path.join(process.cwd(), 'index.html'), 'utf-8');
         template = await vite.transformIndexHtml(url, template);
-        const html = applySEO(template, seo, req.path);
-        res.status(200).set({ 
+        res.status(200).set({
           'Content-Type': 'text/html',
-          'X-SEO-Engine': 'express-ssr',
-          'X-SEO-Status': seo.status 
-        }).end(html);
+          'X-SEO-Engine': 'vite-dev-spa',
+        }).end(template);
       } catch (e: any) {
         vite.ssrFixStacktrace(e);
         next(e);

@@ -72,6 +72,10 @@ import {
 } from './nfcHubHelpers';
 import { logSystemEvent } from '../../lib/systemLogger';
 import { canRegisterPhysicalBand, NormalizedRole } from '../../lib/rbac';
+import {
+  ContinuousNfcScanPayload,
+  useContinuousNfcScanner,
+} from './useContinuousNfcScanner';
 
 interface NfcWriteViewProps {
   bookings: Booking[];
@@ -165,11 +169,13 @@ export default function NfcWriteView({
   const [isSavingItem, setIsSavingItem] = useState(false);
 
   // Hardware Write & Success State
+  const [autoWriteOnScan, setAutoWriteOnScan] = useState(true);
   const [isWriting, setIsWriting] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [writtenSuccess, setWrittenSuccess] = useState<WrittenSuccessSummary | null>(null);
   const [receiptCopied, setReceiptCopied] = useState(false);
   const writeAbortRef = useRef<AbortController | null>(null);
+  const writingLockRef = useRef(false);
   const bandInputRef = useRef<HTMLInputElement>(null);
   const pendingInitialBandRef = useRef<string | undefined>(initialPhysicalBandId);
 
@@ -1580,26 +1586,133 @@ export default function NfcWriteView({
 
   // Manual / USB HID Pair & Save
   const handleManualOrUsbBind = async (method: 'manual' | 'usb_hid') => {
-    if (!selectedBooking || !currentSlot) return;
+    if (!selectedBooking || !currentSlot || writingLockRef.current) return;
     const resolved = resolveBandIdForWrite();
     if (!resolved) {
       setFeedback({
         type: 'warning',
-        title: 'Enter or Select Band ID First',
-        message: 'Scan a wristband, pick from the Band Stock list, or type 040A909A/1001 in Step 1.',
+        title: 'Tap Wristband or Select Band ID',
+        message: 'Tap a wristband on the scanner, or choose a Band ID below.',
       });
       bandInputRef.current?.focus();
       return;
     }
 
+    writingLockRef.current = true;
     setIsWriting(true);
     try {
       playNfcBeep('ok', soundEnabled);
       await finalizeSlotWrite(resolved, method);
     } finally {
+      writingLockRef.current = false;
       setIsWriting(false);
     }
   };
+
+  // Always-On Continuous Scanner Handler (Android Web NFC + USB HID)
+  // Mass Write: always Scan -> Auto Write!
+  // Single Write: Scan -> Write -> Done! (auto-writes immediately when autoWriteOnScan is ON)
+  const handleContinuousScan = async (payload: ContinuousNfcScanPayload) => {
+    if (!selectedBooking || !currentSlot || isCurrentSlotActiveBand || writingLockRef.current) {
+      return;
+    }
+
+    const stockMatch = resolveBandFromInventory(payload.uid, bandInventory);
+    const canonicalUid =
+      stockMatch?.bandId ||
+      parsePhysicalBandId(payload.uid).canonical ||
+      payload.uid.trim().toUpperCase();
+
+    if (!canonicalUid) return;
+
+    setBandIdInput(canonicalUid);
+    setIsAutoSelectedBand(false);
+
+    // Prevent accidental double-write of a band that was just written seconds ago
+    if (recentlyWrittenUids.some((u) => physicalIdsMatch(u, canonicalUid))) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'warning',
+        title: `Band ${canonicalUid} Already Written`,
+        message: 'Tap the next wristband to continue.',
+      });
+      return;
+    }
+
+    const parsedCanonical = parsePhysicalBandId(canonicalUid);
+    const activeConflict = wristbands.find((w) => {
+      if (w.status === 'returned' || w.status === 'lost') return false;
+      if (parsedCanonical.bandNumber && w.bandNumber && parsedCanonical.bandNumber !== w.bandNumber) {
+        return false;
+      }
+      return (
+        physicalIdsMatch(w.uid, canonicalUid) ||
+        (w.chipUid ? physicalIdsMatch(w.chipUid, parsedCanonical.chipUid) : false)
+      );
+    });
+
+    if (activeConflict) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Band Already In Use',
+        message: `${canonicalUid} is active on ${activeConflict.guestName || 'another guest'}. Tap a different band.`,
+      });
+      return;
+    }
+
+    if (stockMatch && stockMatch.condition === 'pending_sanitation') {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Band Needs Clear & Reset',
+        message: `${canonicalUid} must be cleared before reuse. Tap a different band.`,
+      });
+      return;
+    }
+
+    const shouldAutoWrite = massWriteQueue.length > 0 || autoWriteOnScan;
+    if (!shouldAutoWrite) {
+      playNfcBeep('ok', soundEnabled);
+      setFeedback({
+        type: 'info',
+        title: `Detected Band ${canonicalUid}`,
+        message: `Tap "Write Band" to assign to ${currentSlot.label}.`,
+      });
+      return;
+    }
+
+    writingLockRef.current = true;
+    setIsWriting(true);
+    try {
+      playNfcBeep('ok', soundEnabled);
+      await finalizeSlotWrite(canonicalUid, payload.transport);
+    } finally {
+      writingLockRef.current = false;
+      setIsWriting(false);
+    }
+  };
+
+  const isWriterScannerActive = Boolean(
+    selectedBooking && currentSlot && !isCurrentSlotActiveBand && !showQrModal
+  );
+
+  const writerScanner = useContinuousNfcScanner({
+    enabled: isWriterScannerActive,
+    paused: isWriting,
+    cooldownMs: 1800,
+    onScan: (payload) => {
+      void handleContinuousScan(payload);
+    },
+    onReadError: (msg) => {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Could Not Read Band',
+        message: msg,
+      });
+    },
+  });
 
   return (
     <div className={cn('mx-auto space-y-3 tabular-nums', focusedBookingOnly ? 'w-full' : 'max-w-6xl')}>
@@ -2090,10 +2203,10 @@ export default function NfcWriteView({
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-[#115E59] uppercase tracking-wider">
-                    Mass Write · Booking {massWriteIndex + 1} of {massWriteQueue.length}
+                    Mass Write · Booking {massWriteIndex + 1} of {massWriteQueue.length} · Auto-Write ON
                   </p>
                   <p className="text-xs text-slate-700 truncate">
-                    Auto-advances guest slots &amp; next stock band after every write.
+                    Scan wristband to auto-write &amp; advance to the next guest automatically.
                   </p>
                 </div>
               </div>
@@ -2119,7 +2232,7 @@ export default function NfcWriteView({
             </div>
           )}
 
-          {/* Top Navigation & Auto-Select Next Band Toggle */}
+          {/* Top Navigation & Auto-Write Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             {!focusedBookingOnly ? (
               <button
@@ -2144,38 +2257,35 @@ export default function NfcWriteView({
               <span className="text-xs font-semibold text-slate-500">
                 {readyStockBands.length} ready in stock
               </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autoSelectNextBand}
-                onClick={() => {
-                  const nextVal = !autoSelectNextBand;
-                  setAutoSelectNextBand(nextVal);
-                  if (nextVal && !bandIdInput.trim() && !isCurrentSlotActiveBand) {
-                    const nextId = getNextReadyBandId();
-                    if (nextId) {
-                      setBandIdInput(nextId);
-                      setIsAutoSelectedBand(true);
-                    }
-                  }
-                }}
-                className={cn(
-                  'h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer',
-                  autoSelectNextBand
-                    ? 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E]'
-                    : 'bg-white border-slate-200 text-slate-600'
-                )}
-              >
-                <span
+              {massWriteQueue.length > 0 ? (
+                <span className="h-8 px-2.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5">
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>Auto-Write ON</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoWriteOnScan}
+                  onClick={() => setAutoWriteOnScan((v) => !v)}
                   className={cn(
-                    'w-7 h-4 rounded-full p-0.5 flex items-center transition-colors',
-                    autoSelectNextBand ? 'bg-[#0F766E] justify-end' : 'bg-slate-300 justify-start'
+                    'h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer',
+                    autoWriteOnScan
+                      ? 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E]'
+                      : 'bg-white border-slate-200 text-slate-600'
                   )}
                 >
-                  <span className="h-3 w-3 rounded-full bg-white shadow-2xs" />
-                </span>
-                <span>Auto-Next Band</span>
-              </button>
+                  <span
+                    className={cn(
+                      'w-7 h-4 rounded-full p-0.5 flex items-center transition-colors',
+                      autoWriteOnScan ? 'bg-[#0F766E] justify-end' : 'bg-slate-300 justify-start'
+                    )}
+                  >
+                    <span className="h-3 w-3 rounded-full bg-white shadow-2xs" />
+                  </span>
+                  <span>Auto-Write on Scan</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -2321,50 +2431,94 @@ export default function NfcWriteView({
                     )}
                   </div>
                 ) : (
-                  /* UNWRITTEN SLOT — SIMPLE 1-CLICK / 1-TAP WRITER */
+                  /* UNWRITTEN SLOT — ALWAYS-ON SCAN -> WRITE -> DONE */
                   <div className="space-y-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                          Guest {currentSlot.slotIndex} of {nfcSummary.required} · {currentSlot.bandCode}
-                        </p>
-                        <h3 className="text-base font-bold text-slate-950">{currentSlot.label}</h3>
+                    {/* Always-On Auto-Scanner Stage */}
+                    <div
+                      className={cn(
+                        'rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 transition-colors',
+                        isWriting
+                          ? 'bg-emerald-50 border-emerald-200'
+                          : writerScanner.status === 'scanning'
+                          ? 'bg-[#F0FDFA] border-[#99F6E4]'
+                          : 'bg-slate-50 border-slate-200'
+                      )}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div
+                          className={cn(
+                            'h-11 w-11 rounded-xl flex items-center justify-center shrink-0',
+                            isWriting
+                              ? 'bg-emerald-600 text-white'
+                              : writerScanner.status === 'scanning'
+                              ? 'bg-[#0F766E] text-white'
+                              : 'bg-slate-900 text-white'
+                          )}
+                        >
+                          {isWriting ? (
+                            <RefreshCw className="h-5 w-5 animate-spin" />
+                          ) : (
+                            <ScanLine className="h-5 w-5" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                              Guest {currentSlot.slotIndex} of {nfcSummary.required} · {currentSlot.label}
+                            </span>
+                            {writerScanner.status === 'scanning' && !isWriting && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E]">
+                                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                                Scanner Ready
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm sm:text-base font-bold text-slate-950 mt-0.5">
+                            {isWriting
+                              ? `Writing ${bandIdInput || 'wristband'}...`
+                              : writerScanner.status === 'tap_to_arm'
+                              ? 'Tap "Start Auto-Scanner" once, then tap wristbands'
+                              : massWriteQueue.length > 0
+                              ? 'Tap Wristband to Auto-Write'
+                              : autoWriteOnScan
+                              ? 'Tap Wristband to Write — Done Automatically'
+                              : 'Tap Wristband to Detect UID'}
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {writerScanner.status === 'tap_to_arm' && (
+                          <button
+                            type="button"
+                            onClick={() => void writerScanner.armScanner()}
+                            className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Radio className="h-3.5 w-3.5" />
+                            <span>Start Auto-Scanner</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setShowQrModal(true)}
-                          className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          className="h-9 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           title="Show QR Pass"
                         >
                           <QrCode className="h-3.5 w-3.5" />
                           <span>QR</span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={isScanningBandUid}
-                          onClick={handleScanBandIdOnly}
-                          className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-900 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          {isScanningBandUid ? (
-                            <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#0F766E]" />
-                          ) : (
-                            <ScanLine className="h-3.5 w-3.5 text-[#0F766E]" />
-                          )}
-                          <span>{isScanningBandUid ? 'Tap...' : 'Scan NFC'}</span>
-                        </button>
                       </div>
                     </div>
 
-                    {/* Band ID Field with Auto-Selected Next Band & Skip-to-Next button */}
+                    {/* Manual / Stock Fallback (for Desktop or Specific Band Selection) */}
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
                         <label className="text-xs font-bold text-slate-700">
-                          Wristband ID
+                          Band ID (Scan or Pick from Stock)
                         </label>
                         {isAutoSelectedBand && bandIdInput.trim() && (
                           <span className="text-[11px] font-bold text-[#0F766E]">
-                            Auto-selected next ready band
+                            Next ready band pre-selected
                           </span>
                         )}
                       </div>
@@ -2383,11 +2537,11 @@ export default function NfcWriteView({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && bandIdInput.trim() && !isWriting) {
                                 e.preventDefault();
-                                handleManualOrUsbBind('usb_hid');
+                                void handleManualOrUsbBind('usb_hid');
                               }
                             }}
-                            placeholder="Auto-selected or scan Band ID (e.g. 1001)"
-                            className="w-full h-12 bg-slate-50 focus:bg-white border border-slate-300 rounded-xl pl-10 pr-3 text-base font-mono font-bold text-slate-950 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
+                            placeholder="Tap wristband or enter Band ID (e.g. 040A909A/0001)"
+                            className="w-full h-11 bg-slate-50 focus:bg-white border border-slate-300 rounded-xl pl-10 pr-3 text-sm font-mono font-bold text-slate-950 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
                           />
                         </div>
 
@@ -2396,7 +2550,7 @@ export default function NfcWriteView({
                             type="button"
                             onClick={fillNextReadyStockBand}
                             title="Skip to next ready band in stock"
-                            className="h-12 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                            className="h-11 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                           >
                             <SkipForward className="h-4 w-4 text-[#0F766E]" />
                             <span className="hidden sm:inline">Next</span>
@@ -2407,7 +2561,7 @@ export default function NfcWriteView({
                       {liveBandResolution?.activeConflict && (
                         <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 font-semibold">
                           Band <span className="font-mono font-bold">{liveBandResolution.canonical}</span> is currently active on{' '}
-                          <span className="font-bold">{liveBandResolution.activeConflict.guestName || 'another guest'}</span>. Return it first or pick another band.
+                          <span className="font-bold">{liveBandResolution.activeConflict.guestName || 'another guest'}</span>. Return it first or tap another band.
                         </div>
                       )}
 
@@ -2459,54 +2613,32 @@ export default function NfcWriteView({
                       )}
                     </div>
 
-                    {/* PRIMARY WRITE CTA */}
-                    <div className="space-y-2 pt-1">
-                      {isWriting ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            writeAbortRef.current?.abort();
-                            writeAbortRef.current = null;
-                            setIsWriting(false);
-                          }}
-                          className="w-full min-h-[52px] flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer"
-                        >
-                          <RefreshCw className="h-4 w-4 animate-spin" />
-                          <span>Hold Band to Phone... Cancel</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={Boolean(
-                            liveBandResolution?.activeConflict || liveBandResolution?.needsClear
-                          )}
-                          onClick={handleWebNfcWrite}
-                          className="w-full min-h-[52px] flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer transition-colors disabled:opacity-45 shadow-xs"
-                        >
-                          <Radio className="h-4 w-4" />
-                          <span>
-                            {capabilities.supportsWebNfc
-                              ? `Write Band ${currentSlot.slotIndex}/${nfcSummary.required}`
-                              : `Write Band ${currentSlot.slotIndex}/${nfcSummary.required}`}
-                            {bandIdInput.trim() ? ` · ${bandIdInput.trim()}` : ''}
-                            {pointsToAdd > 0 ? ` (+${pointsToAdd.toLocaleString()} Coins)` : ''}
-                          </span>
-                        </button>
-                      )}
-
-                      {capabilities.supportsWebNfc &&
-                        !isWriting &&
-                        bandIdInput.trim() &&
-                        !liveBandResolution?.activeConflict &&
-                        !liveBandResolution?.needsClear && (
-                          <button
-                            type="button"
-                            onClick={() => handleManualOrUsbBind('manual')}
-                            className="w-full py-1.5 text-xs font-bold text-slate-600 hover:text-slate-950 cursor-pointer"
-                          >
-                            Assign {bandIdInput.trim()} without NFC tap
-                          </button>
+                    {/* PRIMARY MANUAL WRITE CTA */}
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        disabled={Boolean(
+                          isWriting ||
+                            !bandIdInput.trim() ||
+                            liveBandResolution?.activeConflict ||
+                            liveBandResolution?.needsClear
                         )}
+                        onClick={() => void handleManualOrUsbBind('manual')}
+                        className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer transition-colors disabled:opacity-45 shadow-xs"
+                      >
+                        {isWriting ? (
+                          <RefreshCw className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Radio className="h-4 w-4" />
+                        )}
+                        <span>
+                          {isWriting
+                            ? 'Writing...'
+                            : `Write Band ${currentSlot.slotIndex}/${nfcSummary.required}${
+                                bandIdInput.trim() ? ` · ${bandIdInput.trim()}` : ''
+                              }${pointsToAdd > 0 ? ` (+${pointsToAdd.toLocaleString()} Coins)` : ''}`}
+                        </span>
+                      </button>
                     </div>
                   </div>
                 )}

@@ -75,12 +75,11 @@ import {
 } from '../lib/categoryModules';
 import { ItemDomainIcon } from '../components/Admin/CategoryModuleHub';
 import {
-  attachHidKeyboardScanner,
   detectDeviceNfcCapabilities,
-  parseNdefReadingEvent,
   parsePhysicalBandId,
   physicalIdsMatch,
 } from '../lib/nfcEngine';
+import { useContinuousNfcScanner } from '../components/Admin/useContinuousNfcScanner';
 import { CASPLA_V31_PARSED_IMPORT } from '../lib/casplaPdfCatalogData';
 import { resolveDivisionFromCategory } from '../lib/erpBlueprintEngine';
 import {
@@ -1036,54 +1035,38 @@ export default function MobileBandReader() {
     [wristbands, registeredBands]
   );
 
-  // Global USB HID keyboard wedge listener
-  useEffect(() => {
-    if (!isStationAuthorized) return;
-    return attachHidKeyboardScanner({
-      onScan: (code) => {
-        handleAttachByScanPayload(code);
-      },
-    });
-  }, [isStationAuthorized, handleAttachByScanPayload]);
+  // Always-on Android Web NFC + USB HID continuous scanner (stays live across guests like a POS scanner)
+  const mobileScanner = useContinuousNfcScanner({
+    enabled: isStationAuthorized && !showQrModal,
+    cooldownMs: 1800,
+    onScan: (payload) => {
+      const candidate = payload.bandBookingId || payload.uid;
+      if (candidate) {
+        handleAttachByScanPayload(candidate);
+      }
+    },
+    onReadError: (msg) => {
+      playNfcBeep('err', true);
+      setScanError(msg);
+    },
+  });
 
   const handleTapNfcButton = async () => {
     setScanError(null);
     setScanHint(null);
 
-    if (!deviceCaps.supportsWebNfc || typeof (window as any).NDEFReader === 'undefined') {
-      scanInputRef.current?.focus();
-      setScanHint('Hold band to your USB reader or enter the Band Code below.');
+    if (mobileScanner.status === 'tap_to_arm') {
+      await mobileScanner.armScanner();
       return;
     }
 
-    try {
-      setIsWebNfcScanning(true);
-      const controller = new AbortController();
-      webNfcAbortRef.current = controller;
-      const NDEFReaderCtor = (window as any).NDEFReader;
-      const reader = new NDEFReaderCtor();
-      await reader.scan({ signal: controller.signal });
-      reader.onreading = (event: any) => {
-        const parsed = parseNdefReadingEvent(event);
-        controller.abort();
-        setIsWebNfcScanning(false);
-        const candidate =
-          parsed.casplaMeta?.bandBookingId || parsed.casplaMeta?.uid || parsed.uid;
-        if (candidate) {
-          handleAttachByScanPayload(candidate);
-        }
-      };
-      reader.onreadingerror = () => {
-        setIsWebNfcScanning(false);
-        setScanError('Could not read NFC band. Hold steady near back of phone.');
-      };
-    } catch (err: any) {
-      setIsWebNfcScanning(false);
-      if (err?.name !== 'AbortError') {
-        scanInputRef.current?.focus();
-        setScanHint('Tap wristband on USB reader or enter Band UID / #Code.');
-      }
+    if (mobileScanner.status === 'scanning') {
+      setScanHint('Auto-scanner is live — just hold any customer wristband near the phone.');
+      return;
     }
+
+    scanInputRef.current?.focus();
+    setScanHint('Hold band to your USB reader or enter the Band Code below.');
   };
 
   const handleOpenQrCamera = async () => {
@@ -1760,15 +1743,22 @@ export default function MobileBandReader() {
                 <button
                   type="button"
                   onClick={handleTapNfcButton}
-                  className={`w-44 h-44 rounded-full flex flex-col items-center justify-center gap-2 transition-all cursor-pointer shadow-sm active:scale-95 ${
-                    isWebNfcScanning
+                  className={`w-44 h-44 rounded-full flex flex-col items-center justify-center gap-2 transition-all cursor-pointer shadow-sm active:scale-95 relative ${
+                    mobileScanner.status === 'scanning'
                       ? 'bg-[#F0FDFA] border-4 border-[#0F766E] text-[#0F766E]'
                       : 'bg-[#0F766E] hover:bg-[#115E59] text-white'
                   }`}
                 >
+                  {mobileScanner.status === 'scanning' && (
+                    <span className="absolute top-3 right-5 h-3.5 w-3.5 rounded-full bg-emerald-500 ring-2 ring-white animate-pulse" />
+                  )}
                   <ScanLine className="w-11 h-11" />
-                  <span className="text-sm font-bold tracking-tight px-3">
-                    {isWebNfcScanning ? 'Hold Band Near Phone...' : 'Tap Customer Band'}
+                  <span className="text-sm font-bold tracking-tight px-3 leading-snug">
+                    {mobileScanner.status === 'scanning'
+                      ? 'Scanner Live — Hold Band'
+                      : mobileScanner.status === 'tap_to_arm'
+                      ? 'Tap Once to Start Scanner'
+                      : 'Tap Customer Band'}
                   </span>
                 </button>
 
