@@ -10,16 +10,21 @@ import {
 } from 'convex/server';
 import { ConvexError, v } from 'convex/values';
 import {
+  ACCOUNTING_OR_ABOVE_ROLES,
+  ACCOUNTING_STRICT_WRITE_COLLECTIONS,
   APP_COLLECTIONS,
   APP_COLLECTION_SET,
   BOSS_EMAILS,
   BOSS_ONLY_READ_COLLECTIONS,
   BOSS_ROLES,
+  COUNTER_OR_FIELD_ROLES,
   MANAGER_OR_BOSS_DELETE_COLLECTIONS,
   MANAGER_OR_BOSS_ROLES,
   PUBLIC_CREATE_COLLECTIONS,
   PUBLIC_READ_COLLECTIONS,
+  RESERVATION_OR_ABOVE_ROLES,
   STAFF_ROLES,
+  TICKETING_OR_ABOVE_ROLES,
 } from './collections';
 import { resolveSessionFromToken } from './auth';
 
@@ -360,15 +365,83 @@ export const upsertDocument = mutationGeneric({
       throw new ConvexError('Forbidden: system_logs entries are append-only.');
     }
 
+    // 1. Settings: RBAC matrix is strictly Super Admin only; other settings Manager/Boss only
+    if (args.collection === 'settings') {
+      if (args.docId === 'rbac_config' && !actor.isBoss) {
+        throw new ConvexError('Forbidden: Only Super Admin can modify RBAC configuration.');
+      }
+      if (!actor.isManagerOrBoss) {
+        throw new ConvexError('Forbidden: Only Manager or Super Admin can modify settings.');
+      }
+    }
+
+    // 2. Users: strict role hierarchy (no self-escalation, Manager cannot edit/assign Boss or Manager)
+    if (args.collection === 'users' && !actor.isBoss) {
+      const targetExistingRole = String(existing?.data?.role || 'customer').toLowerCase();
+      const requestedRole = String(args.data?.role ?? targetExistingRole).toLowerCase();
+      if (isSelfProfile) {
+        if (
+          requestedRole !== targetExistingRole ||
+          args.data?.useCustomPermissions !== undefined ||
+          args.data?.customPermissions !== undefined ||
+          (args.data?.status !== undefined && args.data?.status !== existing?.data?.status)
+        ) {
+          throw new ConvexError('Forbidden: Users cannot change their own role, status, or custom permissions.');
+        }
+      } else if (actor.isManagerOrBoss) {
+        if (MANAGER_OR_BOSS_ROLES.has(targetExistingRole) || MANAGER_OR_BOSS_ROLES.has(requestedRole)) {
+          throw new ConvexError('Forbidden: Managers cannot edit or assign Manager or Super Admin accounts.');
+        }
+      } else {
+        throw new ConvexError('Forbidden: Only Super Admin or Manager can modify other user accounts.');
+      }
+    }
+
+    // 3. Accounting & Payouts: Accounting / Manager / Boss only
+    if (ACCOUNTING_STRICT_WRITE_COLLECTIONS.has(args.collection) && !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) && !actor.isBoss) {
+      throw new ConvexError(`Forbidden: Accounting, Manager, or Super Admin role required to write ${args.collection}.`);
+    }
+    if (args.collection === 'accounting_docs' && existing && !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) && !actor.isBoss) {
+      throw new ConvexError('Forbidden: Only Accounting, Manager, or Super Admin can update or settle invoices.');
+    }
+
+    // 4. Wristband Stock & Issued Bands: Ticketing / Counter / Field / Manager / Boss (NEVER Reservation/Accounting)
+    if (args.collection === 'rfid_band_inventory' && !TICKETING_OR_ABOVE_ROLES.has(actor.role) && !actor.isBoss) {
+      throw new ConvexError('Forbidden: Ticketing Staff, Manager, or Super Admin role required for Band Stock.');
+    }
+    if (
+      args.collection === 'rfid_wristbands' &&
+      !TICKETING_OR_ABOVE_ROLES.has(actor.role) &&
+      !COUNTER_OR_FIELD_ROLES.has(actor.role) &&
+      !actor.isBoss
+    ) {
+      throw new ConvexError('Forbidden: Ticketing, Counter, or Field Staff role required to modify wristbands.');
+    }
+
     let nextData: Record<string, any> =
       args.merge !== false && existing?.data
         ? { ...existing.data, ...(args.data || {}) }
         : { ...(args.data || {}) };
 
-    // Prevent non-boss self-elevation of roles
-    if (args.collection === 'users' && !actor.isBoss) {
-      const preservedRole = existing?.data?.role || 'customer';
-      nextData.role = preservedRole;
+    // 5. Bookings: enforce Reservation vs Ticketing vs Accounting write boundaries
+    if (args.collection === 'bookings' && actor.authenticated && !actor.isManagerOrBoss) {
+      const existingPay = String(existing?.data?.paymentStatus || 'pending').toLowerCase();
+      const nextPay = String(nextData.paymentStatus || existingPay).toLowerCase();
+      if (actor.role === 'reservation' && nextPay !== existingPay && (nextPay === 'paid' || nextPay === 'partially_paid')) {
+        throw new ConvexError('Forbidden: Only Accounting, Manager, or Super Admin can mark bookings Paid.');
+      }
+      if (TICKETING_OR_ABOVE_ROLES.has(actor.role) && !RESERVATION_OR_ABOVE_ROLES.has(actor.role)) {
+        const allowedTicketingFields = new Set([
+          'rfidUid', 'wristbandStatus', 'rfidConverted', 'nfcBandsWritten', 'nfcBands',
+          'rfidWriteMethod', 'rfidWrittenAt', 'bandWritten', 'bandUids', 'wristbandUids',
+          'bandStatus', 'rfidStatus', 'customerId', 'gtCode', 'bandCode', 'bandBookingId',
+          'pointsBalance', 'logs', 'updatedAt',
+        ]);
+        const touchedKeys = Object.keys(args.data || {});
+        if (touchedKeys.some((k) => !allowedTicketingFields.has(k))) {
+          throw new ConvexError('Forbidden: Ticketing Staff can only update wristband fields on bookings.');
+        }
+      }
     }
 
     if (args.collection === 'bookings') {
@@ -401,12 +474,16 @@ export const deleteDocument = mutationGeneric({
       throw new ConvexError('Forbidden: system_logs records are immutable.');
     }
 
-    if (MANAGER_OR_BOSS_DELETE_COLLECTIONS.has(args.collection)) {
+    if (args.collection === 'rfid_band_inventory') {
+      if (!TICKETING_OR_ABOVE_ROLES.has(actor.role) && !actor.isBoss) {
+        throw new ConvexError('Unauthorized: Ticketing, Manager, or Super Admin required to remove band stock.');
+      }
+    } else if (MANAGER_OR_BOSS_DELETE_COLLECTIONS.has(args.collection)) {
       if (!actor.isManagerOrBoss) {
         throw new ConvexError(`Unauthorized: Manager or Boss approval required to delete from ${args.collection}.`);
       }
-    } else if (!actor.isStaff) {
-      throw new ConvexError(`Unauthorized: Staff access required to delete from ${args.collection}.`);
+    } else if (!actor.isManagerOrBoss) {
+      throw new ConvexError(`Unauthorized: Manager or Boss access required to delete from ${args.collection}.`);
     }
 
     const existing = await ctx.db
@@ -418,12 +495,18 @@ export const deleteDocument = mutationGeneric({
       return { deleted: false, reason: 'not_found' };
     }
 
-    // Protect Boss/Superadmin accounts from accidental deletion
+    // Protect Boss/Superadmin accounts and prevent Manager from deleting Manager accounts
     if (args.collection === 'users') {
       const role = String(existing.data?.role || '').toLowerCase();
       const email = String(existing.email || existing.data?.email || '').toLowerCase();
       if (BOSS_ROLES.has(role) || BOSS_EMAILS.includes(email)) {
         throw new ConvexError('Forbidden: Superadmin / Boss accounts cannot be deleted.');
+      }
+      if (!actor.isBoss && MANAGER_OR_BOSS_ROLES.has(role)) {
+        throw new ConvexError('Forbidden: Managers cannot delete other Manager accounts.');
+      }
+      if (actor.uid && args.docId === actor.uid) {
+        throw new ConvexError('Forbidden: Users cannot delete their own account.');
       }
     }
 

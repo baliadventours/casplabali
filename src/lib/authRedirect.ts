@@ -151,23 +151,19 @@ export async function syncSignedInUserProfile(params: {
 
   if (shouldLookupPreAssigned) {
     let migratedData: Record<string, any> = {};
+    let preAssignedDocId: string | null = null;
     try {
       const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
       const existingProfiles = await getDocs(q);
       const preAssignedDoc = existingProfiles.docs.find((d) => d.id !== uid);
 
       if (preAssignedDoc) {
+        preAssignedDocId = preAssignedDoc.id;
         migratedData = { ...(preAssignedDoc.data() as Record<string, any>) };
 
         // Migrate any historical bookings/tour references safely if needed
         if (migratedData.role === 'supplier') {
           migratedData.role = 'agent';
-        }
-
-        try {
-          await deleteDoc(doc(db, 'users', preAssignedDoc.id));
-        } catch {
-          // Ignore cleanup permission failure on temporary doc
         }
       }
     } catch (lookupErr) {
@@ -200,6 +196,7 @@ export async function syncSignedInUserProfile(params: {
               (existingSnap?.exists() ? (existingSnap.data() as any)?.photoURL : '') ||
               '',
             role: resolvedRole,
+            ...(preAssignedDocId ? { migratedFromPreAssignedId: preAssignedDocId } : {}),
             createdAt: existingSnap?.exists()
               ? (existingSnap.data() as any)?.createdAt || serverTimestamp()
               : serverTimestamp(),
@@ -209,6 +206,14 @@ export async function syncSignedInUserProfile(params: {
         );
         currentRole = resolvedRole;
         currentDisplayName = resolvedName;
+
+        if (preAssignedDocId) {
+          try {
+            await deleteDoc(doc(db, 'users', preAssignedDocId));
+          } catch {
+            // Ignore cleanup permission failure on temporary doc
+          }
+        }
       } catch (writeErr) {
         console.warn('[AuthSync] Profile write skipped:', writeErr);
         // Even if write was restricted, honor normalized role from email/pre-assigned data

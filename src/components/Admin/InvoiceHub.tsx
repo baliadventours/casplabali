@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { Booking, UserProfile } from '../../types';
-import { NormalizedRole } from '../../lib/rbac';
+import { canProcessPayments, NormalizedRole } from '../../lib/rbac';
 import {
   buildDeterministicInvoiceNumber,
   getPaymentStatusMeta,
@@ -85,11 +85,7 @@ export default function InvoiceHub({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const canManageInvoices =
-    effectiveRole === 'boss' ||
-    effectiveRole === 'manager' ||
-    effectiveRole === 'reservation' ||
-    effectiveRole === 'accounting';
+  const canManageInvoices = canProcessPayments(effectiveRole, currentUserProfile?.email);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setToast({ type, text });

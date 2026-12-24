@@ -44,7 +44,16 @@ import { buildGuestWristbandSlots, getBookingNfcSummary, GuestWristbandSlot, Sto
 import QRCode from "react-qr-code";
 import BandRefillModal from "./BandRefillModal";
 import BandReturnCleanModal from "./BandReturnCleanModal";
-import { canDirectDelete, canRedeemBand, NormalizedRole, normalizeRole } from "../../lib/rbac";
+import {
+  canCreateEditBooking,
+  canDirectDelete,
+  canManageBandLifecycle,
+  canProcessPayments,
+  canRedeemBand,
+  canWriteBand,
+  NormalizedRole,
+  normalizeRole,
+} from "../../lib/rbac";
 import { logSystemEvent } from "../../lib/systemLogger";
 import { evaluateBandRecognition } from "../../lib/commissionEngine";
 import { getPaymentStatusMeta } from "../../lib/bookingPayment";
@@ -106,19 +115,12 @@ export default function BookingManager({
 }: BookingManagerProps) {
   const resolvedRole: NormalizedRole =
     effectiveRole || normalizeRole(currentUserProfile?.role, currentUserProfile?.email);
-  const isCategoryRedeemStaff =
-    resolvedRole === 'boat_staff' ||
-    resolvedRole === 'watersport_staff' ||
-    resolvedRole === 'fnb_staff' ||
-    resolvedRole === 'tour_staff';
   const canRedeemHere = canRedeemBand(resolvedRole);
-  const canWriteOrBook =
-    !isCategoryRedeemStaff &&
-    resolvedRole !== 'accounting' &&
-    resolvedRole !== 'counter' &&
-    resolvedRole !== 'agent';
-  const allowDirectDelete =
-    canDirectDelete(resolvedRole, currentUserProfile?.email) || resolvedRole === 'reservation';
+  const canEditBookings = canCreateEditBooking(resolvedRole, currentUserProfile?.email);
+  const canWriteBandsHere = canWriteBand(resolvedRole, currentUserProfile?.email);
+  const canManageBandsHere = canManageBandLifecycle(resolvedRole, currentUserProfile?.email);
+  const canProcessPaymentHere = canProcessPayments(resolvedRole, currentUserProfile?.email);
+  const allowDirectDelete = canDirectDelete(resolvedRole, currentUserProfile?.email);
 
   // Line 1 Display mode: List (default) | Card | Calendar
   const [viewMode, setViewMode] = useState<'cards' | 'list' | 'daily' | 'calendar'>(() => {
@@ -1625,7 +1627,7 @@ export default function BookingManager({
             </button>
           </div>
 
-          {canWriteOrBook && (
+          {canEditBookings && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1828,7 +1830,7 @@ export default function BookingManager({
       </div>
 
       {/* Multi-Select Bulk Actions Bar */}
-      {canWriteOrBook && selectedIds.length > 0 && (
+      {canEditBookings && selectedIds.length > 0 && (
         <div className="bg-slate-950 text-white rounded-xl p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 border border-slate-800 sticky bottom-4 z-40">
           <div className="flex items-center gap-2.5">
             <div className="h-7 w-7 rounded-lg bg-[#0F766E] text-white font-mono font-bold text-xs flex items-center justify-center tabular-nums">
@@ -1933,7 +1935,7 @@ export default function BookingManager({
                 >
                   Reset Filters
                 </button>
-                {canWriteOrBook && (
+                {canEditBookings && (
                   <button
                     type="button"
                     onClick={() => setIsCreateModalOpen(true)}
@@ -2104,7 +2106,7 @@ export default function BookingManager({
                             <span>Redeem</span>
                           </button>
                         )}
-                        {canWriteOrBook && !isCancelled && nfcSummary.written > 0 && firstWrittenSlot && (
+                        {canProcessPaymentHere && !isCancelled && nfcSummary.written > 0 && firstWrittenSlot && (
                           <button
                             type="button"
                             onClick={() =>
@@ -2119,7 +2121,7 @@ export default function BookingManager({
                             <span>Points</span>
                           </button>
                         )}
-                        {canWriteOrBook && !isCancelled && activeBandsForBooking.length > 0 && (
+                        {canManageBandsHere && !isCancelled && activeBandsForBooking.length > 0 && (
                           <button
                             type="button"
                             onClick={() => setCheckoutBandTarget(activeBandsForBooking[0])}
@@ -2129,7 +2131,7 @@ export default function BookingManager({
                             <span>Return</span>
                           </button>
                         )}
-                        {canWriteOrBook && !isCancelled && needsBand && (
+                        {canWriteBandsHere && !isCancelled && needsBand && (
                           <button
                             type="button"
                             onClick={() => setWriterModalBooking(booking)}
@@ -2310,7 +2312,7 @@ export default function BookingManager({
                   <div className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        {canWriteOrBook && (
+                        {canEditBookings && (
                           <div className="pt-1 shrink-0" onClick={e => e.stopPropagation()}>
                             <input
                               type="checkbox"
@@ -2390,7 +2392,7 @@ export default function BookingManager({
                         >
                           Details
                         </button>
-                        {canWriteOrBook && (
+                        {canEditBookings && (
                           <button
                             type="button"
                             onClick={() => openBookingModal(booking, { edit: true })}
@@ -2399,7 +2401,7 @@ export default function BookingManager({
                             Edit
                           </button>
                         )}
-                        {canWriteOrBook && canWrite && (
+                        {canWriteBandsHere && canWrite && (
                           <button
                             type="button"
                             onClick={() => handleDirectNfcWrite(booking)}
@@ -2457,7 +2459,7 @@ export default function BookingManager({
             <table className="hidden lg:table w-full table-fixed border-collapse text-left bg-white tabular-nums">
               <thead>
                 <tr className="bg-slate-50/70 text-slate-500 border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider">
-                  {canWriteOrBook && (
+                  {canEditBookings && (
                     <th className="py-3 pl-4 pr-1.5 text-center w-[38px]">
                       <input
                         type="checkbox"
@@ -2504,9 +2506,9 @@ export default function BookingManager({
                   const isMenuOpen = openActionMenuId === booking.id;
                   const openMenuUpward = mappedRows.length > 3 && rowIdx >= mappedRows.length - 2;
                   const hasMoreActions =
-                    (canWriteOrBook && canWrite) ||
+                    (canWriteBandsHere && canWrite) ||
                     (!canWrite && !isCancelled && Boolean(firstWrittenSlot) && canRedeemHere) ||
-                    canWriteOrBook ||
+                    canEditBookings ||
                     allowDirectDelete;
 
                   return (
@@ -2518,7 +2520,7 @@ export default function BookingManager({
                     )}
                     onClick={openDetails}
                   >
-                    {canWriteOrBook && (
+                    {canEditBookings && (
                       <td className="py-3.5 pl-4 pr-1.5 text-center align-middle" onClick={e => e.stopPropagation()}>
                         <input
                           type="checkbox"
@@ -2630,7 +2632,7 @@ export default function BookingManager({
                         </div>
 
                         {/* Edit Booking Icon Button */}
-                        {canWriteOrBook && (
+                        {canEditBookings && (
                           <div className="relative group/tip">
                             <button
                               type="button"
@@ -2677,7 +2679,7 @@ export default function BookingManager({
                                   openMenuUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
                                 )}
                               >
-                                {canWriteOrBook && canWrite && (
+                                {canWriteBandsHere && canWrite && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2710,7 +2712,7 @@ export default function BookingManager({
                                   </button>
                                 )}
 
-                                {canWriteOrBook && (
+                                {canEditBookings && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2752,7 +2754,7 @@ export default function BookingManager({
 
                 {filteredBookings.length === 0 && (
                   <tr>
-                    <td colSpan={canWriteOrBook ? 8 : 7} className="p-10 text-center space-y-3">
+                    <td colSpan={canEditBookings ? 8 : 7} className="p-10 text-center space-y-3">
                       <p className="text-slate-500 text-sm font-medium">
                         No bookings match the current filter.
                       </p>
@@ -3145,6 +3147,7 @@ export default function BookingManager({
           // realtime snapshot in Admin.tsx automatically updates bookings list
         }}
         tours={tours}
+        canProcessPayments={canProcessPaymentHere}
       />
 
       <OtaImportModal
@@ -3175,7 +3178,7 @@ export default function BookingManager({
         }}
       />
 
-      {writerModalBooking && canWriteOrBook && (
+      {writerModalBooking && canWriteBandsHere && (
         <div
           className="fixed inset-0 z-[210] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
           onClick={() => setWriterModalBooking(null)}
@@ -3251,7 +3254,7 @@ export default function BookingManager({
               initialUid={readerModalState.uid}
               onClose={() => setReaderModalState(null)}
               onNavigateToWrite={
-                canWriteOrBook
+                canWriteBandsHere
                   ? (bookingId) => {
                       const target = bookings.find((b) => b.id === bookingId) || readerModalState.booking;
                       setReaderModalState(null);
@@ -3396,7 +3399,7 @@ export default function BookingManager({
                 >
                   Close
                 </button>
-                {canWriteOrBook && (
+                {canWriteBandsHere && (
                   <button
                     type="button"
                     onClick={() => {
@@ -3428,7 +3431,7 @@ export default function BookingManager({
       <BookingInvoiceModal
         booking={invoiceModalBooking}
         onClose={() => setInvoiceModalBooking(null)}
-        canManage={canWriteOrBook || resolvedRole === 'accounting'}
+        canManage={canProcessPaymentHere}
       />
 
       {/* Inline Delete Booking Confirmation Modal */}

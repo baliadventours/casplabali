@@ -39,6 +39,10 @@ import {
   setActiveRbacMatrix,
   normalizeRole,
   getRoleDisplayLabel,
+  canAssignTargetRole,
+  canEditRbacMatrix,
+  canManageTargetUser,
+  isProtectedOwnerEmail,
 } from '../../lib/rbac';
 import { logSystemEvent } from '../../lib/systemLogger';
 
@@ -80,7 +84,9 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
   const [isSavingCustomUser, setIsSavingCustomUser] = useState(false);
 
   const currentActorRole = normalizeRole(currentUserProfile?.role, currentUserProfile?.email);
-  const canEditBoss = currentActorRole === 'boss';
+  const currentActorEmail = currentUserProfile?.email || null;
+  const currentActorUid = currentUserProfile?.uid || null;
+  const canEditMatrix = canEditRbacMatrix(currentActorRole, currentActorEmail);
 
   const roleCounts = useMemo(() => {
     const counts: Record<string, number> = { all: users.length };
@@ -121,8 +127,8 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
   // 1-Click Assign Role to Existing User or Pre-Assign by Email
   const handleQuickAssignRole = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (assignRole === 'boss' && !canEditBoss) {
-      showToast('error', 'Only a Superadmin account can assign the Superadmin role.');
+    if (!canAssignTargetRole(currentActorRole, currentActorEmail, assignRole)) {
+      showToast('error', 'Only Super Admin can assign the Super Admin or Manager role.');
       return;
     }
 
@@ -132,6 +138,20 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
         const target = users.find(u => u.uid === selectedUserId);
         if (!target) {
           showToast('error', 'Please select a user from the dropdown list first.');
+          setIsAssigning(false);
+          return;
+        }
+        if (
+          !canManageTargetUser(
+            currentActorRole,
+            currentActorEmail,
+            target.role,
+            target.email,
+            currentActorUid,
+            target.uid
+          )
+        ) {
+          showToast('error', 'You do not have permission to change this account’s role.');
           setIsAssigning(false);
           return;
         }
@@ -169,6 +189,20 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
         );
 
         if (existingMatch) {
+          if (
+            !canManageTargetUser(
+              currentActorRole,
+              currentActorEmail,
+              existingMatch.role,
+              existingMatch.email,
+              currentActorUid,
+              existingMatch.uid
+            )
+          ) {
+            showToast('error', 'You do not have permission to modify this account’s role.');
+            setIsAssigning(false);
+            return;
+          }
           await updateDoc(doc(db, 'users', existingMatch.uid), {
             role: assignRole,
             ...(assignName.trim() ? { displayName: assignName.trim() } : {}),
@@ -241,8 +275,21 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
 
   // Inline 1-Click Role Change from Table Row
   const handleInlineRoleChange = async (targetUser: UserProfile, nextRole: UserRole) => {
-    if (nextRole === 'boss' && !canEditBoss) {
-      showToast('error', 'Only a Superadmin account can assign the Superadmin role.');
+    if (
+      !canManageTargetUser(
+        currentActorRole,
+        currentActorEmail,
+        targetUser.role,
+        targetUser.email,
+        currentActorUid,
+        targetUser.uid
+      )
+    ) {
+      showToast('error', 'You do not have permission to edit this user’s role.');
+      return;
+    }
+    if (!canAssignTargetRole(currentActorRole, currentActorEmail, nextRole)) {
+      showToast('error', 'Only Super Admin can assign the Super Admin or Manager role.');
       return;
     }
     const currentRole = normalizeRole(targetUser.role, targetUser.email);
@@ -278,6 +325,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
 
   // Toggle a Menu Module for the selectedRoleTab
   const handleToggleModule = (moduleId: string) => {
+    if (!canEditMatrix) return;
     setMatrix(prev => {
       const currentModules = prev[selectedRoleTab]?.modules || [];
       const exists = currentModules.includes(moduleId);
@@ -297,6 +345,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
 
   // Toggle an Operational Capability for the selectedRoleTab
   const handleToggleCapability = (capKey: RbacCapabilityKey) => {
+    if (!canEditMatrix) return;
     setMatrix(prev => ({
       ...prev,
       [selectedRoleTab]: {
@@ -310,6 +359,10 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
   };
 
   const handleSaveMatrix = async () => {
+    if (!canEditMatrix) {
+      showToast('error', 'Only Super Admin can modify the global RBAC permission matrix.');
+      return;
+    }
     setIsSavingMatrix(true);
     try {
       await setDoc(
@@ -359,6 +412,19 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
 
   // Open Per-User Custom Menu Override Modal
   const openCustomUserModal = (u: UserProfile) => {
+    if (
+      !canManageTargetUser(
+        currentActorRole,
+        currentActorEmail,
+        u.role,
+        u.email,
+        currentActorUid,
+        u.uid
+      )
+    ) {
+      showToast('error', 'You do not have permission to customize this account’s menus.');
+      return;
+    }
     const userRole = normalizeRole(u.role, u.email);
     const defaultRoleModules =
       userRole !== 'boss' && userRole !== 'customer'
@@ -382,6 +448,19 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
 
   const handleSaveCustomUserPermissions = async () => {
     if (!customizingUser) return;
+    if (
+      !canManageTargetUser(
+        currentActorRole,
+        currentActorEmail,
+        customizingUser.role,
+        customizingUser.email,
+        currentActorUid,
+        customizingUser.uid
+      )
+    ) {
+      showToast('error', 'You do not have permission to modify this account.');
+      return;
+    }
     setIsSavingCustomUser(true);
     try {
       await updateDoc(doc(db, 'users', customizingUser.uid), {
@@ -503,7 +582,10 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
                     setSelectedUserId(uid);
                     const found = users.find(u => u.uid === uid);
                     if (found) {
-                      setAssignRole(normalizeRole(found.role, found.email));
+                      const nextNorm = normalizeRole(found.role, found.email);
+                      if (canAssignTargetRole(currentActorRole, currentActorEmail, nextNorm)) {
+                        setAssignRole(nextNorm);
+                      }
                     }
                   }}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
@@ -511,7 +593,16 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
                 >
                   <option value="">-- Choose a user ({users.length} total accounts) --</option>
                   {users
-                    .slice()
+                    .filter(u =>
+                      canManageTargetUser(
+                        currentActorRole,
+                        currentActorEmail,
+                        u.role,
+                        u.email,
+                        currentActorUid,
+                        u.uid
+                      )
+                    )
                     .sort((a, b) =>
                       (a.displayName || a.email || '').localeCompare(b.displayName || b.email || '')
                     )
@@ -569,7 +660,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
                   <option
                     key={roleOpt.value}
                     value={roleOpt.value}
-                    disabled={roleOpt.value === 'boss' && !canEditBoss}
+                    disabled={!canAssignTargetRole(currentActorRole, currentActorEmail, roleOpt.value)}
                   >
                     {roleOpt.label} ({roleOpt.category.toUpperCase()}) — {roleOpt.description}
                   </option>
@@ -597,7 +688,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
               {ALL_ASSIGNABLE_ROLES.map(r => {
                 const isSelected = assignRole === r.value;
-                const isDisabled = r.value === 'boss' && !canEditBoss;
+                const isDisabled = !canAssignTargetRole(currentActorRole, currentActorEmail, r.value);
                 return (
                   <button
                     key={r.value}
@@ -725,8 +816,15 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
                 filteredUsers.map(u => {
                   const normalized = normalizeRole(u.role, u.email);
                   const isUpdating = updatingUserId === u.uid;
-                  const isPrimaryOwner =
-                    (u.email || '').toLowerCase() === 'baliadventours@gmail.com';
+                  const isPrimaryOwner = isProtectedOwnerEmail(u.email);
+                  const canManageRow = canManageTargetUser(
+                    currentActorRole,
+                    currentActorEmail,
+                    u.role,
+                    u.email,
+                    currentActorUid,
+                    u.uid
+                  );
 
                   return (
                     <tr key={u.uid} className="hover:bg-slate-50/70 transition-colors">
@@ -759,7 +857,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
                         <div className="flex items-center gap-2">
                           <select
                             value={normalized}
-                            disabled={isUpdating || isPrimaryOwner || (normalized === 'boss' && !canEditBoss)}
+                            disabled={isUpdating || isPrimaryOwner || !canManageRow}
                             onChange={e =>
                               handleInlineRoleChange(u, e.target.value as UserRole)
                             }
@@ -769,7 +867,7 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
                               <option
                                 key={roleOpt.value}
                                 value={roleOpt.value}
-                                disabled={roleOpt.value === 'boss' && !canEditBoss}
+                                disabled={!canAssignTargetRole(currentActorRole, currentActorEmail, roleOpt.value)}
                               >
                                 {roleOpt.label}
                               </option>
@@ -797,14 +895,21 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
                       </td>
 
                       <td className="py-3 px-6 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openCustomUserModal(u)}
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <Sliders className="w-3.5 h-3.5 text-slate-500" />
-                          <span>Customize Menus</span>
-                        </button>
+                        {canManageRow ? (
+                          <button
+                            type="button"
+                            onClick={() => openCustomUserModal(u)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Sliders className="w-3.5 h-3.5 text-slate-500" />
+                            <span>Customize Menus</span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400">
+                            <Lock className="w-3 h-3" />
+                            <span>Protected</span>
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -831,23 +936,32 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleResetRoleToDefault}
-              className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Role</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveMatrix}
-              disabled={isSavingMatrix}
-              className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{isSavingMatrix ? 'Saving...' : 'Save Permissions'}</span>
-            </button>
+            {canEditMatrix ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleResetRoleToDefault}
+                  className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Role</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveMatrix}
+                  disabled={isSavingMatrix}
+                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isSavingMatrix ? 'Saving...' : 'Save Permissions'}</span>
+                </button>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-600">
+                <Lock className="w-3.5 h-3.5 text-slate-500" />
+                <span>View Only · Super Admin required to edit matrix</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -880,7 +994,9 @@ export const RbacRoleManager: React.FC<RbacRoleManagerProps> = ({
             <div className="flex items-center gap-2">
               <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <span>
-                Editing default access for <strong>{getRoleDisplayLabel(selectedRoleTab)}</strong>. (Superadmin always has full access to all modules.)
+                {canEditMatrix
+                  ? <>Editing default access for <strong>{getRoleDisplayLabel(selectedRoleTab)}</strong>. (Super Admin always has full access to all modules.)</>
+                  : <>Viewing default access for <strong>{getRoleDisplayLabel(selectedRoleTab)}</strong>. Only Super Admin can modify role policies.</>}
               </span>
             </div>
             <span className="text-[11px] font-bold text-teal-700 tabular-nums">

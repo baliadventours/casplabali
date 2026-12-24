@@ -13,7 +13,7 @@ service cloud.firestore {
     function existing() { return resource.data; }
 
     function isAdminEmail() {
-      return isSignedIn() && (
+      return isSignedIn() && isEmailVerified() && (
         request.auth.token.email != null && (
           request.auth.token.email.lower() == 'baliadventours@gmail.com' ||
           request.auth.token.email.lower() == 'admin@tripbone.com' ||
@@ -36,9 +36,42 @@ service cloud.firestore {
       return userRole() == 'manager';
     }
 
+    function isPrivilegedRole(r) {
+      return r in ['boss', 'admin', 'superadmin', 'manager'];
+    }
+
     // Manager & Superadmin have direct delete, approval, and System Logs read privileges
     function isManagerOrBoss() {
       return isBoss() || isManager();
+    }
+
+    // Accounting authority: owns payment confirmation, invoice settlement, payouts, and GL
+    function isAccountingOrAbove() {
+      return isManagerOrBoss() || userRole() == 'accounting';
+    }
+
+    // Reservation authority: owns booking creation/editing, schedules & agent directory (no payment settlement, no band writing)
+    function isReservationOrAbove() {
+      return isManagerOrBoss() || userRole() in ['reservation', 'tour_operation', 'band_admin'];
+    }
+
+    // Ticketing authority: owns Band Stock & Write/Mass-Write Wristbands (cannot edit bookings or payments)
+    function isTicketingOrAbove() {
+      return isManagerOrBoss() || userRole() in ['ticketing_staff', 'ticketing', 'ticketing staff'];
+    }
+
+    // Counter POS & Field Station staff: owns band redemption & POS taps
+    function isCounterOrFieldStaff() {
+      return isManagerOrBoss() || userRole() in [
+        'counter',
+        'boat_staff',
+        'tour_staff',
+        'watersport_staff',
+        'fnb_staff',
+        'package_staff',
+        'field',
+        'operator'
+      ];
     }
 
     // All internal operational, counter POS, accounting & category staff roles
@@ -46,6 +79,8 @@ service cloud.firestore {
       return isManagerOrBoss() || userRole() in [
         'reservation',
         'ticketing_staff',
+        'ticketing',
+        'ticketing staff',
         'counter',
         'boat_staff',
         'tour_staff',
@@ -170,10 +205,10 @@ service cloud.firestore {
       }
     }
 
-    // --- Settings ---
+    // --- Settings (RBAC Matrix is strictly Super Admin only; general settings Manager/Boss) ---
     match /settings/{id} {
       allow read: if true;
-      allow write: if isManagerOrBoss();
+      allow write: if isBoss() || (isManager() && id != 'rbac_config');
     }
 
     // --- Popups ---
@@ -215,7 +250,7 @@ service cloud.firestore {
       allow delete: if isManagerOrBoss();
     }
 
-    // --- Bookings (All Staff can read/update; Delete strictly Manager/Boss) ---
+    // --- Bookings (Role-separated updates: Reservation=Booking CRUD, Ticketing=Wristband Write, Accounting=Payment/Invoice, Manager/Boss=Full+Delete) ---
     match /bookings/{bookingId} {
       allow get: if isValidId(bookingId);
       allow list: if
@@ -226,21 +261,76 @@ service cloud.firestore {
           resource.data.supplierId == request.auth.uid
         ));
 
-      allow create: if true;
+      // Public online booking or staff creation; Reservation cannot self-mark a new booking Paid / Partially Paid
+      allow create: if !(
+        isSignedIn() &&
+        userRole() == 'reservation' &&
+        ('paymentStatus' in incoming()) &&
+        incoming().paymentStatus in ['paid', 'partially_paid']
+      );
 
-      allow update: if preservesBookingAgentReferral() && (isStaff() || (
-        (isSignedIn() || existing().userId == 'anonymous') && (
-          (isSignedIn() && existing().supplierId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'internalNotes', 'assignedGuideId', 'assignedGuideName', 'assignedGuideWhatsapp', 'logs', 'updatedAt'])) ||
-          ((isOwner(existing().userId) || existing().userId == 'anonymous') && (
-            (incoming().status == "cancelled" && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-            (
-              (incoming().status == "review_required" || (existing().status == "review_required" && incoming().status == existing().status) || (existing().status == 'pending' && incoming().status == 'confirmed')) &&
-              isValidBooking(incoming()) &&
-              !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'tourId', 'tourTitle', 'createdAt', 'assignedGuideId', 'assignedGuideName', 'internalNotes', 'logs', 'supplierId'])
-            )
-          ))
+      function isAccountingBookingUpdate() {
+        return userRole() == 'accounting' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'paymentStatus', 'paymentMethod', 'paidAmount', 'paymentTermType',
+            'invoiceId', 'invoiceNumber', 'invoiceDate', 'invoiceDueDate', 'invoiceStatus', 'invoiceSentAt',
+            'payoutStatus', 'payoutId', 'commissionPaid', 'internalNotes', 'logs', 'updatedAt'
+          ]);
+      }
+
+      function isTicketingBookingUpdate() {
+        return userRole() in ['ticketing_staff', 'ticketing', 'ticketing staff'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'rfidUid', 'wristbandStatus', 'rfidConverted', 'nfcBandsWritten', 'nfcBands',
+            'rfidWriteMethod', 'rfidWrittenAt', 'bandWritten', 'bandUids', 'wristbandUids',
+            'bandStatus', 'rfidStatus', 'customerId', 'gtCode', 'bandCode', 'bandBookingId',
+            'pointsBalance', 'logs', 'updatedAt'
+          ]);
+      }
+
+      function isReservationBookingUpdate() {
+        return userRole() in ['reservation', 'tour_operation', 'band_admin'] &&
+          // Reservation cannot mutate wristband encoding fields
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'rfidUid', 'wristbandStatus', 'rfidConverted', 'nfcBandsWritten', 'nfcBands',
+            'rfidWriteMethod', 'rfidWrittenAt', 'bandWritten', 'bandUids', 'wristbandUids',
+            'paidAmount'
+          ]) &&
+          // Reservation cannot change paymentStatus to Paid or Partially Paid
+          (!incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus']) ||
+            !(incoming().paymentStatus in ['paid', 'partially_paid'])) &&
+          (!incoming().diff(existing()).affectedKeys().hasAny(['invoiceStatus']) ||
+            incoming().invoiceStatus != 'paid');
+      }
+
+      function isCounterFieldBookingUpdate() {
+        return userRole() in ['counter', 'boat_staff', 'tour_staff', 'watersport_staff', 'fnb_staff', 'package_staff', 'field', 'operator'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'redeemedBands', 'noShowRecognizedBands', 'pointsBalance',
+            'rfidStatus', 'wristbandStatus', 'nfcBands', 'logs', 'updatedAt'
+          ]);
+      }
+
+      allow update: if preservesBookingAgentReferral() && (
+        isManagerOrBoss() ||
+        isAccountingBookingUpdate() ||
+        isTicketingBookingUpdate() ||
+        isReservationBookingUpdate() ||
+        isCounterFieldBookingUpdate() ||
+        (
+          (isSignedIn() || existing().userId == 'anonymous') && (
+            (isSignedIn() && existing().supplierId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'internalNotes', 'assignedGuideId', 'assignedGuideName', 'assignedGuideWhatsapp', 'logs', 'updatedAt'])) ||
+            ((isOwner(existing().userId) || existing().userId == 'anonymous') && (
+              (incoming().status == "cancelled" && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              (
+                (incoming().status == "review_required" || (existing().status == "review_required" && incoming().status == existing().status) || (existing().status == 'pending' && incoming().status == 'confirmed')) &&
+                isValidBooking(incoming()) &&
+                !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'tourId', 'tourTitle', 'createdAt', 'assignedGuideId', 'assignedGuideName', 'internalNotes', 'logs', 'supplierId', 'paymentStatus', 'paidAmount'])
+              )
+            ))
+          )
         )
-      ));
+      );
 
       allow delete: if isManagerOrBoss();
 
@@ -255,8 +345,19 @@ service cloud.firestore {
       }
     }
 
-    // --- Users (ONLY Boss / Superadmin can create another user account) ---
+    // --- Users (Strict Role Hierarchy: Boss manages all; Manager manages non-Boss/non-Manager ONLY; users cannot self-escalate) ---
     match /users/{userId} {
+      function isVerifiedPreAssignedMigration() {
+        return ('migratedFromPreAssignedId' in incoming()) &&
+          incoming().migratedFromPreAssignedId is string &&
+          exists(/databases/$(database)/documents/users/$(incoming().migratedFromPreAssignedId)) &&
+          get(/databases/$(database)/documents/users/$(incoming().migratedFromPreAssignedId)).data.preAssigned == true &&
+          request.auth.token.email != null &&
+          get(/databases/$(database)/documents/users/$(incoming().migratedFromPreAssignedId)).data.email.lower() == request.auth.token.email.lower() &&
+          incoming().role == get(/databases/$(database)/documents/users/$(incoming().migratedFromPreAssignedId)).data.role &&
+          !isPrivilegedRole(incoming().role);
+      }
+
       allow get: if isValidId(userId) && (isStaff() || isOwner(userId) ||
                    (resource != null && ('role' in resource.data) && (resource.data.role == 'supplier' || resource.data.role == 'agent')));
 
@@ -265,20 +366,37 @@ service cloud.firestore {
                     (request.auth.token.email != null && ('email' in resource.data) && resource.data.email.lower() == request.auth.token.email.lower())
                   );
 
-      // Superadmin can create any user; Manager can create/pre-assign non-Superadmin users; owners can initialize or migrate their pre-assigned profile on login
+      // Super Admin creates any role; Manager creates ONLY non-privileged staff/agent/customer; self-signup defaults strictly to customer (or verified preAssigned doc)
       allow create: if isBoss() ||
-                      (isManager() && (!('role' in incoming()) || !(incoming().role in ['boss', 'admin', 'superadmin']))) ||
-                      (isOwner(userId) && (!('role' in incoming()) || !(incoming().role in ['boss', 'admin', 'superadmin'])));
+                      (isManager() && (!('role' in incoming()) || !isPrivilegedRole(incoming().role))) ||
+                      (isOwner(userId) && (
+                        ((!('role' in incoming()) || incoming().role == 'customer') &&
+                          !('useCustomPermissions' in incoming()) &&
+                          !('customPermissions' in incoming())) ||
+                        isVerifiedPreAssignedMigration()
+                      ));
 
-      // Superadmin can update any user; Manager can update non-Superadmin users without escalating to Superadmin; owners can update own profile or claim pre-assigned non-Superadmin role
+      // Super Admin updates any user; Manager updates ONLY non-Boss/non-Manager accounts without escalating to Boss/Manager; self-update cannot alter role/permissions/status
       allow update: if isBoss() ||
-                      (isManager() && (!('role' in incoming()) || !(incoming().role in ['boss', 'admin', 'superadmin'])) && (!('role' in existing()) || !(existing().role in ['boss', 'admin', 'superadmin']))) ||
-                      (isOwner(userId) && (!('role' in incoming()) || !(incoming().role in ['boss', 'admin', 'superadmin'])) && (!('role' in existing()) || !(existing().role in ['boss', 'admin', 'superadmin'])));
+                      (isManager() &&
+                        request.auth.uid != userId &&
+                        (!('role' in existing()) || !isPrivilegedRole(existing().role)) &&
+                        (!('role' in incoming()) || !isPrivilegedRole(incoming().role))) ||
+                      (isOwner(userId) && (
+                        !incoming().diff(existing()).affectedKeys().hasAny(['role', 'status', 'useCustomPermissions', 'customPermissions']) ||
+                        isVerifiedPreAssignedMigration()
+                      ));
 
-      // Superadmin can delete any user; Manager can delete non-Superadmin users; users can clean up own merged temporary profile
-      allow delete: if isBoss() ||
-                      (isManager() && (!('role' in existing()) || !(existing().role in ['boss', 'admin', 'superadmin']))) ||
-                      (isSignedIn() && request.auth.token.email != null && ('email' in existing()) && existing().email.lower() == request.auth.token.email.lower());
+      // Super Admin deletes any non-primary account; Manager deletes ONLY non-Boss/non-Manager accounts; owner may clean up own temporary preAssigned doc
+      allow delete: if (isBoss() && (!('email' in existing()) || existing().email.lower() != 'baliadventours@gmail.com')) ||
+                      (isManager() &&
+                        request.auth.uid != userId &&
+                        (!('role' in existing()) || !isPrivilegedRole(existing().role))) ||
+                      (isSignedIn() &&
+                        ('preAssigned' in existing()) && existing().preAssigned == true &&
+                        request.auth.token.email != null &&
+                        ('email' in existing()) &&
+                        existing().email.lower() == request.auth.token.email.lower());
     }
 
     // --- Saved Itineraries ---
@@ -370,11 +488,11 @@ service cloud.firestore {
       }
     }
 
-    // --- Payouts ---
+    // --- Payouts (Accounting, Manager, Boss only) ---
     match /payouts/{payoutId} {
       allow get: if isValidId(payoutId) && (isStaff() || (isSignedIn() && (existing().supplierId == request.auth.uid || existing().agentId == request.auth.uid)));
       allow list: if isStaff() || (isSignedIn() && (resource.data.supplierId == request.auth.uid || resource.data.agentId == request.auth.uid));
-      allow create, update: if isStaff();
+      allow create, update: if isAccountingOrAbove();
       allow delete: if isBoss();
     }
 
@@ -442,16 +560,17 @@ service cloud.firestore {
       allow delete: if isManagerOrBoss();
     }
 
-    // --- Enterprise Plugin Suite & NFC Collections (All Deletes Strictly Manager/Boss) ---
+    // --- Enterprise Plugin Suite & NFC Collections (Role-Separated Writes, Deletes Strictly Manager/Boss) ---
     match /accounting_entries/{id} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if isStaff();
+      allow create: if isStaff();
+      allow update: if isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
     match /budgets/{id} {
-      allow read: if true;
-      allow create, update: if isStaff();
+      allow read: if isStaff();
+      allow create, update: if isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
@@ -464,7 +583,7 @@ service cloud.firestore {
 
     match /agents/{agentId} {
       allow read: if true;
-      allow create, update: if isStaff();
+      allow create, update: if isReservationOrAbove() || isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
@@ -479,21 +598,20 @@ service cloud.firestore {
     }
 
     match /rfid_band_inventory/{id} {
-      allow read: if true;
-      allow create, update: if isStaff();
-      allow delete: if isManagerOrBoss();
+      allow read: if isStaff();
+      allow create, update, delete: if isTicketingOrAbove();
     }
 
     match /rfid_wristbands/{id} {
       allow read: if true;
-      allow create, update: if true;
+      allow create, update: if isTicketingOrAbove() || isCounterOrFieldStaff();
       allow delete: if isManagerOrBoss();
     }
 
     match /rfid_logs/{id} {
       allow read: if true;
-      allow create: if true;
-      allow update: if isStaff();
+      allow create: if isStaff();
+      allow update: if isManagerOrBoss();
       allow delete: if isManagerOrBoss();
     }
 
@@ -540,26 +658,27 @@ service cloud.firestore {
     }
 
     match /accounting_items/{id} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if isStaff();
+      allow create, update: if isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
     match /accounting_bills/{id} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if isStaff();
+      allow create, update: if isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
     match /accounting_transactions/{id} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if isStaff();
+      allow create: if isStaff();
+      allow update: if isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
     match /accounting_accounts/{id} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if isStaff();
+      allow create, update: if isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
@@ -591,7 +710,7 @@ service cloud.firestore {
     // --- ALL-IN-ONE ERP BLUEPRINT COLLECTIONS (Divisions 00-04, F&B HPP, Fixed Assets, Double-Entry Accounting) ---
     match /erp_accounts/{accountId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(accountId)
+      allow create, update: if isAccountingOrAbove() && isValidId(accountId)
         && incoming().code is string && incoming().code.size() > 0 && incoming().code.size() <= 32
         && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 160
         && incoming().category in ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'COGS', 'EXPENSE']
@@ -611,8 +730,8 @@ service cloud.firestore {
         && incoming().totalDebit is number && incoming().totalCredit is number
         && incoming().totalDebit > 0
         && incoming().totalDebit == incoming().totalCredit;
-      // Immutable ledger: updates only allowed to VOID an existing POSTED journal via reversal reference
-      allow update: if isStaff()
+      // Immutable ledger: updates only allowed to VOID an existing POSTED journal via Accounting/Manager/Boss
+      allow update: if isAccountingOrAbove()
         && existing().status == 'POSTED'
         && incoming().status == 'VOID'
         && incoming().totalDebit == existing().totalDebit
@@ -624,7 +743,7 @@ service cloud.firestore {
 
     match /fixed_assets/{assetId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(assetId)
+      allow create, update: if isAccountingOrAbove() && isValidId(assetId)
         && incoming().assetCode is string && incoming().assetCode.size() > 0
         && incoming().name is string && incoming().name.size() > 0
         && incoming().divisionCode in ['00', '01', '02', '03', '04']
@@ -690,10 +809,10 @@ service cloud.firestore {
       allow delete: if isManagerOrBoss();
     }
 
-    // --- 10-MODULE INDONESIAN ENTERPRISE ACCOUNTING SUITE COLLECTIONS ---
+    // --- 10-MODULE INDONESIAN ENTERPRISE ACCOUNTING SUITE COLLECTIONS (Accounting, Manager, Boss) ---
     match /accounting_coa/{accountId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(accountId)
+      allow create, update: if isAccountingOrAbove() && isValidId(accountId)
         && incoming().code is string && incoming().code.size() > 0 && incoming().code.size() <= 32
         && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 160;
       allow delete: if isManagerOrBoss();
@@ -705,7 +824,7 @@ service cloud.firestore {
         && incoming().totalDebit is number && incoming().totalCredit is number
         && incoming().totalDebit >= 0
         && incoming().totalDebit == incoming().totalCredit;
-      allow update: if isStaff() && isValidId(journalId)
+      allow update: if isAccountingOrAbove() && isValidId(journalId)
         && incoming().totalDebit is number && incoming().totalCredit is number
         && incoming().totalDebit == incoming().totalCredit;
       allow delete: if isManagerOrBoss();
@@ -713,7 +832,7 @@ service cloud.firestore {
 
     match /accounting_currencies/{currencyId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(currencyId)
+      allow create, update: if isAccountingOrAbove() && isValidId(currencyId)
         && incoming().code is string && incoming().code.size() > 0 && incoming().code.size() <= 10
         && (
           (incoming().keys().hasAny(['rateToIDR']) && incoming().rateToIDR is number && incoming().rateToIDR > 0) ||
@@ -724,7 +843,7 @@ service cloud.firestore {
 
     match /accounting_budgets/{budgetId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(budgetId)
+      allow create, update: if isAccountingOrAbove() && isValidId(budgetId)
         && (
           (incoming().keys().hasAny(['budgetAmountIDR']) && incoming().budgetAmountIDR is number && incoming().budgetAmountIDR >= 0) ||
           (incoming().keys().hasAny(['budgetAmount']) && incoming().budgetAmount is number && incoming().budgetAmount >= 0)
@@ -734,7 +853,7 @@ service cloud.firestore {
 
     match /accounting_vouchers/{voucherId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(voucherId)
+      allow create, update: if isAccountingOrAbove() && isValidId(voucherId)
         && (
           (incoming().keys().hasAny(['amountIDR']) && incoming().amountIDR is number && incoming().amountIDR >= 0) ||
           (incoming().keys().hasAny(['amount']) && incoming().amount is number && incoming().amount >= 0)
@@ -744,7 +863,13 @@ service cloud.firestore {
 
     match /accounting_docs/{docId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(docId)
+      // Reservation may auto-create draft/AR SALES_INVOICE on credit booking creation; only Accounting/Manager/Boss can create receipts or update/settle invoices
+      allow create: if (isAccountingOrAbove() || (isReservationOrAbove() && incoming().docType == 'SALES_INVOICE')) && isValidId(docId)
+        && (
+          (incoming().keys().hasAny(['totalIDR']) && incoming().totalIDR is number && incoming().totalIDR >= 0) ||
+          (incoming().keys().hasAny(['total']) && incoming().total is number && incoming().total >= 0)
+        );
+      allow update: if isAccountingOrAbove() && isValidId(docId)
         && (
           (incoming().keys().hasAny(['totalIDR']) && incoming().totalIDR is number && incoming().totalIDR >= 0) ||
           (incoming().keys().hasAny(['total']) && incoming().total is number && incoming().total >= 0)
@@ -754,7 +879,7 @@ service cloud.firestore {
 
     match /accounting_inventory_items/{itemId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(itemId)
+      allow create, update: if isAccountingOrAbove() && isValidId(itemId)
         && incoming().sku is string && incoming().sku.size() > 0 && incoming().sku.size() <= 64
         && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 200;
       allow delete: if isManagerOrBoss();
@@ -762,13 +887,13 @@ service cloud.firestore {
 
     match /accounting_inventory_moves/{moveId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(moveId);
+      allow create, update: if isAccountingOrAbove() && isValidId(moveId);
       allow delete: if isManagerOrBoss();
     }
 
     match /accounting_tax_records/{taxId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(taxId)
+      allow create, update: if isAccountingOrAbove() && isValidId(taxId)
         && (
           (incoming().keys().hasAny(['taxBaseIDR', 'taxAmountIDR']) && incoming().taxBaseIDR is number && incoming().taxBaseIDR >= 0 && incoming().taxAmountIDR is number && incoming().taxAmountIDR >= 0) ||
           (incoming().keys().hasAny(['dppAmount', 'taxAmount']) && incoming().dppAmount is number && incoming().dppAmount >= 0 && incoming().taxAmount is number && incoming().taxAmount >= 0)
@@ -778,7 +903,7 @@ service cloud.firestore {
 
     match /accounting_settings/{settingId} {
       allow read: if isStaff();
-      allow create, update: if isStaff() && isValidId(settingId);
+      allow create, update: if isAccountingOrAbove() && isValidId(settingId);
       allow delete: if isManagerOrBoss();
     }
   }

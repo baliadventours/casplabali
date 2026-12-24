@@ -26,7 +26,7 @@ import {
 import { db } from '../../lib/firebase';
 import { Booking, UserProfile } from '../../types';
 import { cn } from '../../lib/utils';
-import { canAccessMenu, canDirectDelete, NormalizedRole } from '../../lib/rbac';
+import { canAccessMenu, canDirectDelete, canProcessPayments, NormalizedRole } from '../../lib/rbac';
 import { resolveInvoiceAmounts } from '../../lib/bookingPayment';
 import PayoutManager from './PayoutManager';
 import AgentDetailDrawer, {
@@ -57,7 +57,8 @@ export default function AgentManagementHub({
   currentUserProfile,
 }: AgentManagementHubProps) {
   const allowDirectDelete = canDirectDelete(effectiveRole, currentUserProfile?.email);
-  const canDeleteAgents = allowDirectDelete || effectiveRole === 'reservation';
+  const canDeleteAgents = allowDirectDelete;
+  const canSettlePayments = canProcessPayments(effectiveRole, currentUserProfile?.email);
   const canManagePayouts = canAccessMenu('payouts', effectiveRole, currentUserProfile?.email);
 
   const [viewMode, setViewMode] = useState<'directory' | 'payouts'>('directory');
@@ -567,6 +568,7 @@ export default function AgentManagementHub({
           onToggleStatus={handleToggleStatus}
           onDeleteAgent={handleDeleteAgent}
           canDeleteAgent={canDeleteAgents}
+          canProcessPayments={canSettlePayments}
           onToast={showToast}
         />
       ) : (

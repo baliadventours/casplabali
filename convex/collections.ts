@@ -185,3 +185,65 @@ export const BOSS_ROLES = new Set([
   'admin',
   'superadmin',
 ]);
+
+export const ACCOUNTING_OR_ABOVE_ROLES = new Set([
+  'boss',
+  'admin',
+  'superadmin',
+  'manager',
+  'accounting',
+]);
+
+export const RESERVATION_OR_ABOVE_ROLES = new Set([
+  'boss',
+  'admin',
+  'superadmin',
+  'manager',
+  'reservation',
+  'tour_operation',
+  'band_admin',
+]);
+
+export const TICKETING_OR_ABOVE_ROLES = new Set([
+  'boss',
+  'admin',
+  'superadmin',
+  'manager',
+  'ticketing_staff',
+  'ticketing',
+  'ticketing staff',
+]);
+
+export const COUNTER_OR_FIELD_ROLES = new Set([
+  'boss',
+  'admin',
+  'superadmin',
+  'manager',
+  'counter',
+  'boat_staff',
+  'watersport_staff',
+  'fnb_staff',
+  'tour_staff',
+  'package_staff',
+  'field',
+  'operator',
+]);
+
+export const ACCOUNTING_STRICT_WRITE_COLLECTIONS: ReadonlySet<string> = new Set([
+  'payouts',
+  'budgets',
+  'accounting_accounts',
+  'accounting_bills',
+  'accounting_budgets',
+  'accounting_coa',
+  'accounting_currencies',
+  'accounting_inventory_items',
+  'accounting_inventory_moves',
+  'accounting_items',
+  'accounting_settings',
+  'accounting_tax_records',
+  'accounting_vouchers',
+  'erp_accounts',
+  'fixed_assets',
+]);
+

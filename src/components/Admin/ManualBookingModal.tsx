@@ -56,6 +56,7 @@ interface ManualBookingModalProps {
   onClose: () => void;
   onSuccess: () => void;
   tours: Tour[];
+  canProcessPayments?: boolean;
 }
 
 type CatalogTabId = 'tour' | 'activity' | 'boat' | 'meal' | 'rental' | 'merchandise';
@@ -250,6 +251,7 @@ export default function ManualBookingModal({
   onClose,
   onSuccess,
   tours,
+  canProcessPayments = false,
 }: ManualBookingModalProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -305,7 +307,9 @@ export default function ManualBookingModal({
   const [otaRef, setOtaRef] = useState<string>('');
   const [agentBookingId, setAgentBookingId] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<string>('Cash');
-  const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus>('paid');
+  const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus>(
+    canProcessPayments ? 'paid' : 'pending'
+  );
 
   // Inline Quick-Add Agent State
   const [showQuickAddAgent, setShowQuickAddAgent] = useState(false);
@@ -350,7 +354,7 @@ export default function ManualBookingModal({
     setOtaRef('');
     setAgentBookingId('');
     setPaymentMethod('Cash');
-    setPaymentStatus('paid');
+    setPaymentStatus(canProcessPayments ? 'paid' : 'pending');
     setShowQuickAddAgent(false);
     setNewAgentContractMode('commission');
     setShowOptionalGuestDetails(false);
@@ -1579,7 +1583,7 @@ export default function ManualBookingModal({
     } else {
       if (isInvoicePaymentMethod(paymentMethod) || isOtaSettlementPaymentMethod(paymentMethod)) {
         setPaymentMethod('Cash');
-        setPaymentStatus('paid');
+        setPaymentStatus(canProcessPayments ? 'paid' : 'pending');
       }
     }
   };
@@ -1591,7 +1595,7 @@ export default function ManualBookingModal({
     } else if (isOtaSettlementPaymentMethod(value)) {
       setPaymentStatus('pending_ota_payout');
     } else {
-      setPaymentStatus('paid');
+      setPaymentStatus(canProcessPayments ? 'paid' : 'pending');
     }
   };
 
@@ -3005,11 +3009,24 @@ export default function ManualBookingModal({
 
                     {/* Payment Status */}
                     <div className="space-y-2">
-                      <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block">
-                        Payment Status
-                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block">
+                          Payment Status
+                        </label>
+                        {!canProcessPayments && (
+                          <span className="text-[11px] font-medium text-slate-500">
+                            Paid confirmation is handled by Accounting
+                          </span>
+                        )}
+                      </div>
                       <div className="grid grid-cols-3 gap-2">
-                        {PAYMENT_STATUS_OPTIONS.filter((opt) => opt.value !== 'failed').map((opt) => {
+                        {PAYMENT_STATUS_OPTIONS.filter((opt) => {
+                          if (opt.value === 'failed') return false;
+                          if (!canProcessPayments && (opt.value === 'paid' || opt.value === 'partially_paid')) {
+                            return false;
+                          }
+                          return true;
+                        }).map((opt) => {
                           const active = paymentStatus === opt.value;
                           const activeClass =
                             opt.value === 'paid'

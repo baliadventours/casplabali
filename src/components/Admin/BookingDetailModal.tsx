@@ -5,7 +5,15 @@ import { cn, resolvePackagePricing } from '../../lib/utils';
 import { Booking, Tour, BookingLog, ProductInclusionItem } from '../../types';
 import { COUNTRIES } from '../../constants';
 import { normalizeBookingSourceLabel, resolveCustomerIdFromBooking } from '../../plugins/PluginContext';
-import { canDirectDelete, canRedeemBand, normalizeRole, NormalizedRole } from '../../lib/rbac';
+import {
+  canCreateEditBooking,
+  canDirectDelete,
+  canProcessPayments,
+  canRedeemBand,
+  canWriteBand,
+  normalizeRole,
+  NormalizedRole,
+} from '../../lib/rbac';
 import NfcWriteView from './NfcWriteView';
 import NfcReadView from './NfcReadView';
 import { getBookingNfcSummary, StoredWristbandDoc } from './nfcHubHelpers';
@@ -237,9 +245,8 @@ const BookingDetailModal = ({
   if (!booking) return null;
 
   const resolvedRole: NormalizedRole = effectiveRole || normalizeRole(userRole);
-  const canManageBooking =
-    resolvedRole === 'boss' || resolvedRole === 'manager' || resolvedRole === 'reservation';
-  const canWriteBands = canManageBooking;
+  const canManageBooking = canCreateEditBooking(resolvedRole);
+  const canWriteBands = canWriteBand(resolvedRole);
   const canRedeemBands = canRedeemBand(resolvedRole);
   const allowDirectDelete = canDirectDelete(resolvedRole);
   const isAdmin = canManageBooking;
@@ -287,7 +294,7 @@ const BookingDetailModal = ({
     return 'Written';
   })();
 
-  const canManageInvoice = canManageBooking || resolvedRole === 'accounting';
+  const canManageInvoice = canProcessPayments(resolvedRole);
   const paymentStatusMeta = getPaymentStatusMeta(booking.paymentStatus);
   const paymentStatusLabel = paymentStatusMeta.label;
   const invoiceSummary = buildBookingInvoiceSummary(booking);
@@ -756,19 +763,26 @@ const BookingDetailModal = ({
 
                       <div className="space-y-1">
                         <label className="text-xs font-medium text-slate-500">Payment Status</label>
-                        <select
-                          value={booking.paymentStatus || 'pending'}
-                          onChange={(e) =>
-                            setBooking({ ...booking, paymentStatus: e.target.value as any })
-                          }
-                          className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-slate-900"
-                        >
-                          {PAYMENT_STATUS_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                        {canManageInvoice ? (
+                          <select
+                            value={booking.paymentStatus || 'pending'}
+                            onChange={(e) =>
+                              setBooking({ ...booking, paymentStatus: e.target.value as any })
+                            }
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-slate-900"
+                          >
+                            {PAYMENT_STATUS_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="w-full bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-600 flex items-center justify-between gap-2">
+                            <span>{paymentStatusLabel}</span>
+                            <span className="text-[10px] font-medium text-slate-400">Accounting only</span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="space-y-1">

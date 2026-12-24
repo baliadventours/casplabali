@@ -127,6 +127,7 @@ interface AgentDetailDrawerProps {
   onToggleStatus?: (agent: AgentDirectoryRecord) => void;
   onDeleteAgent?: (agent: AgentDirectoryRecord) => void;
   canDeleteAgent?: boolean;
+  canProcessPayments?: boolean;
   onToast: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -170,6 +171,7 @@ export default function AgentDetailDrawer({
   onToggleStatus,
   onDeleteAgent,
   canDeleteAgent = false,
+  canProcessPayments = false,
   onToast,
 }: AgentDetailDrawerProps) {
   // Primary 4-menu navigation for this agent's single page
@@ -781,6 +783,10 @@ export default function AgentDetailDrawer({
   };
 
   const handleMarkInvoiceSent = async (b: Booking) => {
+    if (!canProcessPayments) {
+      onToast('error', 'Only Accounting, Manager, or Super Admin can mark invoices as Sent.');
+      return;
+    }
     setInvoiceBusyId(b.id);
     try {
       const res = await markBookingInvoiceSent(b);
@@ -793,6 +799,10 @@ export default function AgentDetailDrawer({
   };
 
   const handleMarkInvoicePaid = async (b: Booking, balanceDue: number) => {
+    if (!canProcessPayments) {
+      onToast('error', 'Only Accounting, Manager, or Super Admin can record invoice payments.');
+      return;
+    }
     setInvoiceBusyId(b.id);
     try {
       const res = await recordBookingInvoicePayment(b, {
@@ -1540,7 +1550,7 @@ export default function AgentDetailDrawer({
                             <FileText className="h-3 w-3 text-[#0F766E]" />
                             <span>Invoice</span>
                           </button>
-                          {inv.categoryStatus === 'sent' && (
+                          {canProcessPayments && inv.categoryStatus === 'sent' && (
                             <>
                               {inv.booking.paymentStatus === 'pending' && (
                                 <button
@@ -2057,7 +2067,7 @@ export default function AgentDetailDrawer({
       <BookingInvoiceModal
         booking={invoiceModalBooking}
         onClose={() => setInvoiceModalBooking(null)}
-        canManage
+        canManage={canProcessPayments}
         onToast={onToast}
       />
     </div>

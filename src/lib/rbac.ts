@@ -122,14 +122,14 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
     label: 'Manager',
     shortLabel: 'Manager',
     category: 'staff',
-    description: 'Full operational & administrative role minus reset and delete database',
+    description: 'Operational & financial supervisor across all departments (cannot edit Super Admin/Managers, RBAC matrix, or reset DB)',
     badgeClass: 'bg-slate-900 text-white',
     landingMenu: 'dashboard',
     permissions: [
-      'Full access to Bookings, Wristbands, Products, Accounting, Agents, Users & Settings',
-      'Manage User List, assign operational roles & approve delete requests',
-      'View System Audit Logs and supervise all field counters & POS',
-      'Restricted from database reset, database wipe, and accounting reset to Rp 0',
+      'Full oversight of Bookings, Wristbands, Products, Invoices, Accounting, Agents & Settings',
+      'Manage operational staff & agent accounts (cannot edit or delete Super Admin or other Managers)',
+      'Approve delete requests and view System Audit Logs',
+      'Restricted from editing Role Matrix (RBAC), Database Reset/Backup, and Accounting Reset to Rp 0',
     ],
   },
   {
@@ -137,14 +137,14 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
     label: 'Reservation',
     shortLabel: 'Reservation',
     category: 'staff',
-    description: 'CRUD bookings, manage agents, write wristbands & manage band inventory lifecycle',
+    description: 'Create & edit bookings, view band written status & read-only invoices, manage agents & schedules',
     badgeClass: 'bg-sky-50 text-sky-700 border border-sky-200',
     landingMenu: 'bookings',
     permissions: [
-      'Create, read, update & delete bookings and assign guides',
-      'Manage Agent Directory, partner contracts & guest check-ins',
-      'Write NFC wristbands and manage Band Stock lifecycle (register, clear, return)',
-      'Cannot access Accounting, Payout settlements, or Settings',
+      'Create, edit, reschedule bookings, import OTA bookings & assign guides',
+      'View wristband written/unwritten status on bookings (read-only)',
+      'View & print booking invoices (read-only) and manage Agent contracts & schedules',
+      'Cannot write wristbands, manage Band Stock, process/confirm payments, or settle payouts',
     ],
   },
   {
@@ -152,14 +152,14 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
     label: 'Ticketing Staff',
     shortLabel: 'Ticketing',
     category: 'staff',
-    description: 'Dedicated wristband writer: list all bookings and encode NFC wristbands sequentially',
+    description: 'Wristband issuance desk: view all bookings (read-only), write & mass-write wristbands, manage Band Stock',
     badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200',
     landingMenu: 'nfc-write',
     permissions: [
-      'Direct access to Wristband Writer (list all bookings & encode NFC wristbands)',
-      'Auto-selects the next ready wristband from stock after every successful write',
-      'Supports single-guest writes, multi-guest parties, and batch Mass Write',
-      'Focused workspace with no Booking edits, Accounting, Products, or Settings',
+      'View all bookings with wristband status (Written / Unwritten / Partial) — read-only',
+      'Encode single wristbands and run batch Mass Write with auto-scan & auto-advance',
+      'Manage Band Stock (scan-add new bands, remove ready stock, return used bands)',
+      'Cannot create, edit, reschedule, or delete bookings, or process payments/invoices',
     ],
   },
   {
@@ -331,10 +331,10 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
   },
   {
     id: 'bookings',
-    label: 'Booking & Write Band',
+    label: 'Bookings',
     section: 'operational',
-    description: 'Reservations CRUD, invoices, guest check-in, NFC wristband pairing & write',
-    includedMenuIds: ['bookings', 'nfc-write', 'import-bookings', 'plugin-kiosk', 'plugin-ota'],
+    description: 'Booking list, create/edit/reschedule reservations, OTA imports & read-only band status',
+    includedMenuIds: ['bookings', 'import-bookings', 'plugin-kiosk', 'plugin-ota'],
   },
   {
     id: 'invoices',
@@ -540,10 +540,14 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
 ];
 
 export type RbacCapabilityKey =
+  | 'canCreateEditBooking'
+  | 'canProcessPayments'
+  | 'canWriteBand'
   | 'canRedeemBand'
   | 'requiresPhysicalScanToRedeem'
   | 'canRegisterPhysicalBand'
   | 'canManageBandLifecycle'
+  | 'canManageUsers'
   | 'canDirectDelete'
   | 'canViewSystemLogs';
 
@@ -554,6 +558,21 @@ export interface RbacCapabilityDef {
 }
 
 export const RBAC_CAPABILITIES: RbacCapabilityDef[] = [
+  {
+    key: 'canCreateEditBooking',
+    label: 'Can Create & Edit Bookings',
+    description: 'Create, edit, reschedule bookings, import OTA orders & assign guides (Reservation / Manager / Boss)',
+  },
+  {
+    key: 'canProcessPayments',
+    label: 'Can Process Payments & Settle Invoices',
+    description: 'Mark invoices sent/paid, record booking payments, set Paid status & settle agent payouts (Accounting / Manager / Boss)',
+  },
+  {
+    key: 'canWriteBand',
+    label: 'Can Write & Mass-Write Wristbands',
+    description: 'Encode guest bookings onto NFC wristbands and run batch Mass Write (Ticketing / Manager / Boss)',
+  },
   {
     key: 'canRedeemBand',
     label: 'Can Redeem Wristband Checkpoints',
@@ -566,13 +585,18 @@ export const RBAC_CAPABILITIES: RbacCapabilityDef[] = [
   },
   {
     key: 'canRegisterPhysicalBand',
-    label: 'Can Register New Physical Bands',
-    description: 'Allow adding new physical NFC wristbands into warehouse stock',
+    label: 'Can Add / Remove Band Stock',
+    description: 'Allow adding new physical NFC wristbands into stock and removing unused ready bands',
   },
   {
     key: 'canManageBandLifecycle',
-    label: 'Can Clear & Reset Returned Bands',
-    description: 'Allow wiping chips, sanitizing straps, and resetting returned bands to Ready',
+    label: 'Can Return & Clear Wristbands',
+    description: 'Allow returning active wristbands, wiping chips, and resetting bands back to Ready',
+  },
+  {
+    key: 'canManageUsers',
+    label: 'Can Manage Operational Staff Accounts',
+    description: 'Assign operational roles & manage non-admin user profiles (Super Admin manages all; Manager cannot edit Boss/Manager)',
   },
   {
     key: 'canDirectDelete',
@@ -608,6 +632,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'module-watersport',
       'module-fnb',
       'nfc-station',
+      'nfc-write',
       'nfc-bands',
       'schedule',
       'live-inventory',
@@ -623,10 +648,14 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'general-settings',
     ],
     capabilities: {
+      canCreateEditBooking: true,
+      canProcessPayments: true,
+      canWriteBand: true,
       canRedeemBand: true,
       requiresPhysicalScanToRedeem: false,
       canRegisterPhysicalBand: true,
       canManageBandLifecycle: true,
+      canManageUsers: true,
       canDirectDelete: true,
       canViewSystemLogs: true,
     },
@@ -636,30 +665,35 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'dashboard',
       'bookings',
       'invoices',
-      'transactions',
-      'nfc-write',
-      'nfc-bands',
       'agents',
       'schedule',
       'live-inventory',
       'users-customers',
     ],
     capabilities: {
+      canCreateEditBooking: true,
+      canProcessPayments: false,
+      canWriteBand: false,
       canRedeemBand: false,
       requiresPhysicalScanToRedeem: true,
-      canRegisterPhysicalBand: true,
-      canManageBandLifecycle: true,
+      canRegisterPhysicalBand: false,
+      canManageBandLifecycle: false,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
   },
   ticketing_staff: {
-    modules: ['nfc-write'],
+    modules: ['bookings', 'nfc-write', 'nfc-bands'],
     capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: false,
+      canWriteBand: true,
       canRedeemBand: false,
       requiresPhysicalScanToRedeem: true,
-      canRegisterPhysicalBand: false,
-      canManageBandLifecycle: false,
+      canRegisterPhysicalBand: true,
+      canManageBandLifecycle: true,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
@@ -667,10 +701,14 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   boat_staff: {
     modules: [],
     capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: false,
+      canWriteBand: false,
       canRedeemBand: true,
       requiresPhysicalScanToRedeem: true,
       canRegisterPhysicalBand: false,
       canManageBandLifecycle: false,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
@@ -678,10 +716,14 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   watersport_staff: {
     modules: [],
     capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: false,
+      canWriteBand: false,
       canRedeemBand: true,
       requiresPhysicalScanToRedeem: true,
       canRegisterPhysicalBand: false,
       canManageBandLifecycle: false,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
@@ -689,10 +731,14 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   fnb_staff: {
     modules: ['transactions', 'nfc-station'],
     capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: false,
+      canWriteBand: false,
       canRedeemBand: true,
       requiresPhysicalScanToRedeem: true,
       canRegisterPhysicalBand: false,
       canManageBandLifecycle: false,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
@@ -700,10 +746,14 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   tour_staff: {
     modules: [],
     capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: false,
+      canWriteBand: false,
       canRedeemBand: true,
       requiresPhysicalScanToRedeem: true,
       canRegisterPhysicalBand: false,
       canManageBandLifecycle: false,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
@@ -720,21 +770,29 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'payouts',
     ],
     capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: true,
+      canWriteBand: false,
       canRedeemBand: false,
       requiresPhysicalScanToRedeem: true,
       canRegisterPhysicalBand: false,
       canManageBandLifecycle: false,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
   },
   counter: {
-    modules: ['transactions', 'nfc-station', 'nfc-bands'],
+    modules: ['transactions', 'nfc-station'],
     capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: false,
+      canWriteBand: false,
       canRedeemBand: true,
       requiresPhysicalScanToRedeem: true,
       canRegisterPhysicalBand: false,
       canManageBandLifecycle: false,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
@@ -742,17 +800,21 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   agent: {
     modules: ['dashboard', 'bookings', 'invoices', 'transactions', 'payouts'],
     capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: false,
+      canWriteBand: false,
       canRedeemBand: false,
       requiresPhysicalScanToRedeem: true,
       canRegisterPhysicalBand: false,
       canManageBandLifecycle: false,
+      canManageUsers: false,
       canDirectDelete: false,
       canViewSystemLogs: false,
     },
   },
 };
 
-const RBAC_STORAGE_KEY = 'caspla_rbac_matrix_v11';
+const RBAC_STORAGE_KEY = 'caspla_rbac_matrix_v12';
 
 let activeRbacMatrix: RbacMatrixConfig = loadCachedRbacMatrix();
 
@@ -770,39 +832,46 @@ function loadCachedRbacMatrix(): RbacMatrixConfig {
 
 export function mergeWithDefaultRbacMatrix(partial?: Partial<RbacMatrixConfig> | null): RbacMatrixConfig {
   if (!partial || typeof partial !== 'object') return DEFAULT_RBAC_MATRIX;
+  // Detect legacy pre-v12 saved matrices that lacked granular payment/booking/band separation.
+  // For legacy configs, adopt the hardened v12 DEFAULT_RBAC_MATRIX directly so old permission leaks
+  // (e.g., Reservation writing bands or processing payments) are never re-applied from stale DB docs.
+  const hasV12Schema = Object.values(partial).some(
+    (entry: any) =>
+      entry &&
+      typeof entry === 'object' &&
+      entry.capabilities &&
+      typeof entry.capabilities.canProcessPayments === 'boolean' &&
+      typeof entry.capabilities.canCreateEditBooking === 'boolean' &&
+      typeof entry.capabilities.canWriteBand === 'boolean'
+  );
+  if (!hasV12Schema) {
+    return { ...DEFAULT_RBAC_MATRIX };
+  }
+
   const out: RbacMatrixConfig = { ...DEFAULT_RBAC_MATRIX };
-  const hasAnyTransactionsConfig = Object.values(partial).some(
-    (entry: any) => Array.isArray(entry?.modules) && entry.modules.includes('transactions')
-  );
-  const hasAnyInvoicesConfig = Object.values(partial).some(
-    (entry: any) => Array.isArray(entry?.modules) && entry.modules.includes('invoices')
-  );
   (Object.keys(DEFAULT_RBAC_MATRIX) as ConfigurableRole[]).forEach((role) => {
     const incoming = (partial as any)[role];
     if (incoming && typeof incoming === 'object') {
-      const cleanedModules = Array.isArray(incoming.modules)
+      let cleanedModules = Array.isArray(incoming.modules)
         ? incoming.modules.filter((m: string) => m !== 'backup')
         : [...DEFAULT_RBAC_MATRIX[role].modules];
-      if (
-        !hasAnyTransactionsConfig &&
-        DEFAULT_RBAC_MATRIX[role].modules.includes('transactions') &&
-        !cleanedModules.includes('transactions')
-      ) {
-        cleanedModules.push('transactions');
+      const mergedCaps: Record<RbacCapabilityKey, boolean> = {
+        ...DEFAULT_RBAC_MATRIX[role].capabilities,
+        ...(incoming.capabilities || {}),
+      };
+
+      // Non-negotiable separation-of-duties guardrails:
+      if (role !== 'manager') {
+        mergedCaps.canManageUsers = false;
+        mergedCaps.canDirectDelete = false;
+        cleanedModules = cleanedModules.filter(
+          (m: string) => m !== 'users-admins' && m !== 'system-logs' && m !== 'general-settings'
+        );
       }
-      if (
-        !hasAnyInvoicesConfig &&
-        DEFAULT_RBAC_MATRIX[role].modules.includes('invoices') &&
-        !cleanedModules.includes('invoices')
-      ) {
-        cleanedModules.push('invoices');
-      }
+
       out[role] = {
         modules: cleanedModules,
-        capabilities: {
-          ...DEFAULT_RBAC_MATRIX[role].capabilities,
-          ...(incoming.capabilities || {}),
-        },
+        capabilities: mergedCaps,
       };
     }
   });
@@ -893,6 +962,80 @@ function checkRoleCapability(
   }
   const policy = activeRbacMatrix[norm] || DEFAULT_RBAC_MATRIX[norm];
   return Boolean(policy?.capabilities?.[capability]);
+}
+
+export function canCreateEditBooking(role?: string | null, email?: string | null): boolean {
+  return checkRoleCapability('canCreateEditBooking', role, email);
+}
+
+export function canProcessPayments(role?: string | null, email?: string | null): boolean {
+  return checkRoleCapability('canProcessPayments', role, email);
+}
+
+export function canWriteBand(role?: string | null, email?: string | null): boolean {
+  return checkRoleCapability('canWriteBand', role, email);
+}
+
+export function canManageUsers(role?: string | null, email?: string | null): boolean {
+  return checkRoleCapability('canManageUsers', role, email);
+}
+
+export function canEditRbacMatrix(role?: string | null, email?: string | null): boolean {
+  return normalizeRole(role, email) === 'boss';
+}
+
+export function isProtectedOwnerEmail(email?: string | null): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  return Boolean(clean && clean === PRIMARY_OWNER_EMAIL);
+}
+
+/**
+ * Strict role hierarchy guard for editing/deleting user accounts:
+ * - Super Admin (boss): can manage all non-owner accounts (cannot delete primary owner).
+ * - Manager: can manage ONLY operational staff, agents, and customers (cannot edit/demote/delete Boss or other Managers).
+ * - All other roles: cannot edit or delete any user accounts.
+ */
+export function canManageTargetUser(
+  actorRole?: string | null,
+  actorEmail?: string | null,
+  targetRole?: string | null,
+  targetEmail?: string | null,
+  actorUid?: string | null,
+  targetUid?: string | null
+): boolean {
+  const actor = normalizeRole(actorRole, actorEmail);
+  const target = normalizeRole(targetRole, targetEmail);
+  if (isProtectedOwnerEmail(targetEmail)) {
+    return false;
+  }
+  if (actorUid && targetUid && actorUid === targetUid) {
+    return false; // Prevent self-role tampering / self-deletion in User Management
+  }
+  if (actor === 'boss') return true;
+  if (actor === 'manager') {
+    return target !== 'boss' && target !== 'manager';
+  }
+  return false;
+}
+
+/**
+ * Strict role assignment guard:
+ * - Super Admin (boss): can assign any role.
+ * - Manager: can assign operational roles, agent, and customer — NEVER boss or manager.
+ * - All other roles: cannot assign roles.
+ */
+export function canAssignTargetRole(
+  actorRole?: string | null,
+  actorEmail?: string | null,
+  nextRole?: string | null
+): boolean {
+  const actor = normalizeRole(actorRole, actorEmail);
+  const target = normalizeRole(nextRole);
+  if (actor === 'boss') return true;
+  if (actor === 'manager') {
+    return target !== 'boss' && target !== 'manager';
+  }
+  return false;
 }
 
 export function canDirectDelete(role?: string | null, email?: string | null): boolean {

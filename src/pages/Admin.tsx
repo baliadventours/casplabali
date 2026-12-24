@@ -206,12 +206,17 @@ import {
   NormalizedRole,
   STAFF_ROLES_META,
   canAccessMenu,
+  canAssignTargetRole,
   canDirectDelete,
+  canManageTargetUser,
+  canManageUsers,
   canRegisterPhysicalBand,
+  canWriteBand,
   getDefaultMenuForRole,
   getRoleDisplayLabel,
   isBossRole,
   isManagerOrBoss,
+  isProtectedOwnerEmail,
   isRedeemOnlyStaffRole,
   isStaffDashboardRole,
   normalizeRole,
@@ -1647,8 +1652,11 @@ const BookingTimeManager = () => {
     setActiveMenu: (m: any) => void,
     currentUserProfile?: UserProfile | null
   }) => {
-    const isSuperadmin = isBossRole(currentUserProfile?.role, currentUserProfile?.email);
-    const canAssignRoles = isManagerOrBoss(currentUserProfile?.role, currentUserProfile?.email);
+    const actorRole = normalizeRole(currentUserProfile?.role, currentUserProfile?.email);
+    const actorEmail = currentUserProfile?.email || null;
+    const actorUid = currentUserProfile?.uid || null;
+    const isSuperadmin = isBossRole(actorRole, actorEmail);
+    const canAssignRoles = canManageUsers(actorRole, actorEmail);
     const [loading, setLoading] = useState(false);
     const [creatingAccount, setCreatingAccount] = useState(false);
     const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
@@ -1775,11 +1783,15 @@ const BookingTimeManager = () => {
 
     const handleInlineRoleAssign = async (targetUser: UserProfile, nextRole: UserProfile['role']) => {
       if (!canAssignRoles) {
-        setUserNotice({ type: 'error', text: 'Only Boss or Manager can assign user roles.' });
+        setUserNotice({ type: 'error', text: 'Only Super Admin or Manager can assign user roles.' });
         return;
       }
-      if (nextRole === 'boss' && !isSuperadmin) {
-        setUserNotice({ type: 'error', text: 'Only Boss (Superadmin) can assign the Boss role.' });
+      if (!canManageTargetUser(actorRole, actorEmail, targetUser.role, targetUser.email, actorUid, targetUser.uid)) {
+        setUserNotice({ type: 'error', text: 'You do not have permission to edit this user account.' });
+        return;
+      }
+      if (!canAssignTargetRole(actorRole, actorEmail, nextRole)) {
+        setUserNotice({ type: 'error', text: 'Only Super Admin can assign the Super Admin or Manager role.' });
         return;
       }
       const currentNorm = normalizeRole(targetUser.role, targetUser.email);
@@ -1961,14 +1973,27 @@ const BookingTimeManager = () => {
     const handleSaveUser = async (e: React.FormEvent) => {
       e.preventDefault();
       if (!editingUser) return;
-      const targetCurrentNorm = normalizeRole(
-        users.find(u => u.uid === editingUser.uid)?.role,
-        editingUser.email
-      );
-      if (!isSuperadmin && (targetCurrentNorm === 'boss' || editingUser.role === 'boss' || editingUser.role === 'admin')) {
+      const existingTarget = users.find(u => u.uid === editingUser.uid);
+      if (
+        !canManageTargetUser(
+          actorRole,
+          actorEmail,
+          existingTarget?.role ?? editingUser.role,
+          existingTarget?.email ?? editingUser.email,
+          actorUid,
+          editingUser.uid
+        )
+      ) {
         setUserNotice({
           type: 'error',
-          text: 'Only Boss (Superadmin) can modify or assign the Boss (Superadmin) role.',
+          text: 'You do not have permission to modify this user account.',
+        });
+        return;
+      }
+      if (!canAssignTargetRole(actorRole, actorEmail, editingUser.role)) {
+        setUserNotice({
+          type: 'error',
+          text: 'Only Super Admin can assign the Super Admin or Manager role.',
         });
         return;
       }
@@ -2280,8 +2305,15 @@ const BookingTimeManager = () => {
               {filteredUsers.map(u => {
                 const nr = normalizeRole(u.role, u.email);
                 const badge = ALL_ROLE_BADGE_MAP[nr] || ALL_ROLE_BADGE_MAP[u.role] || { label: u.role, badgeClass: 'bg-slate-100 text-slate-700' };
-                const canEditTarget = isSuperadmin || (canAssignRoles && nr !== 'boss');
-                const isPrimaryOwner = (u.email || '').trim().toLowerCase() === 'baliadventours@gmail.com';
+                const isPrimaryOwner = isProtectedOwnerEmail(u.email);
+                const canEditTarget = canManageTargetUser(
+                  actorRole,
+                  actorEmail,
+                  u.role,
+                  u.email,
+                  actorUid,
+                  u.uid
+                );
                 return (
                   <tr key={u.uid} className="hover:bg-[#FAFBFD] transition-colors group">
                     <td className="px-5 py-3.5">
@@ -2316,7 +2348,7 @@ const BookingTimeManager = () => {
                                <option
                                  key={roleOpt.value}
                                  value={roleOpt.value}
-                                 disabled={roleOpt.value === 'boss' && !isSuperadmin}
+                                 disabled={!canAssignTargetRole(actorRole, actorEmail, roleOpt.value)}
                                >
                                  {roleOpt.label}
                                </option>
@@ -2354,20 +2386,22 @@ const BookingTimeManager = () => {
                     )}
                     <td className="px-5 py-3.5 text-right">
                        <div className="flex justify-end items-center gap-1.5">
-                         <button
-                           type="button"
-                           onClick={() => handleSendPasswordReset(u)}
-                           disabled={resettingUid === u.uid || !u.email}
-                           className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-primary hover:bg-orange-50 rounded-lg border border-transparent hover:border-orange-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                           title="Send Password Reset Email"
-                         >
-                            {resettingUid === u.uid ? (
-                              <Icons.Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                            ) : (
-                              <Icons.KeyRound className="h-3.5 w-3.5" />
-                            )}
-                            <span className="hidden lg:inline">Reset</span>
-                         </button>
+                         {canEditTarget && (
+                           <button
+                             type="button"
+                             onClick={() => handleSendPasswordReset(u)}
+                             disabled={resettingUid === u.uid || !u.email}
+                             className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-primary hover:bg-orange-50 rounded-lg border border-transparent hover:border-orange-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                             title="Send Password Reset Email"
+                           >
+                              {resettingUid === u.uid ? (
+                                <Icons.Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                              ) : (
+                                <Icons.KeyRound className="h-3.5 w-3.5" />
+                              )}
+                              <span className="hidden lg:inline">Reset</span>
+                           </button>
+                         )}
                          {canEditTarget && (
                            <button
                              type="button"
@@ -2378,7 +2412,7 @@ const BookingTimeManager = () => {
                               <Icons.Settings className="h-4 w-4" />
                            </button>
                          )}
-                         {nr !== 'boss' && (
+                         {canEditTarget && !isPrimaryOwner && (
                            <button
                              type="button"
                              onClick={() => handleDeleteUserLocal(u)}
@@ -2657,7 +2691,7 @@ const BookingTimeManager = () => {
                           onChange={(e) => setEditingUser({...editingUser, role: e.target.value as any})}
                           className="w-full bg-[#F4F6F8] border border-transparent focus:border-primary focus:bg-white rounded-xl py-2.5 px-3.5 text-sm font-semibold text-slate-900 outline-none"
                         >
-                          {ALL_ASSIGNABLE_ROLES.filter(r => isSuperadmin || r.value !== 'boss').map(r => (
+                          {ALL_ASSIGNABLE_ROLES.filter(r => canAssignTargetRole(actorRole, actorEmail, r.value)).map(r => (
                             <option key={r.value} value={r.value}>{r.label}</option>
                           ))}
                         </select>
@@ -5298,18 +5332,21 @@ export default function Admin() {
   };
 
   const handleDeleteUser = async (user: UserProfile) => {
-    const targetNorm = normalizeRole(user.role, user.email);
-    if (targetNorm === 'boss') {
-      alert("For security reasons, Boss (Superadmin) accounts cannot be deleted directly from the dashboard.");
+    const canDeleteTarget = canManageTargetUser(
+      currentUserProfile?.role,
+      currentUserProfile?.email,
+      user.role,
+      user.email,
+      currentUserProfile?.uid,
+      user.uid
+    );
+    if (!canDeleteTarget) {
+      alert("You do not have permission to delete this user account.");
       return;
     }
 
     if (!canDirectDelete(currentUserProfile?.role, currentUserProfile?.email)) {
-      setPendingDeleteTarget({
-        targetCollection: 'users',
-        targetId: user.uid,
-        targetLabel: `User: ${user.displayName || user.email}`,
-      });
+      alert("Only Super Admin or Manager can delete user accounts.");
       return;
     }
 
@@ -6206,6 +6243,7 @@ export default function Admin() {
                     displayName: userData?.displayName || preData.displayName || user.displayName || lowerEmail.split('@')[0],
                     role: preData.role,
                     status: preData.status || 'active',
+                    migratedFromPreAssignedId: preAssignedDoc.id,
                     ...(preData.useCustomPermissions !== undefined ? { useCustomPermissions: preData.useCustomPermissions } : {}),
                     ...(Array.isArray(preData.customPermissions) ? { customPermissions: preData.customPermissions } : {}),
                     updatedAt: serverTimestamp(),
@@ -10529,7 +10567,11 @@ export default function Admin() {
                <AIHubManager />
             </div>
           )}
-          {(['users', 'users-admins', 'users-suppliers', 'users-agents'] as MenuId[]).includes(activeMenu) && (
+          {(['users', 'users-admins', 'users-suppliers', 'users-agents'] as MenuId[]).includes(activeMenu) &&
+            canManageUsers(
+              effectiveRole,
+              viewAsRole && viewAsRole !== realRole ? undefined : currentUserProfile?.email
+            ) && (
             <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
                <UserManager 
                  users={users} 
@@ -10564,7 +10606,11 @@ export default function Admin() {
                />
             </div>
           )}
-          {activeMenu === 'access-roles' && (
+          {activeMenu === 'access-roles' &&
+            isManagerOrBoss(
+              effectiveRole,
+              viewAsRole && viewAsRole !== realRole ? undefined : currentUserProfile?.email
+            ) && (
             <div className="space-y-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
               <RbacRoleManager
                 users={users}
@@ -10750,7 +10796,11 @@ export default function Admin() {
               }}
             />
           )}
-          {activeMenu === 'nfc-write' && (
+          {activeMenu === 'nfc-write' &&
+            canWriteBand(
+              effectiveRole,
+              viewAsRole && viewAsRole !== realRole ? undefined : currentUserProfile?.email
+            ) && (
             <NfcWriteView
               bookings={bookings}
               wristbands={wristbands}
