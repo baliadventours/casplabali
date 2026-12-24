@@ -6,17 +6,21 @@ import {
   query,
 } from 'firebase/firestore';
 import {
+  Banknote,
   Briefcase,
   CheckCircle2,
   Coins,
+  CreditCard,
   Minus,
   Plus,
+  QrCode,
   Radio,
   Receipt,
   RefreshCw,
   Search,
   ShoppingCart,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { db, auth } from '../../lib/firebase';
 import {
@@ -34,13 +38,18 @@ import {
   formatBandBookingCode,
   getBandCoinBalance,
   idrToNfcCoins,
+  playNfcBeep,
   StoredWristbandDoc,
 } from './nfcHubHelpers';
 import {
   AgentDirectoryEntry,
   executePointsOnlyAddonCheckout,
+  POS_PAYMENT_TENDER_LABELS,
+  PosPaymentTender,
   resolveBandAgentAttribution,
 } from '../../lib/posAddonEngine';
+import { physicalIdsMatch } from '../../lib/nfcEngine';
+import { useContinuousNfcScanner } from './useContinuousNfcScanner';
 
 function getBandCodeForDoc(w: StoredWristbandDoc): string {
   if (w.bandCode) return w.bandCode;
@@ -87,9 +96,12 @@ export default function RoleScopedPOS({
   const [searchTerm, setSearchTerm] = useState('');
   const [cart, setCart] = useState<Record<string, number>>({});
 
-  // Strictly Band Points checkout state
+  // Checkout state: Band Points (default) or direct Cash / QRIS / Card + optional Instant Redeem
   const [selectedBandId, setSelectedBandId] = useState('');
   const [bandSearch, setBandSearch] = useState('');
+  const [paymentTender, setPaymentTender] = useState<PosPaymentTender>('band_points');
+  const [instantRedeem, setInstantRedeem] = useState<boolean>(effectiveRole === 'fnb_staff');
+  const [instantRedeemManual, setInstantRedeemManual] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -102,7 +114,11 @@ export default function RoleScopedPOS({
     if (lockedRoleModule) {
       setSelectedCategory(lockedRoleModule.key);
     }
-  }, [lockedRoleModule]);
+    if (effectiveRole === 'fnb_staff') {
+      setInstantRedeem(true);
+      setInstantRedeemManual(false);
+    }
+  }, [lockedRoleModule, effectiveRole]);
 
   useEffect(() => {
     const unsubProds = onSnapshot(
@@ -252,9 +268,64 @@ export default function RoleScopedPOS({
     return { totalItems, totalIdr, totalPoints };
   }, [cartLines]);
 
+  // Auto-scan guest wristband (Android Web NFC + USB HID reader)
+  const scanner = useContinuousNfcScanner({
+    enabled: true,
+    onScan: (payload) => {
+      const candidates = [payload.lookupKey, payload.uid, payload.bandBookingId, payload.raw]
+        .filter(Boolean)
+        .map((s) => String(s).trim());
+
+      const matched = activeWristbands.find((w) => {
+        const code = getBandCodeForDoc(w).replace(/^#/, '').toUpperCase();
+        const bbi = (w.bandBookingId || '').replace(/^#/, '').toUpperCase();
+        return candidates.some((c) => {
+          const norm = c.replace(/^#/, '').toUpperCase();
+          return (
+            norm === code ||
+            (bbi && norm === bbi) ||
+            norm === (w.id || '').toUpperCase() ||
+            physicalIdsMatch(c, w.uid) ||
+            (w.chipUid ? physicalIdsMatch(c, w.chipUid) : false)
+          );
+        });
+      });
+
+      if (matched) {
+        playNfcBeep('ok', true);
+        setSelectedBandId(matched.id);
+        setBandSearch('');
+        setFeedback({
+          type: 'success',
+          title: `Band Ready: ${getBandCodeForDoc(matched)} · ${matched.guestName || 'Guest'}`,
+          detail: `Live balance: ${getBandCoinBalance(matched).toLocaleString()} Pts — No band rewrite needed after checkout.`,
+        });
+      } else {
+        playNfcBeep('err', true);
+        setFeedback({
+          type: 'error',
+          title: 'Active wristband not found',
+          detail: `Scanned ID (${payload.lookupKey || payload.uid}) is not attached to an active guest booking yet.`,
+        });
+      }
+    },
+  });
+
+  // Auto-suggest Instant Redeem when cart contains strictly F&B items (unless user manually toggled it)
+  useEffect(() => {
+    if (instantRedeemManual || effectiveRole === 'fnb_staff') return;
+    if (cartLines.length === 0) {
+      setInstantRedeem(false);
+      return;
+    }
+    const allFnb = cartLines.every((line) => line.product.categoryKey === 'fnb');
+    setInstantRedeem(allFnb);
+  }, [cartLines, instantRedeemManual, effectiveRole]);
+
+  const isBandPoints = paymentTender === 'band_points';
   const bandPointsBalance = selectedBand ? getBandCoinBalance(selectedBand) : 0;
   const hasEnoughBandPoints =
-    Boolean(selectedBand) && bandPointsBalance >= totals.totalPoints;
+    Boolean(selectedBand) && (!isBandPoints || bandPointsBalance >= totals.totalPoints);
 
   const adjustQty = (productId: string, delta: number) => {
     setCart((prev) => {
@@ -279,16 +350,16 @@ export default function RoleScopedPOS({
     if (!selectedBand) {
       setFeedback({
         type: 'error',
-        title: 'Select an active guest wristband first.',
-        detail: 'On-site products can only be purchased using Wristband Points.',
+        title: 'Scan or select an active guest wristband first.',
+        detail: 'Every add-on attaches directly to the guest band profile in the database — zero chip rewrite needed.',
       });
       return;
     }
-    if (bandPointsBalance < totals.totalPoints) {
+    if (isBandPoints && bandPointsBalance < totals.totalPoints) {
       setFeedback({
         type: 'error',
         title: 'Insufficient wristband points',
-        detail: `Needs ${totals.totalPoints.toLocaleString()} Pts, band only has ${bandPointsBalance.toLocaleString()} Pts. Top up points at the Counter first.`,
+        detail: `Needs ${totals.totalPoints.toLocaleString()} Pts, band only has ${bandPointsBalance.toLocaleString()} Pts. Top up points first, or switch payment to Cash / QRIS / Card.`,
       });
       return;
     }
@@ -316,24 +387,43 @@ export default function RoleScopedPOS({
         agent: resolvedAgent,
         staffEmail,
         stationLabel: lockedRoleModule ? lockedRoleModule.counterLabel : 'Counter POS',
+        paymentTender,
+        instantRedeem,
       });
 
       setCart({});
+      setInstantRedeemManual(false);
+      playNfcBeep('ok', true);
+
+      const tenderSummary =
+        result.paymentTender === 'band_points'
+          ? `-${result.totalPoints.toLocaleString()} Pts (Remaining: ${result.remainingPoints.toLocaleString()} Pts)`
+          : `Paid via ${result.paymentMethod} (${formatIDR(result.totalAmountIdr)})`;
+
+      const statusSummary = result.instantRedeemed
+        ? 'Delivered & redeemed immediately — revenue posted.'
+        : 'Added to band live (no chip rewrite needed) — ready for field staff redemption.';
+
+      const agentNote = result.agentName
+        ? ` Agent ${result.agentName} commission (${formatIDR(result.totalCommissionIDR)}) ${
+            result.instantRedeemed ? 'matured to payable.' : 'queued pending redemption.'
+          }`
+        : '';
+
       setFeedback({
         type: 'success',
-        title: `Added ${result.totalUnits} Ticket${result.totalUnits > 1 ? 's' : ''} to Band ${result.bandCode} (${result.orderRef})`,
-        detail: `${result.guestName} · -${result.totalPoints.toLocaleString()} Pts (Remaining: ${result.remainingPoints.toLocaleString()} Pts) · Ready to redeem by field staff.${
-          result.agentName
-            ? ` Agent ${result.agentName} commission (${formatIDR(result.totalCommissionIDR)}) queued pending redemption.`
-            : ''
-        }`,
+        title: result.instantRedeemed
+          ? `Delivered & Redeemed ${result.totalUnits} Item${result.totalUnits > 1 ? 's' : ''} (${result.orderRef})`
+          : `Added ${result.totalUnits} Ticket${result.totalUnits > 1 ? 's' : ''} to Band ${result.bandCode} (${result.orderRef})`,
+        detail: `${result.guestName} · ${tenderSummary} · ${statusSummary}${agentNote}`,
         bookingRef: result.orderRef,
       });
     } catch (err: any) {
+      playNfcBeep('err', true);
       setFeedback({
         type: 'error',
         title: 'Checkout failed',
-        detail: err?.message || 'Could not complete point purchase.',
+        detail: err?.message || 'Could not complete add-on purchase.',
       });
     } finally {
       setSubmitting(false);
@@ -347,8 +437,8 @@ export default function RoleScopedPOS({
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#0F766E]">
             {lockedRoleModule
-              ? `${lockedRoleModule.label} Counter · Points-Only POS`
-              : 'Closed-Loop Wristband Points · Published Rate'}
+              ? `${lockedRoleModule.label} Counter · Live Band POS`
+              : 'On-Site Add-On Sales · Zero Band Rewrite'}
           </p>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
             {effectiveRole === 'fnb_staff'
@@ -357,14 +447,14 @@ export default function RoleScopedPOS({
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
             {effectiveRole === 'fnb_staff'
-              ? 'Take Beach Club & Restaurant food and beverage orders paid via guest Wristband Points. Orders post straight to the F&B redeem queue.'
-              : 'Guests purchase points first, then spend points for Tour, F&B, Water Sport, and Boat add-ons. Items write straight to the band database for field redemption.'}
+              ? 'Tap guest wristband to charge Band Points or Cash/QRIS/Card and redeem food & drink orders in one step.'
+              : 'Tap a guest band and sell extra Tours, Watersports, Boat tickets, or F&B via Band Points or direct Cash/QRIS/Card. Updates sync live — never rewrite the band.'}
           </p>
         </div>
 
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] text-xs font-semibold text-[#0F766E] self-start sm:self-auto">
-          <Coins className="w-3.5 h-3.5" />
-          <span>Points Only · Published Rate (Commission-Only for Agents)</span>
+          <Radio className="w-3.5 h-3.5" />
+          <span>No Chip Rewrite · Live Sync to Field Scanners</span>
         </div>
       </div>
 
@@ -593,25 +683,38 @@ export default function RoleScopedPOS({
             )}
           </div>
 
-          {/* Mandatory Active Guest Wristband Selector */}
+          {/* Active Guest Wristband Selector with Always-On Tap Scan */}
           <div className="p-3 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] space-y-2">
-            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-[#0F766E]">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide text-[#0F766E]">
               <span className="flex items-center gap-1.5">
                 <Radio className="w-3.5 h-3.5" />
-                <span>Guest Wristband (Points Only)</span>
+                <span>Guest Wristband</span>
               </span>
+              {scanner.status === 'tap_to_arm' ? (
+                <button
+                  type="button"
+                  onClick={() => scanner.armScanner()}
+                  className="text-[11px] font-semibold underline text-[#0F766E] hover:text-[#115E59] cursor-pointer"
+                >
+                  Enable NFC Tap
+                </button>
+              ) : (
+                <span className="text-[10px] font-medium normal-case text-[#115E59]">
+                  {scanner.status === 'scanning' ? 'NFC Ready · Tap band' : 'Reader Ready · Tap band'}
+                </span>
+              )}
             </div>
             <input
               type="text"
               value={bandSearch}
               onChange={(e) => setBandSearch(e.target.value)}
-              placeholder="Filter active band #Code or guest..."
+              placeholder="Tap band or search #Code / guest..."
               className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#99F6E4] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
             />
             <select
               value={selectedBandId}
               onChange={(e) => setSelectedBandId(e.target.value)}
-              className="w-full px-2.5 py-2 text-xs bg-white border border-[#99F6E4] rounded-lg focus:outline-none font-medium"
+              className="w-full px-2.5 py-2 text-xs bg-white border border-[#99F6E4] rounded-lg focus:outline-none font-medium cursor-pointer"
             >
               <option value="">-- Select Active Wristband --</option>
               {filteredWristbands.map((w) => {
@@ -629,12 +732,17 @@ export default function RoleScopedPOS({
                   <span className="text-[#115E59]">Current Points:</span>
                   <span
                     className={`font-bold ${
-                      hasEnoughBandPoints ? 'text-[#059669]' : 'text-red-600'
+                      !isBandPoints || hasEnoughBandPoints ? 'text-[#059669]' : 'text-red-600'
                     }`}
                   >
                     {bandPointsBalance.toLocaleString()} Pts
                   </span>
                 </div>
+                {isBandPoints && totals.totalPoints > 0 && bandPointsBalance < totals.totalPoints && (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+                    Short by {(totals.totalPoints - bandPointsBalance).toLocaleString()} Pts — Top up at counter, or switch tender below to Cash / QRIS / Card.
+                  </p>
+                )}
                 {resolvedAgent && (
                   <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-white border border-[#99F6E4]">
                     <span className="font-semibold text-[#0F172A] flex items-center gap-1 truncate">
@@ -650,13 +758,52 @@ export default function RoleScopedPOS({
             )}
           </div>
 
+          {/* Payment Tender Selector */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Payment Method
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { id: 'band_points', label: 'Band Points', icon: Coins },
+                  { id: 'cash', label: 'Cash', icon: Banknote },
+                  { id: 'qris', label: 'QRIS', icon: QrCode },
+                  { id: 'card', label: 'Card / EDC', icon: CreditCard },
+                ] as Array<{
+                  id: PosPaymentTender;
+                  label: string;
+                  icon: React.ComponentType<{ className?: string }>;
+                }>
+              ).map((opt) => {
+                const Icon = opt.icon;
+                const active = paymentTender === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPaymentTender(opt.id)}
+                    className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Cart Items */}
           {cartLines.length === 0 ? (
-            <div className="py-6 text-center text-xs text-slate-400">
-              Select products from the left to append onto the guest&apos;s wristband.
+            <div className="py-5 text-center text-xs text-slate-400">
+              Select products from the left to attach onto the guest&apos;s wristband.
             </div>
           ) : (
-            <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+            <div className="space-y-2.5 max-h-52 overflow-y-auto pr-1">
               {cartLines.map(({ product, qty }) => {
                 const unitPrice = Number(product.publishedPrice || 0);
                 const unitPts = Number(product.pointPrice || idrToNfcCoins(unitPrice));
@@ -668,11 +815,13 @@ export default function RoleScopedPOS({
                     <div className="min-w-0">
                       <p className="font-semibold text-slate-900 truncate">{product.name}</p>
                       <p className="text-slate-500 tabular-nums">
-                        {qty} × {unitPts.toLocaleString()} Pts ({formatIDR(unitPrice)})
+                        {qty} × {isBandPoints ? `${unitPts.toLocaleString()} Pts` : formatIDR(unitPrice)}
                       </p>
                     </div>
                     <span className="font-bold text-[#0F766E] tabular-nums shrink-0">
-                      {(unitPts * qty).toLocaleString()} Pts
+                      {isBandPoints
+                        ? `${(unitPts * qty).toLocaleString()} Pts`
+                        : formatIDR(unitPrice * qty)}
                     </span>
                   </div>
                 );
@@ -680,35 +829,87 @@ export default function RoleScopedPOS({
             </div>
           )}
 
+          {/* Deliver & Redeem Immediately Toggle (ideal for F&B / Restaurant) */}
+          <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={instantRedeem}
+              onChange={(e) => {
+                setInstantRedeem(e.target.checked);
+                setInstantRedeemManual(true);
+              }}
+              className="mt-0.5 w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span>Deliver &amp; Redeem Immediately</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                {instantRedeem
+                  ? 'Best for Restaurant / Bar: marks items redeemed now and recognizes revenue immediately.'
+                  : 'Best for Watersport / Tour / Boat: adds tickets live to band (no chip rewrite) for field staff to redeem on spot.'}
+              </p>
+            </div>
+          </label>
+
           {/* Total & Submit */}
           <div className="pt-3 border-t border-[#EBE9E2] space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Total Points</span>
+              <span className="text-xs font-semibold text-slate-500">
+                {isBandPoints ? 'Total Points' : `Total (${POS_PAYMENT_TENDER_LABELS[paymentTender]})`}
+              </span>
               <div className="text-right tabular-nums">
-                <div className="text-lg font-bold text-[#0F766E] flex items-center justify-end gap-1">
-                  <Coins className="w-4 h-4" />
-                  <span>{totals.totalPoints.toLocaleString()} Pts</span>
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  {formatIDR(totals.totalIdr)} · Deferred until Redeem
-                </div>
+                {isBandPoints ? (
+                  <>
+                    <div className="text-lg font-bold text-[#0F766E] flex items-center justify-end gap-1">
+                      <Coins className="w-4 h-4" />
+                      <span>{totals.totalPoints.toLocaleString()} Pts</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {formatIDR(totals.totalIdr)} · {instantRedeem ? 'Recognized Now' : 'Earned on Redeem'}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-lg font-bold text-[#0F766E]">
+                      {formatIDR(totals.totalIdr)}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Direct {POS_PAYMENT_TENDER_LABELS[paymentTender]} · {instantRedeem ? 'Recognized Now' : 'Earned on Redeem'}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
             <button
               type="submit"
-              disabled={submitting || cartLines.length === 0 || !hasEnoughBandPoints}
+              disabled={submitting || cartLines.length === 0 || !selectedBand || !hasEnoughBandPoints}
               className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
             >
               {submitting ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Adding to Wristband...</span>
+                  <span>Processing...</span>
+                </>
+              ) : instantRedeem ? (
+                <>
+                  <Zap className="w-4 h-4" />
+                  <span>
+                    {isBandPoints
+                      ? 'Deduct Points & Redeem Now'
+                      : `Charge ${POS_PAYMENT_TENDER_LABELS[paymentTender]} & Redeem Now`}
+                  </span>
                 </>
               ) : (
                 <>
                   <Receipt className="w-4 h-4" />
-                  <span>Deduct Points &amp; Add to Band</span>
+                  <span>
+                    {isBandPoints
+                      ? 'Deduct Points & Add to Band'
+                      : `Charge ${POS_PAYMENT_TENDER_LABELS[paymentTender]} & Add to Band`}
+                  </span>
                 </>
               )}
             </button>

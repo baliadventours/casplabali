@@ -18,10 +18,10 @@ import { db } from '../../lib/firebase';
 import { Booking, UserProfile } from '../../types';
 import { NormalizedRole } from '../../lib/rbac';
 
-type TxKind = 'booking' | 'pos' | 'topup';
+type TxKind = 'booking' | 'pos' | 'topup' | 'refund';
 type TypeFilter = 'all' | TxKind;
 type DatePreset = 'all' | 'today' | '7d' | 'month' | 'custom';
-type AccountingClass = 'revenue' | 'deposit' | 'excluded';
+type AccountingClass = 'revenue' | 'unearned' | 'deposit' | 'refund' | 'excluded';
 
 interface PosOrderLineItem {
   name: string;
@@ -64,7 +64,8 @@ interface UnifiedTransaction {
   totalUnits?: number;
   redeemedUnits?: number;
   recognizedRevenueIdr?: number;
-  // Top-up-specific details
+  pendingRevenueIdr?: number;
+  // Top-up / Refund details
   receiptNote?: string;
 }
 
@@ -125,7 +126,15 @@ function isTopUpRecord(raw: any): boolean {
   const typeStr = String(raw?.type || '').toUpperCase();
   const catStr = String(raw?.category || '').toUpperCase();
   const actionStr = String(raw?.action || raw?.description || '').toUpperCase();
-  if (typeStr.includes('REFUND') || catStr.includes('REFUND') || typeStr.includes('DEDUCT') || typeStr.includes('REDEEM') || typeStr.includes('PURCHASE')) {
+  if (
+    typeStr.includes('REFUND') ||
+    catStr.includes('REFUND') ||
+    catStr === 'WITHDRAWAL' ||
+    typeStr.includes('WITHDRAW') ||
+    typeStr.includes('DEDUCT') ||
+    typeStr.includes('REDEEM') ||
+    typeStr.includes('PURCHASE')
+  ) {
     return false;
   }
   return (
@@ -137,6 +146,23 @@ function isTopUpRecord(raw: any): boolean {
     catStr === 'TOPUP' ||
     actionStr.includes('TOP-UP') ||
     actionStr.includes('TOPUP')
+  );
+}
+
+function isRefundRecord(raw: any): boolean {
+  const typeStr = String(raw?.type || '').toUpperCase();
+  const catStr = String(raw?.category || '').toUpperCase();
+  const remarksStr = String(raw?.remarks || raw?.action || raw?.description || '').toUpperCase();
+  if (typeStr.includes('PURCHASE') || typeStr.includes('REDEEM') || catStr.includes('TOPUP')) {
+    return false;
+  }
+  return (
+    catStr === 'WITHDRAWAL' ||
+    typeStr.includes('REFUND') ||
+    typeStr.includes('WITHDRAW') ||
+    catStr.includes('REFUND') ||
+    remarksStr.includes('REIMBURSEMENT') ||
+    remarksStr.includes('REFUND')
   );
 }
 
@@ -153,6 +179,7 @@ export default function TransactionsHub({
 
   const [posOrdersRaw, setPosOrdersRaw] = useState<any[]>([]);
   const [topUpsRaw, setTopUpsRaw] = useState<any[]>([]);
+  const [refundsRaw, setRefundsRaw] = useState<any[]>([]);
   const [loadingPos, setLoadingPos] = useState(true);
   const [loadingTopUps, setLoadingTopUps] = useState(!isAgent);
 
@@ -181,21 +208,21 @@ export default function TransactionsHub({
     return () => unsub();
   }, []);
 
-  // Subscribe to NFC Top-Up Deposits (hidden for Agent role)
+  // Subscribe to NFC Top-Up Deposits & Band Return Refunds (hidden for Agent role)
   useEffect(() => {
     if (isAgent) {
       setTopUpsRaw([]);
+      setRefundsRaw([]);
       setLoadingTopUps(false);
       return;
     }
-    const q = query(collection(db, 'nfc_transactions'), limit(350));
+    const q = query(collection(db, 'nfc_transactions'), limit(400));
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const rows = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any) }))
-          .filter(isTopUpRecord);
-        setTopUpsRaw(rows);
+        const allRows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+        setTopUpsRaw(allRows.filter(isTopUpRecord));
+        setRefundsRaw(allRows.filter(isRefundRecord));
         setLoadingTopUps(false);
       },
       () => {
@@ -312,12 +339,22 @@ export default function TransactionsHub({
       const totalUnits = Number(o.totalUnits || o.totalItems || items.reduce((s, i) => s + i.qty, 0));
       const redeemedUnits = Number(o.redeemedUnits || 0);
       const isCancelled = String(o.status || '').toLowerCase() === 'cancelled' || String(o.status || '').toLowerCase() === 'void';
+      const revStatusRaw = String(o.revenueStatus || '').toLowerCase();
       const isFullyRedeemed =
-        String(o.revenueStatus || '').toLowerCase() === 'earned' ||
+        revStatusRaw === 'earned' ||
+        revStatusRaw === 'redeemed' ||
         String(o.status || '').toLowerCase() === 'completed' ||
         (totalUnits > 0 && redeemedUnits >= totalUnits);
 
-      let statusLabel = 'Pending Redeem';
+      const totalOrderAmount = Number(o.totalAmount || 0);
+      const recognizedRev = isCancelled
+        ? 0
+        : isFullyRedeemed
+        ? totalOrderAmount
+        : Math.min(totalOrderAmount, Math.max(0, Number(o.recognizedRevenueIDR || 0)));
+      const pendingRev = isCancelled ? 0 : Math.max(0, totalOrderAmount - recognizedRev);
+
+      let statusLabel = 'Unredeemed';
       let statusTone: UnifiedTransaction['statusTone'] = 'warning';
       if (isCancelled) {
         statusLabel = 'Voided';
@@ -333,13 +370,17 @@ export default function TransactionsHub({
       const summary =
         items.length > 0
           ? items.map((i) => (i.qty > 1 ? `${i.qty}x ${i.name}` : i.name)).join(', ')
-          : o.stationLabel || 'POS Purchase';
+          : o.stationLabel || 'Add-On Purchase';
 
       unified.push({
         id: `pos:${o.id}`,
         sourceId: o.id,
         kind: 'pos',
-        accountingClass: isCancelled ? 'excluded' : 'revenue',
+        accountingClass: isCancelled
+          ? 'excluded'
+          : isFullyRedeemed
+          ? 'revenue'
+          : 'unearned',
         reference: String(o.orderRef || `POS-${String(o.id).slice(-6).toUpperCase()}`),
         guestName: String(o.customerName || 'Walk-In Guest'),
         summary,
@@ -347,7 +388,7 @@ export default function TransactionsHub({
         paymentMethod: String(o.paymentMethod || 'Band Points'),
         statusLabel,
         statusTone,
-        amountIdr: Number(o.totalAmount || 0),
+        amountIdr: totalOrderAmount,
         pointsDelta: o.totalPoints ? -Math.abs(Number(o.totalPoints)) : undefined,
         dateIso,
         timestampMs: ms,
@@ -356,8 +397,9 @@ export default function TransactionsHub({
         stationLabel: o.stationLabel || 'Point of Sales',
         posItems: items,
         totalUnits,
-        redeemedUnits,
-        recognizedRevenueIdr: Number(o.recognizedRevenueIDR || 0),
+        redeemedUnits: isFullyRedeemed && totalUnits > 0 ? totalUnits : redeemedUnits,
+        recognizedRevenueIdr: recognizedRev,
+        pendingRevenueIdr: pendingRev,
       });
     }
 
@@ -383,10 +425,10 @@ export default function TransactionsHub({
           accountingClass: 'deposit',
           reference: refCode,
           guestName: String(t.guestName || t.customerName || 'Wristband Guest'),
-          summary: `Wristband Top-Up${pts > 0 ? ` (+${pts.toLocaleString('id-ID')} Pts)` : ''}`,
+          summary: `Point Top-Up${pts > 0 ? ` (+${pts.toLocaleString('id-ID')} Pts)` : ''}`,
           bandCode: t.bandCode || t.bandBookingId || undefined,
           paymentMethod: String(t.paymentMethod || 'Cash (IDR)'),
-          statusLabel: 'Deposit Recorded',
+          statusLabel: 'Deposit In',
           statusTone: 'neutral',
           amountIdr,
           pointsDelta: pts,
@@ -403,10 +445,55 @@ export default function TransactionsHub({
           receiptNote: t.receiptNote || t.note || undefined,
         });
       }
+
+      // 4. Band Return Point Refunds (Deposit Liability Out — reduces Net Deposit)
+      for (const r of refundsRaw) {
+        const ms = toDateMs(r.dateTime) || toDateMs(r.createdAt) || toDateMs(r.serverCreatedAt);
+        const { dateIso, display } = formatDateTime(ms);
+        const pts = Math.abs(Number(r.points ?? r.pointsDelta ?? r.amountPoints ?? 0));
+        const methodStr = String(r.paymentMethod || 'Cash Refund');
+        const remarksStr = String(r.remarks || r.note || '');
+        const isForfeit =
+          methodStr.toLowerCase().includes('no refund') ||
+          methodStr.toLowerCase().includes('forfeit') ||
+          remarksStr.toLowerCase().includes('no refund');
+        const amountIdr = isForfeit
+          ? 0
+          : Math.abs(Number(r.amountIdr ?? r.amountIDR ?? r.amount ?? (pts > 0 ? pts * 1000 : 0)));
+        if (pts <= 0 && amountIdr <= 0) continue;
+
+        const refCode =
+          String(r.refId || r.refCode || '').trim() ||
+          `REF-${String(r.id).slice(-6).toUpperCase()}`;
+
+        unified.push({
+          id: `refund:${r.id}`,
+          sourceId: r.id,
+          kind: 'refund',
+          accountingClass: isForfeit ? 'excluded' : 'refund',
+          reference: refCode,
+          guestName: String(r.guestName || r.customerName || 'Wristband Guest'),
+          summary: isForfeit
+            ? `Balance Cleared · No Refund (${pts.toLocaleString('id-ID')} Pts)`
+            : `Band Point Refund (-${pts.toLocaleString('id-ID')} Pts)`,
+          bandCode: r.bandCode || r.bandBookingId || r.gtRefNumber || undefined,
+          paymentMethod: methodStr,
+          statusLabel: isForfeit ? 'Forfeited' : 'Refunded',
+          statusTone: isForfeit ? 'neutral' : 'danger',
+          amountIdr,
+          pointsDelta: -pts,
+          balanceAfter: typeof r.pointsAfter === 'number' ? r.pointsAfter : 0,
+          dateIso,
+          timestampMs: ms,
+          displayDateTime: display,
+          operatorOrAgent: r.staffName || r.operatorEmail || undefined,
+          receiptNote: remarksStr || undefined,
+        });
+      }
     }
 
     return unified.sort((a, b) => b.timestampMs - a.timestampMs);
-  }, [bookings, posOrdersRaw, topUpsRaw, isAgent, currentUserProfile?.uid, currentUserProfile?.email]);
+  }, [bookings, posOrdersRaw, topUpsRaw, refundsRaw, isAgent, currentUserProfile?.uid, currentUserProfile?.email]);
 
   // Apply date preset + search + status filters first (so KPI cards reflect date/search period)
   const periodFiltered = useMemo(() => {
@@ -426,8 +513,21 @@ export default function TransactionsHub({
         const s = tx.statusLabel.toLowerCase();
         if (statusFilter === 'paid_confirmed' && tx.statusTone !== 'success') return false;
         if (statusFilter === 'pending' && tx.statusTone !== 'warning') return false;
-        if (statusFilter === 'deposit' && tx.accountingClass !== 'deposit') return false;
-        if (statusFilter === 'cancelled' && tx.statusTone !== 'danger' && !s.includes('cancel') && !s.includes('void')) return false;
+        if (
+          statusFilter === 'deposit' &&
+          tx.accountingClass !== 'deposit' &&
+          tx.accountingClass !== 'refund'
+        ) {
+          return false;
+        }
+        if (
+          statusFilter === 'cancelled' &&
+          tx.accountingClass !== 'excluded' &&
+          !s.includes('cancel') &&
+          !s.includes('void')
+        ) {
+          return false;
+        }
       }
 
       if (q) {
@@ -455,18 +555,23 @@ export default function TransactionsHub({
     return periodFiltered.filter((tx) => tx.kind === typeFilter);
   }, [periodFiltered, typeFilter]);
 
-  // KPI Totals — strictly separating Revenue (Bookings + POS) from Prepaid Deposits (Top-Ups)
+  // KPI Totals — strictly separating Earned Revenue, Pending Redeem Add-Ons, and Net Point Deposits
   const metrics = useMemo(() => {
     let bookingRevenue = 0;
     let bookingCount = 0;
     let bookingPaidCount = 0;
 
-    let posRevenue = 0;
+    let posTotalSales = 0;
+    let posEarnedRevenue = 0;
+    let posPendingRedeem = 0;
     let posCount = 0;
     let posRedeemedCount = 0;
 
     let topUpDeposit = 0;
     let topUpCount = 0;
+
+    let refundOut = 0;
+    let refundCount = 0;
 
     for (const tx of periodFiltered) {
       if (tx.kind === 'booking') {
@@ -477,26 +582,38 @@ export default function TransactionsHub({
         }
       } else if (tx.kind === 'pos') {
         posCount += 1;
-        if (tx.accountingClass === 'revenue') {
-          posRevenue += tx.amountIdr;
-          if (tx.statusTone === 'success') posRedeemedCount += 1;
+        if (tx.accountingClass !== 'excluded') {
+          posTotalSales += tx.amountIdr;
+          posEarnedRevenue += Number(tx.recognizedRevenueIdr || 0);
+          posPendingRedeem += Number(tx.pendingRevenueIdr || 0);
+          if (tx.accountingClass === 'revenue') posRedeemedCount += 1;
         }
       } else if (tx.kind === 'topup') {
         topUpCount += 1;
         topUpDeposit += tx.amountIdr;
+      } else if (tx.kind === 'refund') {
+        refundCount += 1;
+        if (tx.accountingClass === 'refund') {
+          refundOut += tx.amountIdr;
+        }
       }
     }
 
     return {
-      totalRevenue: bookingRevenue + posRevenue,
+      earnedRevenue: bookingRevenue + posEarnedRevenue,
       bookingRevenue,
       bookingCount,
       bookingPaidCount,
-      posRevenue,
+      posTotalSales,
+      posEarnedRevenue,
+      posPendingRedeem,
       posCount,
       posRedeemedCount,
       topUpDeposit,
       topUpCount,
+      refundOut,
+      refundCount,
+      netPointDeposit: Math.max(0, topUpDeposit - refundOut),
       totalRecords: periodFiltered.length,
     };
   }, [periodFiltered]);
@@ -521,24 +638,42 @@ export default function TransactionsHub({
       'Payment Method',
       'Status',
       'Amount (IDR)',
+      'Earned Revenue (IDR)',
       'Operator / Agent',
     ];
     const escape = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = visibleTransactions.map((tx) => [
       tx.reference,
       tx.displayDateTime,
-      tx.kind === 'booking' ? 'Booking' : tx.kind === 'pos' ? 'POS Purchase' : 'Wristband Top-Up',
+      tx.kind === 'booking'
+        ? 'Booking'
+        : tx.kind === 'pos'
+        ? 'Add-On Sale'
+        : tx.kind === 'topup'
+        ? 'Point Top-Up'
+        : 'Band Point Refund',
       tx.accountingClass === 'revenue'
-        ? 'Revenue'
+        ? 'Earned Revenue'
+        : tx.accountingClass === 'unearned'
+        ? 'Unearned (Pending Field Redeem)'
         : tx.accountingClass === 'deposit'
-        ? 'Prepaid Deposit (Liability - Not Revenue)'
-        : 'Excluded (Cancelled/Void)',
+        ? 'Prepaid Deposit In (Liability - Not Revenue)'
+        : tx.accountingClass === 'refund'
+        ? 'Deposit Refund Out (Liability Settled)'
+        : 'Excluded (Cancelled/Void/Forfeit)',
       tx.guestName,
       tx.bandCode || '',
       tx.summary,
       tx.paymentMethod,
       tx.statusLabel,
-      Math.round(tx.amountIdr),
+      tx.accountingClass === 'refund' ? -Math.round(tx.amountIdr) : Math.round(tx.amountIdr),
+      tx.kind === 'booking'
+        ? tx.accountingClass === 'revenue'
+          ? Math.round(tx.amountIdr)
+          : 0
+        : tx.kind === 'pos'
+        ? Math.round(tx.recognizedRevenueIdr || 0)
+        : 0,
       tx.operatorOrAgent || '',
     ]);
     const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
@@ -562,7 +697,8 @@ export default function TransactionsHub({
 
   const typeLabel = (kind: TxKind) => {
     if (kind === 'booking') return 'Booking';
-    if (kind === 'pos') return 'POS Purchase';
+    if (kind === 'pos') return 'Add-On Sale';
+    if (kind === 'refund') return 'Point Refund';
     return 'Top-Up · Deposit';
   };
 
@@ -604,18 +740,31 @@ export default function TransactionsHub({
         </div>
       </div>
 
-      {/* KPI Summary Strip — Strict Separation Between Revenue and Prepaid Deposits */}
+      {/* KPI Summary Strip — Strict Separation Between Earned Revenue, Pending Redeem, and Point Deposits */}
       <div className={`grid grid-cols-1 sm:grid-cols-2 ${isAgent ? 'xl:grid-cols-3' : 'xl:grid-cols-4'} gap-4`}>
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Total Revenue</span>
+            <span className="text-xs font-medium text-slate-500">Earned Revenue</span>
             <ReceiptText className="w-4 h-4 text-teal-700" />
           </div>
           <div className="mt-2 text-2xl font-bold tracking-tight text-teal-700 tabular-nums">
-            {formatIDR(metrics.totalRevenue)}
+            {formatIDR(metrics.earnedRevenue)}
           </div>
           <p className="mt-1.5 text-xs text-slate-500">
-            Bookings + POS sales · Excludes deposits
+            Bookings + redeemed add-ons · Excludes deposits
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Add-On Sales (POS)</span>
+            <ShoppingCart className="w-4 h-4 text-slate-500" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+            {formatIDR(metrics.posTotalSales)}
+          </div>
+          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+            {formatIDR(metrics.posEarnedRevenue)} earned · {formatIDR(metrics.posPendingRedeem)} pending redeem
           </p>
         </div>
 
@@ -632,30 +781,17 @@ export default function TransactionsHub({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">POS Purchases</span>
-            <ShoppingCart className="w-4 h-4 text-slate-500" />
-          </div>
-          <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {formatIDR(metrics.posRevenue)}
-          </div>
-          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            {metrics.posCount} orders · {metrics.posRedeemedCount} redeemed
-          </p>
-        </div>
-
         {!isAgent && (
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-600">Wristband Top-Ups</span>
+              <span className="text-xs font-medium text-slate-600">Net Point Deposits</span>
               <Wallet className="w-4 h-4 text-slate-500" />
             </div>
             <div className="mt-2 text-2xl font-bold tracking-tight text-slate-800 tabular-nums">
-              {formatIDR(metrics.topUpDeposit)}
+              {formatIDR(metrics.netPointDeposit)}
             </div>
             <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-              {metrics.topUpCount} top-ups · Prepaid deposit (Not revenue)
+              Top-Ups {formatIDR(metrics.topUpDeposit)} · Refunds {formatIDR(metrics.refundOut)}
             </p>
           </div>
         )}
@@ -676,9 +812,12 @@ export default function TransactionsHub({
                 [
                   { id: 'all', label: 'All', count: metrics.totalRecords },
                   { id: 'booking', label: 'Bookings', count: metrics.bookingCount },
-                  { id: 'pos', label: 'POS Purchases', count: metrics.posCount },
+                  { id: 'pos', label: 'Add-On Sales', count: metrics.posCount },
                   ...(!isAgent
-                    ? [{ id: 'topup', label: 'Top-Ups (Deposit)', count: metrics.topUpCount }]
+                    ? [
+                        { id: 'topup', label: 'Top-Ups (Deposit)', count: metrics.topUpCount },
+                        { id: 'refund', label: 'Refunds', count: metrics.refundCount },
+                      ]
                     : []),
                 ] as Array<{ id: TypeFilter; label: string; count: number }>
               ).map((tab) => {
@@ -746,8 +885,8 @@ export default function TransactionsHub({
               >
                 <option value="all">All Status</option>
                 <option value="paid_confirmed">Paid / Redeemed</option>
-                <option value="pending">Pending</option>
-                {!isAgent && <option value="deposit">Deposits Only</option>}
+                <option value="pending">Pending / Unredeemed</option>
+                {!isAgent && <option value="deposit">Deposits &amp; Refunds</option>}
                 <option value="cancelled">Cancelled / Void</option>
               </select>
             </div>
@@ -845,6 +984,8 @@ export default function TransactionsHub({
                         className={`text-xs font-semibold ${
                           tx.kind === 'topup'
                             ? 'text-slate-600'
+                            : tx.kind === 'refund'
+                            ? 'text-rose-700'
                             : tx.kind === 'pos'
                             ? 'text-teal-700'
                             : 'text-slate-900'
@@ -894,19 +1035,29 @@ export default function TransactionsHub({
                         className={`font-semibold tabular-nums ${
                           tx.accountingClass === 'excluded'
                             ? 'text-slate-400 line-through'
+                            : tx.accountingClass === 'refund'
+                            ? 'text-rose-700'
                             : tx.accountingClass === 'deposit'
                             ? 'text-slate-700'
                             : 'text-slate-900'
                         }`}
                       >
-                        {formatIDR(tx.amountIdr)}
+                        {tx.accountingClass === 'refund' ? `-${formatIDR(tx.amountIdr)}` : formatIDR(tx.amountIdr)}
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5">
+                      <div
+                        className={`text-xs mt-0.5 ${
+                          tx.accountingClass === 'unearned' ? 'text-amber-700 font-medium' : 'text-slate-500'
+                        }`}
+                      >
                         {tx.accountingClass === 'deposit'
-                          ? 'Deposit'
+                          ? 'Deposit In'
+                          : tx.accountingClass === 'refund'
+                          ? 'Refund Out'
+                          : tx.accountingClass === 'unearned'
+                          ? 'Pending Redeem'
                           : tx.accountingClass === 'excluded'
                           ? 'Excluded'
-                          : 'Revenue'}
+                          : 'Earned Revenue'}
                       </div>
                     </td>
                   </tr>
@@ -988,29 +1139,50 @@ export default function TransactionsHub({
                   </span>
                 </div>
                 <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
-                  {formatIDR(selectedTx.amountIdr)}
+                  {selectedTx.accountingClass === 'refund'
+                    ? `-${formatIDR(selectedTx.amountIdr)}`
+                    : formatIDR(selectedTx.amountIdr)}
                 </div>
                 <div className="mt-2 pt-2 border-t border-slate-200/80 text-xs text-slate-600">
                   {selectedTx.accountingClass === 'deposit' ? (
                     <span>
                       <strong className="text-slate-900">Accounting treatment:</strong> Recorded as
                       Guest Wristband Deposit (Liability 2-00-02). Not counted as Revenue until
-                      points are spent.
+                      points are spent and redeemed.
+                    </span>
+                  ) : selectedTx.accountingClass === 'refund' ? (
+                    <span>
+                      <strong className="text-slate-900">Accounting treatment:</strong> Settles
+                      remaining Guest Wristband Deposit (Liability 2-00-02) upon band return.
+                      Reduces Net Point Deposits — does not reduce Earned Revenue.
                     </span>
                   ) : selectedTx.accountingClass === 'excluded' ? (
                     <span>
                       <strong className="text-slate-900">Accounting treatment:</strong> Excluded
-                      from Revenue totals (cancelled or voided).
+                      from Revenue and Cash Refund totals (cancelled, voided, or forfeited).
                     </span>
                   ) : selectedTx.kind === 'booking' ? (
                     <span>
                       <strong className="text-slate-900">Accounting treatment:</strong> Recorded as
                       single bundled Booking / Package Revenue.
                     </span>
+                  ) : selectedTx.accountingClass === 'unearned' ? (
+                    <span>
+                      <strong className="text-slate-900">Accounting treatment:</strong> Unearned
+                      Add-On Sale (2-00-05) awaiting field redemption. Earned so far:{' '}
+                      <strong className="text-slate-900 tabular-nums">
+                        {formatIDR(selectedTx.recognizedRevenueIdr || 0)}
+                      </strong>{' '}
+                      · Pending:{' '}
+                      <strong className="text-amber-700 tabular-nums">
+                        {formatIDR(selectedTx.pendingRevenueIdr || 0)}
+                      </strong>
+                      .
+                    </span>
                   ) : (
                     <span>
-                      <strong className="text-slate-900">Accounting treatment:</strong> POS Add-On
-                      sale (deducts guest deposit liability and recognizes revenue on redemption).
+                      <strong className="text-slate-900">Accounting treatment:</strong> Redeemed
+                      Add-On Sale — fully recognized as Division Revenue.
                     </span>
                   )}
                 </div>
@@ -1065,23 +1237,34 @@ export default function TransactionsHub({
                     </div>
                   </div>
                 )}
-                {selectedTx.kind === 'topup' && selectedTx.pointsDelta !== undefined && (
-                  <div>
-                    <div className="text-xs text-slate-500">Points Added</div>
-                    <div className="font-semibold text-teal-700 tabular-nums mt-0.5 inline-flex items-center gap-1">
-                      <Coins className="w-3.5 h-3.5" />+
-                      {selectedTx.pointsDelta.toLocaleString('id-ID')} Pts
+                {(selectedTx.kind === 'topup' || selectedTx.kind === 'refund') &&
+                  selectedTx.pointsDelta !== undefined && (
+                    <div>
+                      <div className="text-xs text-slate-500">
+                        {selectedTx.kind === 'refund' ? 'Points Settled' : 'Points Added'}
+                      </div>
+                      <div
+                        className={`font-semibold tabular-nums mt-0.5 inline-flex items-center gap-1 ${
+                          selectedTx.kind === 'refund' ? 'text-rose-700' : 'text-teal-700'
+                        }`}
+                      >
+                        <Coins className="w-3.5 h-3.5" />
+                        {selectedTx.pointsDelta > 0 ? '+' : ''}
+                        {selectedTx.pointsDelta.toLocaleString('id-ID')} Pts
+                      </div>
                     </div>
-                  </div>
-                )}
-                {selectedTx.kind === 'topup' && selectedTx.balanceAfter !== undefined && (
-                  <div>
-                    <div className="text-xs text-slate-500">Balance After Top-Up</div>
-                    <div className="font-medium text-slate-900 tabular-nums mt-0.5">
-                      {selectedTx.balanceAfter.toLocaleString('id-ID')} Pts
+                  )}
+                {(selectedTx.kind === 'topup' || selectedTx.kind === 'refund') &&
+                  selectedTx.balanceAfter !== undefined && (
+                    <div>
+                      <div className="text-xs text-slate-500">
+                        {selectedTx.kind === 'refund' ? 'Balance After Return' : 'Balance After Top-Up'}
+                      </div>
+                      <div className="font-medium text-slate-900 tabular-nums mt-0.5">
+                        {selectedTx.balanceAfter.toLocaleString('id-ID')} Pts
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
               </div>
 
               {/* Booking Details & Bundled Inclusions (No per-item prices for bundled packages) */}
@@ -1147,8 +1330,8 @@ export default function TransactionsHub({
                 </div>
               )}
 
-              {/* Top-Up Receipt Note */}
-              {selectedTx.kind === 'topup' && selectedTx.receiptNote && (
+              {/* Top-Up / Refund Receipt Note */}
+              {(selectedTx.kind === 'topup' || selectedTx.kind === 'refund') && selectedTx.receiptNote && (
                 <div className="pt-2 border-t border-slate-100">
                   <div className="text-xs text-slate-500">Counter Note</div>
                   <p className="text-sm text-slate-700 mt-1">{selectedTx.receiptNote}</p>

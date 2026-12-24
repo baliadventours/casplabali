@@ -84,12 +84,24 @@ export interface PosAddonLineInput {
   customIconSvg?: string;
 }
 
+export type PosPaymentTender = 'band_points' | 'cash' | 'qris' | 'card';
+
+export const POS_PAYMENT_TENDER_LABELS: Record<PosPaymentTender, string> = {
+  band_points: 'Band Points',
+  cash: 'Cash (IDR)',
+  qris: 'QRIS',
+  card: 'Card / EDC',
+};
+
 export interface PosAddonCheckoutResult {
   orderId: string;
   orderRef: string;
   timestamp: string;
   guestName: string;
   bandCode: string;
+  paymentTender: PosPaymentTender;
+  paymentMethod: string;
+  instantRedeemed: boolean;
   remainingPoints: number;
   totalPoints: number;
   totalAmountIdr: number;
@@ -214,13 +226,16 @@ export function resolveAgentOnSiteCommissionPct(
 }
 
 /**
- * Executes a closed-loop Points-Only POS Add-On purchase:
- * 1. Verifies live wristband balance and deducts Points atomically.
+ * Executes an On-Site POS Add-On purchase linked to an active guest wristband (ZERO physical chip rewrite):
+ * 1. When paymentTender === 'band_points' (default): verifies live wristband balance and deducts Points atomically.
+ *    When paymentTender === 'cash' | 'qris' | 'card': takes direct payment without touching point balance.
  * 2. Expands qty > 1 into individual 1-tap redeemable entitlements (source: 'pos_addon')
- *    and appends them directly to rfid_wristbands.entitlements (zero physical NFC re-write).
- * 3. Creates pos_orders with revenueStatus: 'unearned' (and commissionStatus: 'pending_redeem' if agent attached).
- * 4. Posts Stage 2 Liability shift: Dr NFC Point Deposit (2-00-02) / Cr Unearned Revenue (2-00-05 & 2-00-01).
- *    ZERO Final Revenue is recorded until field staff redeem each item!
+ *    and appends them directly to rfid_wristbands.entitlements.
+ * 3. Creates pos_orders and posts Stage 2 Liability / Cash entry.
+ * 4. If instantRedeem === true (e.g., Restaurant/Bar F&B counter delivery):
+ *    immediately marks appended entitlements redeemed and triggers Stage 3 Final Division Revenue
+ *    (+ Agent Commission Payable if attached) so staff don't scan twice.
+ *    Otherwise leaves items active for field/operator redemption (ZERO Final Revenue until redeemed).
  */
 export async function executePointsOnlyAddonCheckout(params: {
   attachedBand: StoredWristbandDoc;
@@ -229,16 +244,29 @@ export async function executePointsOnlyAddonCheckout(params: {
   agent?: ResolvedBandAgent | null;
   staffEmail?: string;
   stationLabel?: string;
+  paymentTender?: PosPaymentTender;
+  instantRedeem?: boolean;
 }): Promise<PosAddonCheckoutResult> {
-  const { attachedBand, lines, guestNameOverride, agent, staffEmail, stationLabel } = params;
+  const {
+    attachedBand,
+    lines,
+    guestNameOverride,
+    agent,
+    staffEmail,
+    stationLabel,
+    paymentTender = 'band_points',
+    instantRedeem = false,
+  } = params;
   if (!attachedBand?.id) {
-    throw new Error('Scan or attach an active guest wristband first. Products can only be purchased with Wristband Points.');
+    throw new Error('Scan or attach an active guest wristband first so the add-on links to the guest profile.');
   }
   const validLines = lines.filter((l) => Number(l.qty || 0) > 0);
   if (validLines.length === 0) {
     throw new Error('Add at least one product to checkout.');
   }
 
+  const isBandPoints = paymentTender === 'band_points';
+  const paymentMethodLabel = POS_PAYMENT_TENDER_LABELS[paymentTender] || 'Band Points';
   const nowIso = new Date().toISOString();
   const todayStr = todayLocalYmd();
   const refCode = `POS-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
@@ -285,16 +313,25 @@ export async function executePointsOnlyAddonCheckout(params: {
     };
   });
 
+  const pointsCharged = isBandPoints ? totalPoints : 0;
   const primaryItem = computedItems[0];
   const summaryTitle =
     computedItems.length === 1
       ? `${primaryItem.name}${primaryItem.qty > 1 ? ` ×${primaryItem.qty}` : ''}`
       : `${primaryItem.name} + ${computedItems.length - 1} more`;
 
-  const createdEntitlementIds: string[] = [];
+  const createdEntitlements: Array<{
+    entId: string;
+    itemName: string;
+    categoryKey: CategoryModuleKey;
+    divisionCode: DivisionCode;
+    allocatedRevenueIDR: number;
+    commissionPct: number;
+    allocatedCommissionIDR: number;
+  }> = [];
   let remainingPointsAfter = 0;
 
-  // 1. Single Atomic Transaction: Deduct Band Points + Append Per-Unit Redeemable Entitlements
+  // 1. Single Atomic Transaction: Deduct Band Points (if Band Points tender) + Append Per-Unit Entitlements
   const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(bandRef);
@@ -302,13 +339,13 @@ export async function executePointsOnlyAddonCheckout(params: {
     const data = snap.data() as any;
     const liveCoins = getBandCoinBalance({ id: snap.id, ...data });
 
-    if (liveCoins < totalPoints) {
+    if (isBandPoints && liveCoins < totalPoints) {
       throw new Error(
-        `Insufficient Band Points: needs ${totalPoints.toLocaleString()} Pts, band has ${liveCoins.toLocaleString()} Pts. Top up points first.`
+        `Insufficient Band Points: needs ${totalPoints.toLocaleString()} Pts, band has ${liveCoins.toLocaleString()} Pts. Top up points first or switch to Cash / QRIS / Card.`
       );
     }
 
-    const nextCoins = Math.max(0, liveCoins - totalPoints);
+    const nextCoins = isBandPoints ? Math.max(0, liveCoins - totalPoints) : liveCoins;
     remainingPointsAfter = nextCoins;
     const nextWalletIdr = nextCoins * NFC_COIN_VALUE_IDR;
 
@@ -318,6 +355,7 @@ export async function executePointsOnlyAddonCheckout(params: {
 
     let seqCursor = existingEnts.length;
     const newlyAppendedEnts: RfidEntitlementItem[] = [];
+    createdEntitlements.length = 0;
 
     computedItems.forEach((line, lineIdx) => {
       const checkpointCat = mapCategoryKeyToCheckpoint(line.categoryKey);
@@ -325,11 +363,21 @@ export async function executePointsOnlyAddonCheckout(params: {
         seqCursor += 1;
         const unitLabel = line.qty > 1 ? `${u} of ${line.qty}` : undefined;
         const entId = `pos_${refCode}_${lineIdx + 1}_${u}`;
-        createdEntitlementIds.push(entId);
+        const entName = line.qty > 1 ? `${line.name} (${u}/${line.qty})` : line.name;
+
+        createdEntitlements.push({
+          entId,
+          itemName: entName,
+          categoryKey: line.categoryKey,
+          divisionCode: line.divisionCode,
+          allocatedRevenueIDR: line.unitPrice,
+          commissionPct: line.commissionPct,
+          allocatedCommissionIDR: line.unitCommissionIDR,
+        });
 
         const ent: RfidEntitlementItem = {
           id: entId,
-          name: line.qty > 1 ? `${line.name} (${u}/${line.qty})` : line.name,
+          name: entName,
           category: checkpointCat,
           checkpointCategory: checkpointCat,
           categoryKey: line.categoryKey === 'package' ? 'tour' : line.categoryKey,
@@ -346,7 +394,7 @@ export async function executePointsOnlyAddonCheckout(params: {
           productId: line.productId,
           productDocId: line.docId,
           ...(unitLabel ? { unitLabel } : {}),
-          pointsPaid: line.unitPoints,
+          pointsPaid: isBandPoints ? line.unitPoints : 0,
           ...(agent
             ? {
                 agentId: agent.agentId,
@@ -355,8 +403,16 @@ export async function executePointsOnlyAddonCheckout(params: {
                 allocatedCommissionIDR: line.unitCommissionIDR,
               }
             : {}),
-          active: true,
-          status: 'active',
+          active: !instantRedeem,
+          status: instantRedeem ? 'inactive' : 'active',
+          ...(instantRedeem
+            ? {
+                scannedAt: nowIso,
+                redeemedAt: nowIso,
+                redeemedBy: operatorEmail,
+                redeemLocation: stationLabel || 'Counter POS',
+              }
+            : {}),
         };
         newlyAppendedEnts.push(ent);
       }
@@ -374,9 +430,11 @@ export async function executePointsOnlyAddonCheckout(params: {
       slotIndex: Number(attachedBand.slotIndex || 1),
       slotLabel: attachedBand.slotLabel || 'Guest #1',
       actionType: 'POINTS_PURCHASE' as const,
-      title: `POS Add-On: ${summaryTitle}`,
-      details: `${stationLabel || 'Counter POS'} (${refCode}) · ${totalUnits} ticket${totalUnits > 1 ? 's' : ''} added to band`,
-      pointsDelta: -totalPoints,
+      title: instantRedeem ? `POS Instant Redeem: ${summaryTitle}` : `POS Add-On: ${summaryTitle}`,
+      details: `${stationLabel || 'Counter POS'} (${refCode}) · ${paymentMethodLabel} · ${totalUnits} ticket${totalUnits > 1 ? 's' : ''} ${
+        instantRedeem ? 'delivered & redeemed immediately' : 'added to band (no rewrite needed)'
+      }`,
+      pointsDelta: isBandPoints ? -totalPoints : 0,
       balanceAfter: nextCoins,
       staffName: operatorEmail,
     };
@@ -387,12 +445,14 @@ export async function executePointsOnlyAddonCheckout(params: {
       itemId: line.docId,
       name: `${line.name}${line.qty > 1 ? ` ×${line.qty}` : ''}`,
       category: CATEGORY_MODULE_BY_KEY[line.categoryKey]?.label || line.categoryKey,
-      pointsCost: line.unitPoints * line.qty,
+      pointsCost: isBandPoints ? line.unitPoints * line.qty : 0,
       priceIdr: line.subtotal,
+      paymentMethod: paymentMethodLabel,
       purchasedAt: nowIso,
       staffName: operatorEmail,
     }));
 
+    const summaryTag = isBandPoints ? `-${totalPoints} Pts` : paymentMethodLabel;
     const bandUpdates: Record<string, any> = {
       pointsBalance: nextCoins,
       walletBalance: nextWalletIdr,
@@ -400,9 +460,11 @@ export async function executePointsOnlyAddonCheckout(params: {
       entitlements: [...existingEnts, ...newlyAppendedEnts],
       purchases: [...newPurchases, ...prevPurchases].slice(0, 60),
       bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
-      redeemed: false,
+      ...(instantRedeem ? {} : { redeemed: false }),
       lastActionAt: nowIso,
-      lastActionSummary: `POS Add-On: ${summaryTitle} (-${totalPoints} Pts · Ready to Redeem)`,
+      lastActionSummary: instantRedeem
+        ? `POS Delivered & Redeemed: ${summaryTitle} (${summaryTag})`
+        : `POS Add-On: ${summaryTitle} (${summaryTag} · Ready to Redeem)`,
       updatedAt: serverTimestamp(),
     };
 
@@ -415,13 +477,16 @@ export async function executePointsOnlyAddonCheckout(params: {
     tx.update(bandRef, bandUpdates);
   });
 
-  // 2. Write POS Order record in UNEARNED state (NO premature bookings doc, NO Final Revenue yet)
+  const createdEntitlementIds = createdEntitlements.map((e) => e.entId);
+
+  // 2. Write POS Order record (starts unearned; if instantRedeem is true, Step 5 immediately matures each unit)
   await setDoc(orderDocRef, {
     orderRef: refCode,
     customerName: resolvedGuest,
-    paymentMethod: 'Band Points',
-    paymentTender: 'band_points',
+    paymentMethod: paymentMethodLabel,
+    paymentTender,
     pricingMode: 'PUBLISHED_COMMISSION_ONLY',
+    instantRedeemed: Boolean(instantRedeem),
     bandDocId: attachedBand.id,
     bandUid: attachedBand.uid || '',
     bandCode,
@@ -445,7 +510,7 @@ export async function executePointsOnlyAddonCheckout(params: {
     totalUnits,
     redeemedUnits: 0,
     totalAmount: totalAmountIdr,
-    totalPoints,
+    totalPoints: pointsCharged,
     recognizedRevenueIDR: 0,
     revenueStatus: 'unearned',
     status: 'pending_redeem',
@@ -471,6 +536,7 @@ export async function executePointsOnlyAddonCheckout(params: {
   });
 
   // 3. Log rfid_logs & nfc_transactions audit entries
+  const tenderLogSummary = isBandPoints ? `-${totalPoints} Pts` : paymentMethodLabel;
   await addDoc(collection(db, 'rfid_logs'), {
     uid: attachedBand.uid,
     bandDocId: attachedBand.id,
@@ -478,10 +544,12 @@ export async function executePointsOnlyAddonCheckout(params: {
     bandCode,
     bookingId: attachedBand.bookingId || refCode,
     guestName: resolvedGuest,
-    action: `POS Add-On: ${summaryTitle} (-${totalPoints} Pts · Added to Band)`,
+    action: instantRedeem
+      ? `POS Instant Redeem: ${summaryTitle} (${tenderLogSummary})`
+      : `POS Add-On: ${summaryTitle} (${tenderLogSummary} · Added to Band)`,
     location: stationLabel || 'Counter POS',
     timestamp: nowIso,
-    amount: -totalPoints,
+    amount: isBandPoints ? -totalPoints : 0,
     amountIdr: totalAmountIdr,
     status: 'success',
     category: primaryItem.categoryKey,
@@ -496,10 +564,12 @@ export async function executePointsOnlyAddonCheckout(params: {
     bandCode,
     bookingId: attachedBand.bookingId || '',
     guestName: resolvedGuest,
-    pointsDelta: -totalPoints,
+    pointsDelta: isBandPoints ? -totalPoints : 0,
     amountIdr: totalAmountIdr,
     balanceAfter: remainingPointsAfter,
-    paymentMethod: 'Band Points',
+    paymentMethod: paymentMethodLabel,
+    paymentTender,
+    instantRedeemed: Boolean(instantRedeem),
     agentId: agent?.agentId || null,
     agentName: agent?.agentName || null,
     pendingCommissionIDR: totalCommissionIDR,
@@ -508,24 +578,37 @@ export async function executePointsOnlyAddonCheckout(params: {
     serverCreatedAt: serverTimestamp(),
   }).catch(() => {});
 
-  // 4. Stage 2 Deferred Liability Accounting Journals (ZERO Final Revenue!)
-  // Shifts liability from NFC Point Deposit (2-00-02) -> Unearned Revenue (2-00-01 ERP / 2-00-05 Enterprise)
+  // 4. Stage 2 Deferred Liability Accounting Journals
+  // Band Points: Dr NFC Point Deposit (2-00-02) -> Cr Unearned Revenue (2-00-01 / 2-00-05)
+  // Direct Cash/QRIS/Card: Dr Cash/Bank (1-00-01 / 1-00-02) -> Cr Unearned Revenue (2-00-01 / 2-00-05)
   if (totalAmountIdr > 0) {
+    const erpDebitAccount = isBandPoints
+      ? { id: '2-00-02', name: 'Liabilitas Point Gelang NFC' }
+      : { id: '1-00-01', name: 'Kas & Bank Operasional' };
+    const entDebitAccount = isBandPoints
+      ? { code: '2-00-02', name: 'Deposit Gelang NFC Tamu (Unearned Points)' }
+      : paymentTender === 'cash'
+      ? { code: '1-00-01', name: 'Kas Operasional (Cash on Hand)' }
+      : { code: '1-00-02', name: 'Bank BCA Operasional / QRIS / EDC' };
+    const debitMemo = isBandPoints
+      ? `Potong point ${bandCode} (-${totalPoints} Pts) · ${refCode}`
+      : `Pembayaran langsung ${paymentMethodLabel} (${bandCode}) · ${refCode}`;
+
     try {
       await postDoubleEntryJournal({
         journalId: `jrn_pos_unearned_${refCode}`,
         journalDate: todayStr,
         sourceType: 'POS_SALE',
         sourceId: orderId,
-        description: `POS Add-On Unearned (${refCode}): ${summaryTitle} · ${resolvedGuest} (Pending Redeem)`,
+        description: `POS Add-On Unearned (${refCode}): ${summaryTitle} · ${resolvedGuest} (${paymentMethodLabel})`,
         lines: [
           {
-            accountId: '2-00-02',
-            accountName: 'Liabilitas Point Gelang NFC',
+            accountId: erpDebitAccount.id,
+            accountName: erpDebitAccount.name,
             divisionCode: '00',
             debit: totalAmountIdr,
             credit: 0,
-            memo: `Potong point ${bandCode} (-${totalPoints} Pts) · ${refCode}`,
+            memo: debitMemo,
           },
           {
             accountId: '2-00-01',
@@ -533,7 +616,7 @@ export async function executePointsOnlyAddonCheckout(params: {
             divisionCode: '00',
             debit: 0,
             credit: totalAmountIdr,
-            memo: `Unearned POS Add-On (Menunggu Redeem) · ${summaryTitle}`,
+            memo: `Unearned POS Add-On · ${summaryTitle}`,
           },
         ],
       });
@@ -546,19 +629,19 @@ export async function executePointsOnlyAddonCheckout(params: {
         entryNo: `JV-${refCode}`,
         date: todayStr,
         reference: refCode,
-        description: `POS Add-On Unearned · ${summaryTitle} (${resolvedGuest}) — Pending Redeem`,
+        description: `POS Add-On Unearned · ${summaryTitle} (${resolvedGuest}) — ${paymentMethodLabel}`,
         source: 'POS_UNEARNED',
         status: 'posted',
         totalDebit: totalAmountIdr,
         totalCredit: totalAmountIdr,
         lines: [
           {
-            accountCode: '2-00-02',
-            accountName: 'Deposit Gelang NFC Tamu (Unearned Points)',
+            accountCode: entDebitAccount.code,
+            accountName: entDebitAccount.name,
             divisionCode: '00',
             debit: totalAmountIdr,
             credit: 0,
-            memo: `Band Points Spent ${bandCode} (-${totalPoints} Pts)`,
+            memo: debitMemo,
           },
           {
             accountCode: '2-00-05',
@@ -566,7 +649,7 @@ export async function executePointsOnlyAddonCheckout(params: {
             divisionCode: '00',
             debit: 0,
             credit: totalAmountIdr,
-            memo: `Deferred POS Add-On (Awaiting Field Redeem) · ${summaryTitle}`,
+            memo: `Deferred POS Add-On · ${summaryTitle}`,
           },
         ],
         createdBy: operatorEmail,
@@ -577,14 +660,44 @@ export async function executePointsOnlyAddonCheckout(params: {
     }
   }
 
+  // 5. If Instant Redeem is enabled (e.g. Restaurant/Bar counter delivery):
+  // Immediately execute Stage 3 Final Division Revenue + Agent Commission Payable recognition per unit
+  if (instantRedeem) {
+    for (const ent of createdEntitlements) {
+      await recognizeItemRedemptionFinalRevenue({
+        bandDocId: attachedBand.id,
+        bandUid: attachedBand.uid || bandCode,
+        bandCode,
+        guestName: resolvedGuest,
+        bookingId: attachedBand.bookingId || refCode,
+        entitlementId: ent.entId,
+        itemName: ent.itemName,
+        categoryKey: ent.categoryKey,
+        divisionCode: ent.divisionCode,
+        allocatedRevenueIDR: ent.allocatedRevenueIDR,
+        source: 'pos_addon',
+        posOrderId: orderId,
+        posOrderRef: refCode,
+        agentId: agent?.agentId,
+        agentName: agent?.agentName,
+        commissionPct: ent.commissionPct,
+        allocatedCommissionIDR: ent.allocatedCommissionIDR,
+        staffEmail: operatorEmail,
+      }).catch(() => {});
+    }
+  }
+
   return {
     orderId,
     orderRef: refCode,
     timestamp: nowIso,
     guestName: resolvedGuest,
     bandCode,
+    paymentTender,
+    paymentMethod: paymentMethodLabel,
+    instantRedeemed: Boolean(instantRedeem),
     remainingPoints: remainingPointsAfter,
-    totalPoints,
+    totalPoints: pointsCharged,
     totalAmountIdr,
     totalUnits,
     entitlementIds: createdEntitlementIds,
