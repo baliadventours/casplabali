@@ -60,6 +60,7 @@ interface RoleScopedPOSProps {
   effectiveRole: NormalizedRole;
   wristbands?: StoredWristbandDoc[];
   currentUserProfile?: UserProfile | null;
+  initialBandId?: string;
 }
 
 interface CartEntry {
@@ -82,6 +83,7 @@ export default function RoleScopedPOS({
   effectiveRole,
   wristbands = [],
   currentUserProfile,
+  initialBandId = '',
 }: RoleScopedPOSProps) {
   const lockedRoleModule = CATEGORY_MODULE_BY_ROLE[effectiveRole] || null;
 
@@ -97,7 +99,7 @@ export default function RoleScopedPOS({
   const [cart, setCart] = useState<Record<string, number>>({});
 
   // Checkout state: Band Points (default) or direct Cash / QRIS / Card + optional Instant Redeem
-  const [selectedBandId, setSelectedBandId] = useState('');
+  const [selectedBandId, setSelectedBandId] = useState(initialBandId);
   const [bandSearch, setBandSearch] = useState('');
   const [paymentTender, setPaymentTender] = useState<PosPaymentTender>('band_points');
   const [instantRedeem, setInstantRedeem] = useState<boolean>(effectiveRole === 'fnb_staff');
@@ -109,6 +111,12 @@ export default function RoleScopedPOS({
     detail?: string;
     bookingRef?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (initialBandId) {
+      setSelectedBandId(initialBandId);
+    }
+  }, [initialBandId]);
 
   useEffect(() => {
     if (lockedRoleModule) {

@@ -232,7 +232,7 @@ import NfcScanActivityView from '../components/Admin/NfcScanActivityView';
 import SystemLogsView from '../components/Admin/SystemLogsView';
 import DatabaseBackupResetManager from '../components/Admin/DatabaseBackupResetManager';
 import AgentManagementHub from '../components/Admin/AgentManagementHub';
-import RoleScopedPOS from '../components/Admin/RoleScopedPOS';
+import PosAndTopUpHub from '../components/Admin/PosAndTopUpHub';
 import TransactionsHub from '../components/Admin/TransactionsHub';
 import InvoiceHub from '../components/Admin/InvoiceHub';
 import EnterpriseAccountingHub from '../components/Admin/EnterpriseAccounting/EnterpriseAccountingHub';
@@ -5809,6 +5809,7 @@ export default function Admin() {
   const [viewAsRole, setViewAsRole] = useState<NormalizedRole | null>(null);
   const [showClassicDashboard, setShowClassicDashboard] = useState(false);
   const [posPreselectedBandId, setPosPreselectedBandId] = useState<string>('');
+  const [posHubResetToken, setPosHubResetToken] = useState<number>(0);
 
   const realRole = useMemo(
     () => normalizeRole(currentUserProfile?.role, currentUserProfile?.email),
@@ -9511,6 +9512,10 @@ export default function Admin() {
             setNfcTargetBookingId('');
             setNfcTargetSlotIndex(undefined);
             setActiveMenu('nfc-write');
+          } else if (menuId === 'plugin-pos') {
+            setPosPreselectedBandId('');
+            setPosHubResetToken((t) => t + 1);
+            setActiveMenu('plugin-pos');
           } else {
             setActiveMenu(menuId as MenuId);
           }
@@ -10898,10 +10903,13 @@ export default function Admin() {
             <RFIDPlugin bookings={bookings} />
           )}
           {activeMenu === 'plugin-pos' && (
-            <RoleScopedPOS
+            <PosAndTopUpHub
               effectiveRole={effectiveRole}
               wristbands={wristbands}
               currentUserProfile={currentUserProfile}
+              initialBandId={posPreselectedBandId}
+              resetToken={posHubResetToken}
+              onConsumeInitialBand={() => setPosPreselectedBandId('')}
             />
           )}
           {activeMenu === 'plugin-ota' && (
