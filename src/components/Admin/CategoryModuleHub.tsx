@@ -17,13 +17,16 @@ import {
   CheckCircle2,
   Coffee,
   Compass,
+  Download,
   Edit2,
+  FileSpreadsheet,
   Loader2,
   Package,
   Plus,
   Search,
   Ship,
   Trash2,
+  Upload,
   UtensilsCrossed,
   Waves,
   X,
@@ -33,6 +36,7 @@ import { Booking, Tour, UserProfile } from '../../types';
 import { cn } from '../../lib/utils';
 import {
   CATEGORY_MODULE_BY_KEY,
+  CATEGORY_MODULES,
   CategoryModuleKey,
   CategoryPackageInclusion,
   CategoryProductDoc,
@@ -42,6 +46,11 @@ import {
   ItemIconKey,
   resolveItemIconKey,
 } from '../../lib/categoryModules';
+import {
+  downloadProductCsvTemplate,
+  ParsedProductCsvRow,
+  parseProductCsv,
+} from '../../lib/productCsvUtils';
 import { NFC_COIN_VALUE_IDR, StoredWristbandDoc } from './nfcHubHelpers';
 import { canDirectDelete as checkCanDirectDelete, NormalizedRole } from '../../lib/rbac';
 import { BUILTIN_REICON_PRESETS } from '../../lib/reiconUtils';
@@ -189,10 +198,22 @@ export default function CategoryModuleHub({
   const [pickerCategoryFilter, setPickerCategoryFilter] = useState<'all' | CounterCategoryKey>('all');
   const [activeInclusionIconIdx, setActiveInclusionIconIdx] = useState<number | null>(null);
 
+  // CSV Import Modal State
+  const [showCsvModal, setShowCsvModal] = useState(false);
+  const [csvFileName, setCsvFileName] = useState('');
+  const [csvParsedRows, setCsvParsedRows] = useState<ParsedProductCsvRow[]>([]);
+  const [csvErrors, setCsvErrors] = useState<Array<{ rowNumber: number; message: string }>>([]);
+  const [csvUpdateBySku, setCsvUpdateBySku] = useState(true);
+  const [importingCsv, setImportingCsv] = useState(false);
+
   useEffect(() => {
     setBanner(null);
     setProductSearch('');
     setShowProductModal(false);
+    setShowCsvModal(false);
+    setCsvFileName('');
+    setCsvParsedRows([]);
+    setCsvErrors([]);
     setActiveInclusionIconIdx(null);
   }, [categoryKey]);
 
@@ -499,6 +520,102 @@ export default function CategoryModuleHub({
     }
   };
 
+  const openCsvModal = () => {
+    setCsvFileName('');
+    setCsvParsedRows([]);
+    setCsvErrors([]);
+    setCsvUpdateBySku(true);
+    setShowCsvModal(true);
+  };
+
+  const handleCsvFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseProductCsv(text, categoryKey);
+      setCsvFileName(file.name);
+      setCsvParsedRows(parsed.rows);
+      setCsvErrors(parsed.errors);
+    } catch (err: any) {
+      setCsvFileName(file.name);
+      setCsvParsedRows([]);
+      setCsvErrors([{ rowNumber: 1, message: err?.message || 'Could not read CSV file.' }]);
+    }
+  };
+
+  const handleConfirmCsvImport = async () => {
+    if (csvParsedRows.length === 0) return;
+    setImportingCsv(true);
+    try {
+      const existingBySku = new Map<string, CategoryProductDoc>();
+      products.forEach((p) => {
+        if (p.sku) existingBySku.set(p.sku.trim().toUpperCase(), p);
+      });
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+
+      for (const row of csvParsedRows) {
+        const match = existingBySku.get(row.sku);
+        if (match && !csvUpdateBySku) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const docId =
+          match?.id ||
+          `catprod_${categoryKey}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+        const payload: Record<string, any> = {
+          categoryKey,
+          divisionCode: meta.divisionCode,
+          sku: row.sku,
+          name: row.name,
+          description: row.description,
+          subtitle: row.description,
+          unitLabel: row.unitLabel,
+          publishedPrice: row.publishedPrice,
+          netAgentPrice: row.netAgentPrice,
+          commissionRatePct: row.commissionRatePct,
+          pointPrice: row.pointPrice,
+          capacity: row.capacity,
+          scheduleSlot: row.scheduleSlot,
+          redeemLabel: row.redeemLabel,
+          iconKey: row.iconKey,
+          reiconName: row.reiconName,
+          iconWeight: 'Outline',
+          customIconSvg: row.customIconSvg,
+          isPackage: isPackageModule,
+          includedItems: isPackageModule ? row.includedItems : [],
+          isActive: row.isActive,
+          updatedAt: serverTimestamp(),
+          ...(match ? {} : { createdAt: serverTimestamp() }),
+        };
+
+        await setDoc(doc(db, 'category_products', docId), payload, { merge: true });
+        if (match) updatedCount += 1;
+        else createdCount += 1;
+      }
+
+      setShowCsvModal(false);
+      const summaryParts: string[] = [];
+      if (createdCount > 0) summaryParts.push(`${createdCount} created`);
+      if (updatedCount > 0) summaryParts.push(`${updatedCount} updated`);
+      if (skippedCount > 0) summaryParts.push(`${skippedCount} skipped`);
+      showToast(
+        'success',
+        `Imported ${meta.label} CSV: ${summaryParts.join(', ') || 'no changes'}.`
+      );
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to import CSV rows.');
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Inline Toast Banner */}
@@ -543,14 +660,37 @@ export default function CategoryModuleHub({
             />
           </div>
 
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {isPackageModule ? <Package className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-            <span>{isPackageModule ? 'Create Package' : `Add ${meta.label}`}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                downloadProductCsvTemplate(categoryKey);
+                showToast('success', `Downloaded ${meta.label} CSV template.`);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 text-slate-500" />
+              <span>CSV Template</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openCsvModal}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Upload className="h-3.5 w-3.5 text-slate-500" />
+              <span>Import CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {isPackageModule ? <Package className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+              <span>{isPackageModule ? 'Create Package' : `Add ${meta.label}`}</span>
+            </button>
+          </div>
         </div>
 
         {loadingProducts ? (
@@ -1209,6 +1349,183 @@ export default function CategoryModuleHub({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Product CSV Import & Category Template Modal */}
+      {showCsvModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="h-9 w-9 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center shrink-0">
+                  <FileSpreadsheet className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-slate-900 truncate">
+                    Import {meta.label} Products via CSV
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Upload a CSV file for {meta.label} or download a ready-to-edit category template.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCsvModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5">
+              {/* Download CSV Templates for Each Category */}
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-slate-700">
+                  Download CSV Template by Category
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {CATEGORY_MODULES.map((cat) => (
+                    <button
+                      key={cat.key}
+                      type="button"
+                      onClick={() => downloadProductCsvTemplate(cat.key)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                        cat.key === categoryKey
+                          ? 'border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]/60'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      )}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{cat.label}</span>
+                    </button>
+                  ))}
+                </div>
+                {isPackageModule && (
+                  <p className="text-[11px] text-slate-500">
+                    For Package CSVs, separate included items with <code className="font-mono text-slate-700">|</code> (e.g.{' '}
+                    <code className="font-mono text-slate-700">boat:Fastboat Return | tour:West Penida | fnb:Buffet Lunch</code>).
+                  </p>
+                )}
+              </div>
+
+              {/* File Upload Area */}
+              <div className="space-y-2">
+                <label className="block border border-dashed border-slate-300 hover:border-[#0F766E] rounded-xl p-5 text-center cursor-pointer transition-colors bg-slate-50/60">
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleCsvFileSelected}
+                    className="hidden"
+                  />
+                  <Upload className="h-5 w-5 text-[#0F766E] mx-auto mb-1.5" />
+                  <p className="text-xs font-semibold text-slate-800">
+                    {csvFileName ? csvFileName : `Choose ${meta.label} CSV file`}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Columns: sku, name, description, published_price_idr, net_agent_price_idr, commission_pct, point_price, unit_label, schedule_slot, capacity, band_label
+                    {isPackageModule ? ', included_items' : ', icon'}, active
+                  </p>
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={csvUpdateBySku}
+                    onChange={(e) => setCsvUpdateBySku(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+                  />
+                  <span>Update existing {meta.label.toLowerCase()} products if SKU already exists</span>
+                </label>
+              </div>
+
+              {/* Validation Errors */}
+              {csvErrors.length > 0 && (
+                <div className="rounded-xl border border-red-200 bg-red-50 p-3 space-y-1">
+                  <p className="text-xs font-semibold text-red-700">
+                    {csvErrors.length} validation {csvErrors.length === 1 ? 'issue' : 'issues'}
+                  </p>
+                  <ul className="text-xs text-red-600 space-y-0.5 max-h-28 overflow-y-auto">
+                    {csvErrors.map((err, i) => (
+                      <li key={i}>{err.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Preview Table */}
+              {csvParsedRows.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Ready to import ({csvParsedRows.length}{' '}
+                      {csvParsedRows.length === 1 ? 'product' : 'products'})
+                    </span>
+                    <span className="text-slate-500">Target category: {meta.label}</span>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                      <div className="grid grid-cols-12 gap-2 px-3 py-2 bg-slate-50 text-[11px] font-semibold text-slate-500">
+                        <div className="col-span-3">SKU</div>
+                        <div className="col-span-5">Name</div>
+                        <div className="col-span-2 text-right">Published</div>
+                        <div className="col-span-2 text-right">Points</div>
+                      </div>
+                      {csvParsedRows.map((row) => (
+                        <div
+                          key={`${row.rowNumber}-${row.sku}`}
+                          className="grid grid-cols-12 gap-2 px-3 py-2 text-xs items-center"
+                        >
+                          <div className="col-span-3 font-mono text-[11px] text-slate-700 truncate">
+                            {row.sku}
+                          </div>
+                          <div className="col-span-5 min-w-0">
+                            <p className="font-medium text-slate-900 truncate">{row.name}</p>
+                            {isPackageModule && row.includedItems.length > 0 && (
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {row.includedItems.map((it) => it.label).join(' · ')}
+                              </p>
+                            )}
+                          </div>
+                          <div className="col-span-2 text-right text-slate-700 tabular-nums">
+                            {formatIdr(row.publishedPrice)}
+                          </div>
+                          <div className="col-span-2 text-right font-medium text-[#0F766E] tabular-nums">
+                            {row.pointPrice} pts
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCsvModal(false)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCsvImport}
+                disabled={importingCsv || csvParsedRows.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {importingCsv && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>
+                  {importingCsv
+                    ? 'Importing...'
+                    : `Import ${csvParsedRows.length || ''} ${csvParsedRows.length === 1 ? 'Product' : 'Products'}`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

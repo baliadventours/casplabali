@@ -5822,6 +5822,7 @@ export default function Admin() {
       { id: 'manager', label: 'Manager' },
       { id: 'reservation', label: 'Reservation' },
       { id: 'ticketing_staff', label: 'Ticketing Staff' },
+      { id: 'band_inventory_staff', label: 'Band Inventory Staff' },
       { id: 'boat_staff', label: 'Boat' },
       { id: 'watersport_staff', label: 'Watersport' },
       { id: 'fnb_staff', label: 'F&B' },
@@ -6755,7 +6756,9 @@ export default function Admin() {
       return 'Band Scanner';
     }
     if (activeMenu === 'nfc-bands' || activeMenu === 'nfc-write' || activeMenu === 'nfc-activity') {
-      return effectiveRole === 'ticketing_staff' ? 'Wristband Writer' : 'Wristband';
+      if (effectiveRole === 'ticketing_staff') return 'Wristband Writer';
+      if (effectiveRole === 'band_inventory_staff') return 'Band Inventory';
+      return 'Wristband';
     }
     if (activeMenu === 'agents' || activeMenu === 'payouts') return 'Agent';
     if (activeMenu === 'schedule') return 'Calendar';
@@ -9893,16 +9896,8 @@ export default function Admin() {
                 ],
               },
               {
-                match: [
-                  'agents',
-                  'guides',
-                  'company-profile',
-                ],
-                tabs: [
-                  { id: 'agents', label: 'Travel Agents' },
-                  { id: 'guides', label: 'Guides & Crew' },
-                  { id: 'company-profile', label: 'Company Profile' },
-                ],
+                match: ['agents'],
+                tabs: [{ id: 'agents', label: 'Travel Agents' }],
               },
               {
                 match: [

@@ -12,6 +12,7 @@ import {
   d1DeductWristbandCoins,
   d1DeleteDocument,
   d1GetDocument,
+  d1KioskLookupBand,
   d1ListCollection,
   d1ReserveInventory,
   d1UpsertDocument,
@@ -106,6 +107,17 @@ export function registerLocalD1Routes(
   const adminEmail = process.env.ADMIN_EMAIL || 'baliadventours@gmail.com';
   void ensureD1Schema(db).catch((err) => {
     console.error('[Local SQLite D1] Schema init error:', err?.message || err);
+  });
+
+  app.get('/api/kiosk/lookup', async (req, res) => {
+    try {
+      const code = String(req.query?.code || req.query?.uid || '').trim();
+      const result = await d1KioskLookupBand(db, code);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
   });
 
   app.post('/api/auth/signup', async (req, res) => {

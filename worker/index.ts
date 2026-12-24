@@ -17,6 +17,7 @@ import {
   d1DeductWristbandCoins,
   d1DeleteDocument,
   d1GetDocument,
+  d1KioskLookupBand,
   d1ListCollection,
   d1ReserveInventory,
   d1UpsertDocument,
@@ -665,6 +666,16 @@ export default {
           200,
           cors
         );
+      }
+
+      if (pathname === '/api/kiosk/lookup' && request.method === 'GET') {
+        const db = requireD1(env);
+        const code = url.searchParams.get('code') || url.searchParams.get('uid') || '';
+        const lookup = await d1KioskLookupBand(db as any, code);
+        return json(lookup, 200, {
+          ...cors,
+          'Cache-Control': 'no-store',
+        });
       }
 
       // -----------------------------------------------------------------------

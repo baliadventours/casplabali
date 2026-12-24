@@ -160,6 +160,9 @@ export const STAFF_ROLES = new Set([
   'ticketing_staff',
   'ticketing',
   'ticketing staff',
+  'band_inventory_staff',
+  'band_inventory',
+  'band inventory staff',
   'boat_staff',
   'watersport_staff',
   'fnb_staff',
@@ -212,6 +215,19 @@ export const TICKETING_OR_ABOVE_ROLES = new Set([
   'ticketing_staff',
   'ticketing',
   'ticketing staff',
+]);
+
+export const BAND_INVENTORY_OR_ABOVE_ROLES = new Set([
+  'boss',
+  'admin',
+  'superadmin',
+  'manager',
+  'ticketing_staff',
+  'ticketing',
+  'ticketing staff',
+  'band_inventory_staff',
+  'band_inventory',
+  'band inventory staff',
 ]);
 
 export const COUNTER_OR_FIELD_ROLES = new Set([

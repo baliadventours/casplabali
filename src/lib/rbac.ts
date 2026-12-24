@@ -5,6 +5,7 @@ export type NormalizedRole =
   | 'manager'
   | 'reservation'
   | 'ticketing_staff'
+  | 'band_inventory_staff'
   | 'boat_staff'
   | 'watersport_staff'
   | 'fnb_staff'
@@ -32,6 +33,7 @@ const VALID_ROLES = new Set<NormalizedRole>([
   'manager',
   'reservation',
   'ticketing_staff',
+  'band_inventory_staff',
   'boat_staff',
   'watersport_staff',
   'fnb_staff',
@@ -70,6 +72,15 @@ export function normalizeRole(
   if (rawRole === 'package_staff') return 'tour_staff';
   if (rawRole === 'band_admin') return 'reservation';
   if (rawRole === 'ticketing' || rawRole === 'ticketing staff') return 'ticketing_staff';
+  if (
+    rawRole === 'band_inventory' ||
+    rawRole === 'band inventory' ||
+    rawRole === 'band inventory staff' ||
+    rawRole === 'band_stock' ||
+    rawRole === 'inventory_staff'
+  ) {
+    return 'band_inventory_staff';
+  }
   if (rawRole === 'tour_operation') return 'manager';
   if (rawRole === 'field' || rawRole === 'operator') return 'counter';
   if (rawRole === 'supplier') return 'agent';
@@ -160,6 +171,21 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
       'Encode single wristbands and run batch Mass Write with auto-scan & auto-advance',
       'Manage Band Stock (scan-add new bands, remove ready stock, return used bands)',
       'Cannot create, edit, reschedule, or delete bookings, or process payments/invoices',
+    ],
+  },
+  {
+    value: 'band_inventory_staff',
+    label: 'Band Inventory Staff',
+    shortLabel: 'Band Stock',
+    category: 'staff',
+    description: 'Manage physical wristband inventory: scan-add new bands, remove ready stock, return & clean/wipe used bands',
+    badgeClass: 'bg-cyan-50 text-cyan-800 border border-cyan-200',
+    landingMenu: 'nfc-bands',
+    permissions: [
+      'Scan-add new physical NFC wristbands into Band Stock and remove unused ready bands',
+      'Process wristband returns, clean/wipe chips, and reset returned bands back to Ready',
+      'Inspect Band Stock status and Wristband activity logs',
+      'Cannot write bookings to bands, edit bookings, redeem items, or process payments',
     ],
   },
   {
@@ -293,6 +319,7 @@ export const ALL_ROLE_BADGE_MAP: Record<string, { label: string; badgeClass: str
   manager: { label: 'Manager', badgeClass: 'bg-slate-900 text-white' },
   reservation: { label: 'Reservation', badgeClass: 'bg-sky-50 text-sky-700 border border-sky-200' },
   ticketing_staff: { label: 'Ticketing Staff', badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200' },
+  band_inventory_staff: { label: 'Band Inventory Staff', badgeClass: 'bg-cyan-50 text-cyan-800 border border-cyan-200' },
   boat_staff: { label: 'Boat', badgeClass: 'bg-sky-50 text-sky-800 border border-sky-200' },
   watersport_staff: { label: 'Watersport', badgeClass: 'bg-teal-50 text-teal-800 border border-teal-200' },
   fnb_staff: { label: 'F&B', badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200' },
@@ -366,10 +393,10 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
   },
   {
     id: 'nfc-bands',
-    label: 'Manage Wristbands',
+    label: 'Band Inventory & Return',
     section: 'operational',
-    description: 'Band Stock, Write Band queue, register physical bands, collect/return & clear chips',
-    includedMenuIds: ['nfc-bands', 'nfc-write', 'nfc-activity', 'plugin-rfid'],
+    description: 'Manage Band Stock, scan-add/remove physical bands, collect/return & clean/wipe chips, and view logs',
+    includedMenuIds: ['nfc-bands', 'nfc-activity', 'plugin-rfid'],
   },
   {
     id: 'schedule',
@@ -698,6 +725,21 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       canViewSystemLogs: false,
     },
   },
+  band_inventory_staff: {
+    modules: ['nfc-bands'],
+    capabilities: {
+      canCreateEditBooking: false,
+      canProcessPayments: false,
+      canWriteBand: false,
+      canRedeemBand: false,
+      requiresPhysicalScanToRedeem: true,
+      canRegisterPhysicalBand: true,
+      canManageBandLifecycle: true,
+      canManageUsers: false,
+      canDirectDelete: false,
+      canViewSystemLogs: false,
+    },
+  },
   boat_staff: {
     modules: [],
     capabilities: {
@@ -814,7 +856,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
   },
 };
 
-const RBAC_STORAGE_KEY = 'caspla_rbac_matrix_v12';
+const RBAC_STORAGE_KEY = 'caspla_rbac_matrix_v13';
 
 let activeRbacMatrix: RbacMatrixConfig = loadCachedRbacMatrix();
 
@@ -1116,6 +1158,7 @@ export function getDefaultMenuForRole(
   const norm = normalizeRole(role, email);
   if (norm === 'reservation') return 'bookings';
   if (norm === 'ticketing_staff') return 'nfc-write';
+  if (norm === 'band_inventory_staff') return 'nfc-bands';
   if (norm === 'boat_staff') return 'nfc-station';
   if (norm === 'watersport_staff') return 'nfc-station';
   if (norm === 'tour_staff') return 'nfc-station';

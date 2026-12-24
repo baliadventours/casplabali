@@ -31,7 +31,7 @@ const Meals = lazy(() => import('./pages/Meals'));
 const Rentals = lazy(() => import('./pages/Rentals'));
 const Merchandise = lazy(() => import('./pages/Merchandise'));
 const Admin = lazy(() => import('./pages/Admin'));
-const KioskPlugin = lazy(() => import('./plugins/KioskPlugin'));
+const GuestKioskPage = lazy(() => import('./pages/GuestKioskPage'));
 const POSPlugin = lazy(() => import('./plugins/POSPlugin'));
 const NfcStudio = lazy(() => import('./pages/NfcStudio'));
 const RedeemStationPage = lazy(() => import('./pages/RedeemStationPage'));
@@ -197,7 +197,8 @@ function AppContent() {
             <Route path="/admin/*" element={<Admin />} />
             <Route path="/supplier/*" element={<Admin />} />
             <Route path="/agent/*" element={<Admin />} />
-            <Route path="/kiosk" element={<KioskPlugin standalone />} />
+            <Route path="/kiosk" element={<GuestKioskPage />} />
+            <Route path="/kiosk/*" element={<GuestKioskPage />} />
             <Route path="/pos" element={<POSPlugin standalone />} />
             <Route path="/nfc" element={<NfcStudio />} />
             <Route path="/station" element={<RedeemStationPage />} />
@@ -213,7 +214,7 @@ function AppContent() {
       </main>
       {!hideFooter && <div className="no-print"><Footer /></div>}
       {!hideMobileNav && <div className="no-print"><MobileNav /></div>}
-      {!isNfc && <OfflineIndicator />}
+      {!isNfc && !isKiosk && <OfflineIndicator />}
       <Suspense fallback={null}>
         <Chatbot />
       </Suspense>

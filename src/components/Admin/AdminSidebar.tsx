@@ -225,7 +225,7 @@ export default function AdminSidebar({
     if (allow('nfc-bands')) {
       operationItems.push({
         id: role === 'ticketing_staff' && allow('nfc-write') ? 'nfc-write' : 'nfc-bands',
-        label: 'Wristband',
+        label: role === 'band_inventory_staff' ? 'Band Inventory' : 'Wristband',
         icon: Radio,
         matchIds: ['nfc-bands', 'nfc-write', 'nfc-activity', 'plugin-rfid'],
       });

@@ -489,6 +489,7 @@ export type UserRole =
   | 'manager'
   | 'reservation'
   | 'ticketing_staff'
+  | 'band_inventory_staff'
   | 'boat_staff'
   | 'watersport_staff'
   | 'fnb_staff'

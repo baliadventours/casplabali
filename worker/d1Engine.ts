@@ -3,6 +3,7 @@ import {
   ACCOUNTING_STRICT_WRITE_COLLECTIONS,
   APP_COLLECTIONS,
   APP_COLLECTION_SET,
+  BAND_INVENTORY_OR_ABOVE_ROLES,
   BOSS_EMAILS,
   BOSS_ONLY_READ_COLLECTIONS,
   BOSS_ROLES,
@@ -1466,17 +1467,18 @@ export async function d1UpsertDocument(
   // 4. Wristband Stock & Issued Bands
   if (
     args.collection === 'rfid_band_inventory' &&
-    !TICKETING_OR_ABOVE_ROLES.has(actor.role) &&
+    !BAND_INVENTORY_OR_ABOVE_ROLES.has(actor.role) &&
     !actor.isBoss
   ) {
     throw new D1AppError(
       403,
       'permission-denied',
-      'Forbidden: Ticketing Staff, Manager, or Super Admin role required for Band Stock.'
+      'Forbidden: Band Inventory Staff, Ticketing Staff, Manager, or Super Admin role required for Band Stock.'
     );
   }
   if (
     args.collection === 'rfid_wristbands' &&
+    !BAND_INVENTORY_OR_ABOVE_ROLES.has(actor.role) &&
     !TICKETING_OR_ABOVE_ROLES.has(actor.role) &&
     !COUNTER_OR_FIELD_ROLES.has(actor.role) &&
     !actor.isBoss
@@ -1484,7 +1486,7 @@ export async function d1UpsertDocument(
     throw new D1AppError(
       403,
       'permission-denied',
-      'Forbidden: Ticketing, Counter, or Field Staff role required to modify wristbands.'
+      'Forbidden: Band Inventory, Ticketing, Counter, or Field Staff role required to modify wristbands.'
     );
   }
 
@@ -1493,7 +1495,7 @@ export async function d1UpsertDocument(
       ? { ...existingData, ...(args.data || {}) }
       : { ...(args.data || {}) };
 
-  // 5. Bookings: enforce Reservation vs Ticketing vs Accounting boundaries
+  // 5. Bookings: enforce Reservation vs Ticketing / Band Inventory vs Accounting boundaries
   if (args.collection === 'bookings' && actor.authenticated && !actor.isManagerOrBoss) {
     const existingPay = String(existingData?.paymentStatus || 'pending').toLowerCase();
     const nextPay = String(nextData.paymentStatus || existingPay).toLowerCase();
@@ -1508,8 +1510,11 @@ export async function d1UpsertDocument(
         'Forbidden: Only Accounting, Manager, or Super Admin can mark bookings Paid.'
       );
     }
-    if (TICKETING_OR_ABOVE_ROLES.has(actor.role) && !RESERVATION_OR_ABOVE_ROLES.has(actor.role)) {
-      const allowedTicketingFields = new Set([
+    if (
+      (TICKETING_OR_ABOVE_ROLES.has(actor.role) || BAND_INVENTORY_OR_ABOVE_ROLES.has(actor.role)) &&
+      !RESERVATION_OR_ABOVE_ROLES.has(actor.role)
+    ) {
+      const allowedWristbandFields = new Set([
         'rfidUid',
         'wristbandStatus',
         'rfidConverted',
@@ -1531,11 +1536,11 @@ export async function d1UpsertDocument(
         'updatedAt',
       ]);
       const touchedKeys = Object.keys(args.data || {});
-      if (touchedKeys.some((k) => !allowedTicketingFields.has(k))) {
+      if (touchedKeys.some((k) => !allowedWristbandFields.has(k))) {
         throw new D1AppError(
           403,
           'permission-denied',
-          'Forbidden: Ticketing Staff can only update wristband fields on bookings.'
+          'Forbidden: Wristband staff can only update wristband status fields on bookings.'
         );
       }
     }
@@ -1558,11 +1563,11 @@ export async function d1DeleteDocument(
   }
 
   if (collection === 'rfid_band_inventory') {
-    if (!TICKETING_OR_ABOVE_ROLES.has(actor.role) && !actor.isBoss) {
+    if (!BAND_INVENTORY_OR_ABOVE_ROLES.has(actor.role) && !actor.isBoss) {
       throw new D1AppError(
         403,
         'permission-denied',
-        'Unauthorized: Ticketing, Manager, or Super Admin required to remove band stock.'
+        'Unauthorized: Band Inventory, Ticketing, Manager, or Super Admin required to remove band stock.'
       );
     }
   } else if (MANAGER_OR_BOSS_DELETE_COLLECTIONS.has(collection)) {
@@ -1753,3 +1758,313 @@ export async function d1DeductWristbandCoins(
     balanceAfter: newBalance,
   };
 }
+
+// =============================================================================
+// Public Sanitized Guest Kiosk Band Lookup (Single Band Only — Zero PII Leak)
+// =============================================================================
+
+function normalizeScanToken(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[:\-\s]/g, '');
+}
+
+function kioskTokensMatch(candidate: unknown, targetRaw: string, targetNorm: string): boolean {
+  if (!candidate) return false;
+  const s = String(candidate).trim().toUpperCase();
+  if (!s) return false;
+  if (s === targetRaw) return true;
+  const norm = normalizeScanToken(s);
+  return Boolean(norm && targetNorm && norm === targetNorm);
+}
+
+export async function d1KioskLookupBand(db: D1LikeDatabase, rawQuery: string) {
+  await ensureD1Schema(db);
+  const cleanRaw = String(rawQuery || '').trim().toUpperCase();
+  const cleanNorm = normalizeScanToken(cleanRaw);
+  if (!cleanRaw || cleanRaw.length < 2) {
+    return { found: false, reason: 'empty_query' };
+  }
+
+  const allBands = await rawListCollection(db, { collection: 'rfid_wristbands', limit: 800 });
+  // Prefer active/written bands over historical returned records if the same physical UID was reused
+  const sortedBands = [...allBands].sort((a: any, b: any) => {
+    const aActive = String(a?.status || '').toLowerCase() === 'active' ? 1 : 0;
+    const bActive = String(b?.status || '').toLowerCase() === 'active' ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    return String(b?.updatedAt || b?.createdAt || '').localeCompare(
+      String(a?.updatedAt || a?.createdAt || '')
+    );
+  });
+
+  let matchedBand: Record<string, any> | null =
+    sortedBands.find((b: any) => {
+      const candidates = [
+        b.id,
+        b.uid,
+        b.rfidUid,
+        b.physicalUid,
+        b.chipUid,
+        b.code,
+        b.bandCode,
+        b.bandBookingId,
+        b.gtCode,
+        b.bandNumber,
+        b.bookingId,
+        b.bookingCode,
+      ];
+      return candidates.some((c) => kioskTokensMatch(c, cleanRaw, cleanNorm));
+    }) || null;
+
+  // Check registered Band Stock inventory (settings/nfc_band_inventory) to map bandNumber <-> chipUid
+  let registeredBand: Record<string, any> | null = null;
+  const invDoc = await rawGetDocument(db, 'settings', 'nfc_band_inventory');
+  const invBands: any[] = Array.isArray(invDoc?.bands) ? invDoc.bands : [];
+  if (invBands.length > 0) {
+    registeredBand =
+      invBands.find((rb: any) =>
+        [rb.id, rb.uid, rb.chipUid, rb.physicalUid, rb.bandNumber, rb.label, rb.code].some((c) =>
+          kioskTokensMatch(c, cleanRaw, cleanNorm)
+        )
+      ) || null;
+
+    if (!matchedBand && registeredBand) {
+      const regKeys = [
+        registeredBand.uid,
+        registeredBand.chipUid,
+        registeredBand.physicalUid,
+        registeredBand.id,
+        registeredBand.bandNumber,
+      ].filter(Boolean);
+      matchedBand =
+        sortedBands.find((b: any) => {
+          const candidates = [b.id, b.uid, b.rfidUid, b.physicalUid, b.chipUid, b.code, b.bandNumber];
+          return regKeys.some((rk) => {
+            const rkRaw = String(rk).trim().toUpperCase();
+            const rkNorm = normalizeScanToken(rkRaw);
+            return candidates.some((c) => kioskTokensMatch(c, rkRaw, rkNorm));
+          });
+        }) || null;
+    }
+  }
+
+  let matchedBooking: Record<string, any> | null = null;
+  if (matchedBand?.bookingId) {
+    matchedBooking = await rawGetDocument(db, 'bookings', String(matchedBand.bookingId));
+  }
+
+  // Fallback: match directly by booking code/ID or booking's assigned rfidUid
+  if (!matchedBooking) {
+    const bookings = await rawListCollection(db, { collection: 'bookings', limit: 600 });
+    matchedBooking =
+      bookings.find((bk: any) => {
+        const directFields = [
+          bk.id,
+          bk.bookingCode,
+          bk.code,
+          bk.rfidUid,
+          bk.bandCode,
+          bk.bandBookingId,
+          bk.gtCode,
+        ];
+        if (directFields.some((c) => kioskTokensMatch(c, cleanRaw, cleanNorm))) return true;
+        const arrFields = [
+          ...(Array.isArray(bk.bandUids) ? bk.bandUids : []),
+          ...(Array.isArray(bk.wristbandUids) ? bk.wristbandUids : []),
+        ];
+        if (arrFields.some((c) => kioskTokensMatch(c, cleanRaw, cleanNorm))) return true;
+        if (Array.isArray(bk.nfcBands)) {
+          return bk.nfcBands.some((nb: any) =>
+            [nb?.uid, nb?.physicalUid, nb?.bandBookingId, nb?.code].some((c) =>
+              kioskTokensMatch(c, cleanRaw, cleanNorm)
+            )
+          );
+        }
+        return false;
+      }) || null;
+
+    if (matchedBooking && !matchedBand) {
+      matchedBand =
+        sortedBands.find(
+          (b: any) =>
+            b.bookingId === matchedBooking!.id ||
+            (matchedBooking!.bookingCode && b.bookingCode === matchedBooking!.bookingCode)
+        ) || null;
+    }
+  }
+
+  if (!matchedBand && !matchedBooking) {
+    if (registeredBand) {
+      return {
+        found: true,
+        bandStatus: 'ready_unassigned',
+        bandNumber: registeredBand.bandNumber || registeredBand.label || '',
+        guestName: 'Unassigned Wristband',
+        bookingCode: '',
+        tourTitle: 'No active booking linked to this wristband yet',
+        date: '',
+        pointsBalance: 0,
+        pointsValueIdr: 0,
+        items: [],
+      };
+    }
+    return { found: false, reason: 'not_found' };
+  }
+
+  // Build clean guest-facing entitlements list (redeemed vs unredeemed)
+  const rawEntitlements: any[] = Array.isArray(matchedBand?.entitlements)
+    ? matchedBand.entitlements
+    : [];
+
+  const items: Array<{
+    id: string;
+    label: string;
+    category: string;
+    categoryKey: string;
+    isRedeemed: boolean;
+    redeemedAt?: string;
+    source: 'package' | 'pos_addon';
+  }> = [];
+
+  for (const e of rawEntitlements) {
+    const name = String(e?.name || e?.label || '').trim();
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    const isPosAddon = e?.source === 'pos_addon';
+    const isDepart =
+      !isPosAddon &&
+      (lower.includes('bali - nusa penida') ||
+        lower.includes('bali-nusa penida') ||
+        lower.includes('bali → penida') ||
+        lower.includes('gate check in sanur'));
+    const isReturn =
+      !isPosAddon &&
+      (lower.includes('nusa penida - bali') ||
+        lower.includes('nusa penida-bali') ||
+        lower.includes('penida → bali') ||
+        lower.includes('gate check out'));
+
+    const entRedeemed = e?.active === false || String(e?.status || '').toLowerCase() === 'inactive' || String(e?.status || '').toLowerCase() === 'redeemed';
+    const isRedeemed = isDepart
+      ? entRedeemed || matchedBand?.fastboatDepartStatus === 'redeemed'
+      : isReturn
+      ? entRedeemed || matchedBand?.fastboatReturnStatus === 'redeemed'
+      : entRedeemed;
+
+    const qty = Number(e?.quantity || 1);
+    items.push({
+      id: String(e?.id || `${name}_${items.length}`),
+      label: qty > 1 ? `${name} (×${qty})` : name,
+      category: String(e?.category || (isDepart || isReturn ? 'Transport' : 'Activity')),
+      categoryKey: String(
+        e?.categoryKey ||
+          (isDepart || isReturn
+            ? 'boat'
+            : lower.includes('lunch') || lower.includes('meal') || lower.includes('food') || lower.includes('drink') || lower.includes('buffet')
+            ? 'fnb'
+            : lower.includes('snorkel') || lower.includes('jetski') || lower.includes('banana') || lower.includes('dive')
+            ? 'watersport'
+            : 'tour')
+      ),
+      isRedeemed,
+      redeemedAt:
+        e?.scannedAt ||
+        e?.redeemedAt ||
+        (isDepart
+          ? matchedBand?.fastboatDepartRedeemedAt
+          : isReturn
+          ? matchedBand?.fastboatReturnRedeemedAt
+          : undefined),
+      source: isPosAddon ? 'pos_addon' : 'package',
+    });
+  }
+
+  // If no entitlements array existed on the band, check category_products matching the tour
+  if (items.length === 0) {
+    const tourTitle = String(matchedBand?.tourTitle || matchedBooking?.tourTitle || '').trim();
+    const tourId = String(matchedBand?.tourId || matchedBooking?.tourId || '').trim();
+    if (tourId || tourTitle) {
+      const catProds = await rawListCollection(db, { collection: 'category_products', limit: 200 });
+      const prod = catProds.find(
+        (cp: any) =>
+          (tourId && cp.id === tourId) ||
+          (tourTitle && String(cp.name || '').trim().toLowerCase() === tourTitle.toLowerCase())
+      );
+      if (prod && Array.isArray(prod.includedItems) && prod.includedItems.length > 0) {
+        prod.includedItems.forEach((inc: any, idx: number) => {
+          items.push({
+            id: `${prod.id}_inc_${idx}`,
+            label: String(inc.label || ''),
+            category: String(inc.categoryKey || 'Activity'),
+            categoryKey: String(inc.categoryKey || 'tour'),
+            isRedeemed: false,
+            source: 'package',
+          });
+        });
+      }
+    }
+  }
+
+  const pointsBalance = Math.max(
+    0,
+    Number(
+      matchedBand?.coins ??
+        matchedBand?.balance ??
+        matchedBand?.pointsBalance ??
+        matchedBooking?.pointsBalance ??
+        0
+    ) || 0
+  );
+
+  const guestName = String(
+    matchedBand?.guestName ||
+      matchedBand?.customerName ||
+      matchedBooking?.customerName ||
+      matchedBooking?.guestName ||
+      'Guest'
+  ).trim();
+
+  const bookingCode = String(
+    matchedBand?.bandBookingId ||
+      matchedBand?.bookingCode ||
+      matchedBooking?.bookingCode ||
+      matchedBooking?.id ||
+      matchedBand?.bookingId ||
+      ''
+  ).trim();
+
+  const tourTitle = String(
+    matchedBand?.tourTitle ||
+      matchedBooking?.tourTitle ||
+      matchedBooking?.packageName ||
+      'Caspla Bali Experience'
+  ).trim();
+
+  const date = String(
+    matchedBand?.tourDate ||
+      matchedBand?.date ||
+      matchedBooking?.date ||
+      matchedBooking?.tourDate ||
+      ''
+  ).trim();
+
+  const bandStatus = String(
+    matchedBand?.status || (matchedBooking ? 'active' : 'ready_unassigned')
+  ).toLowerCase();
+
+  return {
+    found: true,
+    bandStatus,
+    bandNumber: String(matchedBand?.bandNumber || registeredBand?.bandNumber || ''),
+    guestName,
+    bookingCode,
+    tourTitle,
+    date,
+    guestsCount: Number(matchedBooking?.guests || matchedBooking?.adults || 1) || 1,
+    pointsBalance,
+    pointsValueIdr: Math.round(pointsBalance * 1000),
+    items,
+  };
+}
+
