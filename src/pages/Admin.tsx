@@ -196,7 +196,6 @@ import AIHubManager from '../components/Admin/AIHubManager';
 import InventoryManager from '../components/Admin/InventoryManager';
 import NfcWriteView from '../components/Admin/NfcWriteView';
 import NfcReadView from '../components/Admin/NfcReadView';
-import RedeemTopUpStation from '../components/Admin/RedeemTopUpStation';
 import NfcBandInventoryView from '../components/Admin/NfcBandInventoryView';
 import { StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
 import AdminSidebar from '../components/Admin/AdminSidebar';
@@ -232,7 +231,7 @@ import NfcScanActivityView from '../components/Admin/NfcScanActivityView';
 import SystemLogsView from '../components/Admin/SystemLogsView';
 import DatabaseBackupResetManager from '../components/Admin/DatabaseBackupResetManager';
 import AgentManagementHub from '../components/Admin/AgentManagementHub';
-import PosAndTopUpHub from '../components/Admin/PosAndTopUpHub';
+import UnifiedCounterStation from '../components/Admin/UnifiedCounterStation';
 import TransactionsHub from '../components/Admin/TransactionsHub';
 import InvoiceHub from '../components/Admin/InvoiceHub';
 import EnterpriseAccountingHub from '../components/Admin/EnterpriseAccounting/EnterpriseAccountingHub';
@@ -10784,16 +10783,12 @@ export default function Admin() {
             <KioskPlugin bookings={bookings} tours={tours} />
           )}
           {activeMenu === 'nfc-station' && (
-            <RedeemTopUpStation
+            <UnifiedCounterStation
               bookings={bookings}
               wristbands={wristbands}
               effectiveRole={effectiveRole}
-              onNavigateToWrite={(bookingId, uid) => {
-                if (uid) setNfcTargetPhysicalBandId(uid);
-                if (bookingId) setBookingAutoWriteId(bookingId);
-                setExpandedMenu('operations');
-                setActiveMenu('bookings');
-              }}
+              currentUserProfile={currentUserProfile}
+              initialView="redeem"
             />
           )}
           {activeMenu === 'nfc-write' &&
@@ -10903,10 +10898,12 @@ export default function Admin() {
             <RFIDPlugin bookings={bookings} />
           )}
           {activeMenu === 'plugin-pos' && (
-            <PosAndTopUpHub
-              effectiveRole={effectiveRole}
+            <UnifiedCounterStation
+              bookings={bookings}
               wristbands={wristbands}
+              effectiveRole={effectiveRole}
               currentUserProfile={currentUserProfile}
+              initialView="launcher"
               initialBandId={posPreselectedBandId}
               resetToken={posHubResetToken}
               onConsumeInitialBand={() => setPosPreselectedBandId('')}

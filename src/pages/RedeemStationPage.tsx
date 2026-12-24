@@ -7,7 +7,7 @@ import { useAuth } from '../lib/AuthContext';
 import { isStaffDashboardRole, normalizeRole } from '../lib/rbac';
 import { Booking } from '../types';
 import { StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
-import RedeemTopUpStation from '../components/Admin/RedeemTopUpStation';
+import UnifiedCounterStation from '../components/Admin/UnifiedCounterStation';
 
 export default function RedeemStationPage() {
   const { user, profile, loading } = useAuth();
@@ -63,13 +63,13 @@ export default function RedeemStationPage() {
   }, [isStaff]);
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
-      <header className="bg-white border-b border-[#EEF2F6] px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+    <div className="min-h-screen bg-[#F7F6F2] text-[#0F172A]">
+      <header className="bg-white border-b border-[#EBE9E2] px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
         <span className="text-sm font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0">
           Caspla Bali Station
         </span>
         <Link
-          to="/admin?menu=nfc-station"
+          to="/admin?menu=plugin-pos"
           className="text-xs font-semibold text-[#475569] hover:text-[#0F172A] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
@@ -77,20 +77,20 @@ export default function RedeemStationPage() {
         </Link>
       </header>
 
-      <main className="px-4 py-6 sm:py-10">
+      <main className="max-w-6xl mx-auto px-4 py-6">
         {loading ? (
-          <div className="max-w-md mx-auto bg-white rounded-2xl border border-[#EEF2F6] p-8 text-center text-xs text-[#64748B]">
+          <div className="max-w-md mx-auto bg-white rounded-2xl border border-[#EBE9E2] p-8 text-center text-xs text-[#64748B]">
             Loading station...
           </div>
         ) : !isStaff ? (
-          <div className="max-w-md mx-auto bg-white rounded-2xl border border-[#EEF2F6] p-8 text-center space-y-4">
+          <div className="max-w-md mx-auto bg-white rounded-2xl border border-[#EBE9E2] p-8 text-center space-y-4">
             <div className="h-12 w-12 rounded-2xl bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center mx-auto">
               <Lock className="h-5 w-5" />
             </div>
             <div className="space-y-1">
               <h1 className="text-base font-bold text-[#0F172A]">Staff Sign-In Required</h1>
               <p className="text-xs text-[#64748B]">
-                Sign in with an authorized Caspla Bali staff account to operate the Redeem &amp; Top-Up Station.
+                Sign in with an authorized Caspla Bali staff account to operate POS, Top Up, and Redeem.
               </p>
             </div>
             <Link
@@ -101,11 +101,12 @@ export default function RedeemStationPage() {
             </Link>
           </div>
         ) : (
-          <RedeemTopUpStation
+          <UnifiedCounterStation
             bookings={bookings}
             wristbands={wristbands}
             effectiveRole={effectiveRole}
-            standalone
+            currentUserProfile={profile}
+            initialView="launcher"
           />
         )}
       </main>
