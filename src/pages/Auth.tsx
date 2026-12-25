@@ -303,20 +303,12 @@ export default function Auth() {
         {/* Right Sign-In Column */}
         <section className="lg:col-span-6 xl:col-span-6 flex flex-col items-center justify-center px-4 sm:px-8 py-10">
           {/* Brand Logo */}
-          <div className="mb-6 text-center">
-            {settings?.logoURL ? (
-              <img
-                src={settings.logoURL}
-                alt={brandParts.full}
-                referrerPolicy="no-referrer"
-                className="h-12 w-auto object-contain mx-auto"
-              />
-            ) : (
-              <div className="text-2xl font-bold tracking-tight text-[#0F172A]">
-                {brandParts.first}{' '}
-                <span className="text-[#0F766E]">{brandParts.rest}</span>
-              </div>
-            )}
+          <div className="mb-7 text-center">
+            <img
+              src="/assets/aistudio/caspla-website-logo_cf2bd520.png"
+              alt={brandParts.full}
+              className="h-11 sm:h-12 w-auto max-w-[280px] object-contain mx-auto"
+            />
           </div>
 
           <div className="w-full max-w-[420px] bg-white rounded-2xl border border-[#E2E8F0] shadow-xs p-6 sm:p-8">

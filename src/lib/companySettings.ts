@@ -34,7 +34,7 @@ export const DEFAULT_COMPANY_PROFILE: CompanyProfileSettings = {
   companyLegalName: DEFAULT_ACCOUNTING_SETTINGS.companyName || 'PT Caspla Bali Group',
   siteName: 'Caspla Bali Group',
   companyTagline: 'Fastboat, Beach Club, Watersport & Nusa Penida Tours',
-  logoURL: '/assets/aistudio/IMG_6607_382aab8b.png',
+  logoURL: '/assets/aistudio/caspla-website-logo_cf2bd520.png',
   invoiceLogoURL: '',
   taxId: DEFAULT_ACCOUNTING_SETTINGS.npwp || '01.234.567.8-901.000',
   officeAddress: DEFAULT_ACCOUNTING_SETTINGS.address || 'Jl. Pantai Matahari Terbit, Sanur, Denpasar, Bali 80227',
@@ -68,8 +68,14 @@ export function normalizeCompanySettings(raw?: Record<string, any> | null): Comp
     companyLegalName: String(raw.companyLegalName ?? DEFAULT_COMPANY_PROFILE.companyLegalName),
     siteName: String(raw.siteName ?? DEFAULT_COMPANY_PROFILE.siteName),
     companyTagline: String(raw.companyTagline ?? DEFAULT_COMPANY_PROFILE.companyTagline),
-    logoURL: String(raw.logoURL ?? DEFAULT_COMPANY_PROFILE.logoURL),
-    invoiceLogoURL: String(raw.invoiceLogoURL ?? ''),
+    logoURL:
+      !raw.logoURL || String(raw.logoURL).includes('IMG_6607_382aab8b')
+        ? DEFAULT_COMPANY_PROFILE.logoURL
+        : String(raw.logoURL),
+    invoiceLogoURL:
+      raw.invoiceLogoURL && !String(raw.invoiceLogoURL).includes('IMG_6607_382aab8b')
+        ? String(raw.invoiceLogoURL)
+        : '',
     taxId: String(raw.taxId ?? DEFAULT_COMPANY_PROFILE.taxId),
     officeAddress: String(raw.officeAddress ?? DEFAULT_COMPANY_PROFILE.officeAddress),
     companyCity: String(raw.companyCity ?? DEFAULT_COMPANY_PROFILE.companyCity),

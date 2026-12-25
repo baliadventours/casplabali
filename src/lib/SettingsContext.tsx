@@ -18,7 +18,7 @@ const defaultSettings: SiteSettings = {
   supportEmail: 'baliadventours@gmail.com',
   supportPhone: '+62 812-3456-7890',
   whatsappNumber: '+62 812-3456-7890',
-  logoURL: '/assets/aistudio/IMG_6607_382aab8b.png',
+  logoURL: '/assets/aistudio/caspla-website-logo_cf2bd520.png',
   faviconURL: '',
   heroImage: '',
   heroImages: [],
@@ -49,7 +49,12 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     // Listen for settings
     const unsubscribeSettings = onSnapshot(docRef, (snapshot) => {
       if (snapshot.exists()) {
-        const data = snapshot.data() as SiteSettings;
+        const raw = snapshot.data() as SiteSettings;
+        const normalizedLogo =
+          !raw.logoURL || raw.logoURL.includes('IMG_6607_382aab8b')
+            ? defaultSettings.logoURL
+            : raw.logoURL;
+        const data: SiteSettings = { ...raw, logoURL: normalizedLogo };
         setSettings(data);
         applySettings(data);
       } else {
