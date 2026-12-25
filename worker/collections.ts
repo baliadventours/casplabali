@@ -17,6 +17,7 @@ export const APP_COLLECTIONS = [
   'caspla_nfc_transactions',
   'pos_items',
   'pos_orders',
+  'pos_shifts',
   'restaurant_menus',
   'ingredients',
 

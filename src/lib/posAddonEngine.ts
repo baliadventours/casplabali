@@ -8,6 +8,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import { d1Request, emitD1Mutation, isD1BackendEnabled } from './d1Client';
 import {
   CATEGORY_MODULE_BY_KEY,
   CategoryModuleKey,
@@ -225,6 +226,45 @@ export function resolveAgentOnSiteCommissionPct(
   return Math.max(0, Math.min(100, Number(agent.defaultOnSiteCommissionPct || 0)));
 }
 
+export async function d1PosAtomicCommitClient(payload: {
+  mode: 'checkout' | 'topup' | 'redeem';
+  bandDocId: string;
+  pointsDelta?: number;
+  bandPatch?: Record<string, any>;
+  appendEntitlements?: any[];
+  prependHistory?: Record<string, any> | null;
+  prependPurchases?: any[];
+  redeemedEntitlementId?: string;
+  extraWrites?: Array<{
+    collection: string;
+    docId: string;
+    data: Record<string, any>;
+  }>;
+}): Promise<{
+  success: boolean;
+  bandDocId: string;
+  livePointsBefore: number;
+  pointsBalanceAfter: number;
+  walletBalanceAfter: number;
+  writtenCollections: string[];
+}> {
+  const res = await d1Request<{
+    success: boolean;
+    bandDocId: string;
+    livePointsBefore: number;
+    pointsBalanceAfter: number;
+    walletBalanceAfter: number;
+    writtenCollections: string[];
+  }>('/api/pos/atomic-commit', {
+    method: 'POST',
+    body: payload,
+  });
+  for (const col of res.writtenCollections || ['rfid_wristbands']) {
+    emitD1Mutation(col, col === 'rfid_wristbands' ? payload.bandDocId : undefined);
+  }
+  return res;
+}
+
 /**
  * Executes an On-Site POS Add-On purchase linked to an active guest wristband (ZERO physical chip rewrite):
  * 1. When paymentTender === 'band_points' (default): verifies live wristband balance and deducts Points atomically.
@@ -331,33 +371,8 @@ export async function executePointsOnlyAddonCheckout(params: {
   }> = [];
   let remainingPointsAfter = 0;
 
-  // 1. Single Atomic Transaction: Deduct Band Points (if Band Points tender) + Append Per-Unit Entitlements
-  const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(bandRef);
-    if (!snap.exists()) throw new Error('Wristband record not found.');
-    const data = snap.data() as any;
-    const liveCoins = getBandCoinBalance({ id: snap.id, ...data });
-
-    if (isBandPoints && (liveCoins < totalPoints || totalPoints <= 0)) {
-      const err: any = new Error(
-        `INSUFFICIENT_POINTS: Needs ${totalPoints.toLocaleString()} Pts, band has ${liveCoins.toLocaleString()} Pts. Transaction cancelled automatically.`
-      );
-      err.code = 'INSUFFICIENT_POINTS';
-      err.requiredPoints = totalPoints;
-      err.availablePoints = liveCoins;
-      throw err;
-    }
-
-    const nextCoins = isBandPoints ? Math.max(0, liveCoins - totalPoints) : liveCoins;
-    remainingPointsAfter = nextCoins;
-    const nextWalletIdr = nextCoins * NFC_COIN_VALUE_IDR;
-
-    const existingEnts: RfidEntitlementItem[] = Array.isArray(data.entitlements)
-      ? [...data.entitlements]
-      : [];
-
-    let seqCursor = existingEnts.length;
+  const buildEntitlements = (startSeq: number) => {
+    let seqCursor = startSeq;
     const newlyAppendedEnts: RfidEntitlementItem[] = [];
     createdEntitlements.length = 0;
 
@@ -421,181 +436,111 @@ export async function executePointsOnlyAddonCheckout(params: {
         newlyAppendedEnts.push(ent);
       }
     });
+    return newlyAppendedEnts;
+  };
 
-    const prevHistory = Array.isArray(data.bandHistory) ? data.bandHistory : [];
-    const historyEntry = {
-      id: `pos_pts_${Date.now()}`,
-      timestamp: nowIso,
-      bandDocId: attachedBand.id,
-      bandBookingId,
-      bandSuffix: attachedBand.bandSuffix || 'A1',
-      uid: attachedBand.uid,
-      bookingId: attachedBand.bookingId || refCode,
-      slotIndex: Number(attachedBand.slotIndex || 1),
-      slotLabel: attachedBand.slotLabel || 'Guest #1',
-      actionType: 'POINTS_PURCHASE' as const,
-      title: instantRedeem ? `POS Instant Redeem: ${summaryTitle}` : `POS Add-On: ${summaryTitle}`,
-      details: `${stationLabel || 'Counter POS'} (${refCode}) · ${paymentMethodLabel} · ${totalUnits} ticket${totalUnits > 1 ? 's' : ''} ${
-        instantRedeem ? 'delivered & redeemed immediately' : 'added to band (no rewrite needed)'
-      }`,
-      pointsDelta: isBandPoints ? -totalPoints : 0,
-      balanceAfter: nextCoins,
-      staffName: operatorEmail,
-    };
-
-    const prevPurchases = Array.isArray(data.purchases) ? data.purchases : [];
-    const newPurchases = computedItems.map((line, i) => ({
-      id: `${refCode}_${i + 1}`,
-      itemId: line.docId,
-      name: `${line.name}${line.qty > 1 ? ` ×${line.qty}` : ''}`,
-      category: CATEGORY_MODULE_BY_KEY[line.categoryKey]?.label || line.categoryKey,
-      pointsCost: isBandPoints ? line.unitPoints * line.qty : 0,
-      priceIdr: line.subtotal,
-      paymentMethod: paymentMethodLabel,
-      purchasedAt: nowIso,
-      staffName: operatorEmail,
-    }));
-
-    const summaryTag = isBandPoints ? `-${totalPoints} Pts` : paymentMethodLabel;
-    const bandUpdates: Record<string, any> = {
-      pointsBalance: nextCoins,
-      walletBalance: nextWalletIdr,
-      balance: nextCoins,
-      entitlements: [...existingEnts, ...newlyAppendedEnts],
-      purchases: [...newPurchases, ...prevPurchases].slice(0, 60),
-      bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
-      ...(instantRedeem ? {} : { redeemed: false }),
-      lastActionAt: nowIso,
-      lastActionSummary: instantRedeem
-        ? `POS Delivered & Redeemed: ${summaryTitle} (${summaryTag})`
-        : `POS Add-On: ${summaryTitle} (${summaryTag} · Ready to Redeem)`,
-      updatedAt: serverTimestamp(),
-    };
-
-    // Persist resolved agent attribution onto wristband if not already stored
-    if (agent && !data.agentId) {
-      bandUpdates.agentId = agent.agentId;
-      bandUpdates.agentName = agent.agentName;
-    }
-
-    tx.update(bandRef, bandUpdates);
-  });
-
-  const createdEntitlementIds = createdEntitlements.map((e) => e.entId);
-
-  // 2. Write POS Order record (immediately reflects completed status when instantRedeem is true)
-  const hasAgentComm = Boolean(agent) && totalCommissionIDR > 0;
-  await setDoc(orderDocRef, {
-    orderRef: refCode,
-    customerName: resolvedGuest,
+  const newPurchases = computedItems.map((line, i) => ({
+    id: `${refCode}_${i + 1}`,
+    itemId: line.docId,
+    name: `${line.name}${line.qty > 1 ? ` ×${line.qty}` : ''}`,
+    category: CATEGORY_MODULE_BY_KEY[line.categoryKey]?.label || line.categoryKey,
+    pointsCost: isBandPoints ? line.unitPoints * line.qty : 0,
+    priceIdr: line.subtotal,
     paymentMethod: paymentMethodLabel,
-    paymentTender,
-    pricingMode: 'PUBLISHED_COMMISSION_ONLY',
-    instantRedeemed: Boolean(instantRedeem),
-    bandDocId: attachedBand.id,
-    bandUid: attachedBand.uid || '',
-    bandCode,
-    bandBookingId,
-    bookingId: attachedBand.bookingId || '',
-    items: computedItems.map((l) => ({
-      productId: l.productId,
-      docId: l.docId,
-      name: l.name,
-      categoryKey: l.categoryKey,
-      divisionCode: l.divisionCode,
-      qty: l.qty,
-      unitPrice: l.unitPrice,
-      unitPoints: l.unitPoints,
-      subtotal: l.subtotal,
-      commissionPct: l.commissionPct,
-      commissionIDR: l.commissionIDR,
-    })),
-    entitlementIds: createdEntitlementIds,
-    totalItems: totalUnits,
-    totalUnits,
-    redeemedUnits: instantRedeem ? totalUnits : 0,
-    totalAmount: totalAmountIdr,
-    totalPoints: pointsCharged,
-    recognizedRevenueIDR: instantRedeem ? totalAmountIdr : 0,
-    revenueStatus: instantRedeem ? 'redeemed' : 'unearned',
-    status: instantRedeem ? 'completed' : 'pending_redeem',
-    ...(instantRedeem
-      ? { lastRedeemedAt: nowIso, lastRedeemedBy: operatorEmail }
-      : {}),
-    ...(agent
-      ? {
-          agentId: agent.agentId,
-          agentName: agent.agentName,
-          totalCommissionIDR,
-          recognizedCommissionIDR: instantRedeem ? totalCommissionIDR : 0,
-          commissionStatus: !hasAgentComm
-            ? 'none'
-            : instantRedeem
-            ? 'payable'
-            : 'pending_redeem',
-        }
-      : {
-          agentId: null,
-          agentName: null,
-          totalCommissionIDR: 0,
-          recognizedCommissionIDR: 0,
-          commissionStatus: 'none',
-        }),
-    cashierEmail: operatorEmail,
-    stationLabel: stationLabel || 'Counter POS',
-    createdAt: nowIso,
-    serverCreatedAt: serverTimestamp(),
-  });
+    purchasedAt: nowIso,
+    staffName: operatorEmail,
+  }));
 
-  // 3, 4 & 5. Fire secondary audit logs, deferred liability journals & instant-redeem recognition
-  // in parallel background so POS checkout responds immediately (<500ms) after atomic band + order commit.
+  const summaryTag = isBandPoints ? `-${totalPoints} Pts` : paymentMethodLabel;
   const tenderLogSummary = isBandPoints ? `-${totalPoints} Pts` : paymentMethodLabel;
-  const backgroundTasks: Array<Promise<unknown>> = [
-    addDoc(collection(db, 'rfid_logs'), {
-      uid: attachedBand.uid,
-      bandDocId: attachedBand.id,
-      bandBookingId,
-      bandCode,
-      bookingId: attachedBand.bookingId || refCode,
-      guestName: resolvedGuest,
-      action: instantRedeem
-        ? `POS Instant Redeem: ${summaryTitle} (${tenderLogSummary})`
-        : `POS Add-On: ${summaryTitle} (${tenderLogSummary} · Added to Band)`,
-      location: stationLabel || 'Counter POS',
-      timestamp: nowIso,
-      amount: isBandPoints ? -totalPoints : 0,
-      amountIdr: totalAmountIdr,
-      status: 'success',
-      category: primaryItem.categoryKey,
-      operatorEmail,
-    }).catch(() => {}),
-    addDoc(collection(db, 'nfc_transactions'), {
-      refCode,
-      type: 'PURCHASE_ADDON',
-      uid: attachedBand.uid,
-      bandDocId: attachedBand.id,
-      bandCode,
-      bookingId: attachedBand.bookingId || '',
-      guestName: resolvedGuest,
-      pointsDelta: isBandPoints ? -totalPoints : 0,
-      amountIdr: totalAmountIdr,
-      balanceAfter: remainingPointsAfter,
+  const hasAgentComm = Boolean(agent) && totalCommissionIDR > 0;
+  const historyBase = {
+    id: `pos_pts_${Date.now()}`,
+    timestamp: nowIso,
+    bandDocId: attachedBand.id,
+    bandBookingId,
+    bandSuffix: attachedBand.bandSuffix || 'A1',
+    uid: attachedBand.uid,
+    bookingId: attachedBand.bookingId || refCode,
+    slotIndex: Number(attachedBand.slotIndex || 1),
+    slotLabel: attachedBand.slotLabel || 'Guest #1',
+    actionType: 'POINTS_PURCHASE' as const,
+    title: instantRedeem ? `POS Instant Redeem: ${summaryTitle}` : `POS Add-On: ${summaryTitle}`,
+    details: `${stationLabel || 'Counter POS'} (${refCode}) · ${paymentMethodLabel} · ${totalUnits} ticket${totalUnits > 1 ? 's' : ''} ${
+      instantRedeem ? 'delivered & redeemed immediately' : 'added to band (no rewrite needed)'
+    }`,
+    pointsDelta: isBandPoints ? -totalPoints : 0,
+    staffName: operatorEmail,
+  };
+
+  let createdEntitlementIds: string[] = [];
+
+  if (isD1BackendEnabled()) {
+    // FAST PATH: Single-call atomic D1 batch (~40ms) — verifies balance server-side & writes band + order + logs + journal together
+    const startSeq = Array.isArray(attachedBand.entitlements) ? attachedBand.entitlements.length : 0;
+    const newlyAppendedEnts = buildEntitlements(startSeq);
+    createdEntitlementIds = createdEntitlements.map((e) => e.entId);
+
+    const orderPayload: Record<string, any> = {
+      id: orderId,
+      orderRef: refCode,
+      customerName: resolvedGuest,
       paymentMethod: paymentMethodLabel,
       paymentTender,
+      pricingMode: 'PUBLISHED_COMMISSION_ONLY',
       instantRedeemed: Boolean(instantRedeem),
-      agentId: agent?.agentId || null,
-      agentName: agent?.agentName || null,
-      pendingCommissionIDR: totalCommissionIDR,
-      operatorEmail,
+      bandDocId: attachedBand.id,
+      bandUid: attachedBand.uid || '',
+      bandCode,
+      bandBookingId,
+      bookingId: attachedBand.bookingId || '',
+      items: computedItems.map((l) => ({
+        productId: l.productId,
+        docId: l.docId,
+        name: l.name,
+        categoryKey: l.categoryKey,
+        divisionCode: l.divisionCode,
+        qty: l.qty,
+        unitPrice: l.unitPrice,
+        unitPoints: l.unitPoints,
+        subtotal: l.subtotal,
+        commissionPct: l.commissionPct,
+        commissionIDR: l.commissionIDR,
+      })),
+      entitlementIds: createdEntitlementIds,
+      totalItems: totalUnits,
+      totalUnits,
+      redeemedUnits: instantRedeem ? totalUnits : 0,
+      totalAmount: totalAmountIdr,
+      totalPoints: pointsCharged,
+      recognizedRevenueIDR: instantRedeem ? totalAmountIdr : 0,
+      revenueStatus: instantRedeem ? 'redeemed' : 'unearned',
+      status: instantRedeem ? 'completed' : 'pending_redeem',
+      ...(instantRedeem ? { lastRedeemedAt: nowIso, lastRedeemedBy: operatorEmail } : {}),
+      ...(agent
+        ? {
+            agentId: agent.agentId,
+            agentName: agent.agentName,
+            totalCommissionIDR,
+            recognizedCommissionIDR: instantRedeem ? totalCommissionIDR : 0,
+            commissionStatus: !hasAgentComm
+              ? 'none'
+              : instantRedeem
+              ? 'payable'
+              : 'pending_redeem',
+          }
+        : {
+            agentId: null,
+            agentName: null,
+            totalCommissionIDR: 0,
+            recognizedCommissionIDR: 0,
+            commissionStatus: 'none',
+          }),
+      cashierEmail: operatorEmail,
+      stationLabel: stationLabel || 'Counter POS',
       createdAt: nowIso,
-      serverCreatedAt: serverTimestamp(),
-    }).catch(() => {}),
-  ];
+    };
 
-  if (totalAmountIdr > 0) {
-    const erpDebitAccount = isBandPoints
-      ? { id: '2-00-02', name: 'Liabilitas Point Gelang NFC' }
-      : { id: '1-00-01', name: 'Kas & Bank Operasional' };
     const entDebitAccount = isBandPoints
       ? { code: '2-00-02', name: 'Deposit Gelang NFC Tamu (Unearned Points)' }
       : paymentTender === 'cash'
@@ -605,94 +550,448 @@ export async function executePointsOnlyAddonCheckout(params: {
       ? `Potong point ${bandCode} (-${totalPoints} Pts) · ${refCode}`
       : `Pembayaran langsung ${paymentMethodLabel} (${bandCode}) · ${refCode}`;
 
-    backgroundTasks.push(
-      postDoubleEntryJournal({
-        journalId: `jrn_pos_unearned_${refCode}`,
-        journalDate: todayStr,
-        sourceType: 'POS_SALE',
-        sourceId: orderId,
-        description: `POS Add-On Unearned (${refCode}): ${summaryTitle} · ${resolvedGuest} (${paymentMethodLabel})`,
-        lines: [
-          {
-            accountId: erpDebitAccount.id,
-            accountName: erpDebitAccount.name,
-            divisionCode: '00',
-            debit: totalAmountIdr,
-            credit: 0,
-            memo: debitMemo,
-          },
-          {
-            accountId: '2-00-01',
-            accountName: 'Pendapatan Diterima di Muka (Unearned)',
-            divisionCode: '00',
-            debit: 0,
-            credit: totalAmountIdr,
-            memo: `Unearned POS Add-On · ${summaryTitle}`,
-          },
-        ],
-      }).catch(() => {}),
-      setDoc(doc(db, 'accounting_journals', `jv_pos_unearned_${refCode}`), {
-        entryNo: `JV-${refCode}`,
-        date: todayStr,
-        reference: refCode,
-        description: `POS Add-On Unearned · ${summaryTitle} (${resolvedGuest}) — ${paymentMethodLabel}`,
-        source: 'POS_UNEARNED',
-        status: 'posted',
-        totalDebit: totalAmountIdr,
-        totalCredit: totalAmountIdr,
-        lines: [
-          {
-            accountCode: entDebitAccount.code,
-            accountName: entDebitAccount.name,
-            divisionCode: '00',
-            debit: totalAmountIdr,
-            credit: 0,
-            memo: debitMemo,
-          },
-          {
-            accountCode: '2-00-05',
-            accountName: 'Pendapatan Diterima di Muka (Unearned Package & POS)',
-            divisionCode: '00',
-            debit: 0,
-            credit: totalAmountIdr,
-            memo: `Deferred POS Add-On · ${summaryTitle}`,
-          },
-        ],
-        createdBy: operatorEmail,
-        createdAt: serverTimestamp(),
-      }).catch(() => {})
-    );
-  }
-
-  if (instantRedeem) {
-    createdEntitlements.forEach((ent) => {
-      backgroundTasks.push(
-        recognizeItemRedemptionFinalRevenue({
+    const extraWrites: Array<{ collection: string; docId: string; data: Record<string, any> }> = [
+      { collection: 'pos_orders', docId: orderId, data: orderPayload },
+      {
+        collection: 'rfid_logs',
+        docId: `log_${refCode}_${Date.now()}`,
+        data: {
+          uid: attachedBand.uid,
           bandDocId: attachedBand.id,
-          bandUid: attachedBand.uid || bandCode,
+          bandBookingId,
           bandCode,
-          guestName: resolvedGuest,
           bookingId: attachedBand.bookingId || refCode,
-          entitlementId: ent.entId,
-          itemName: ent.itemName,
-          categoryKey: ent.categoryKey,
-          divisionCode: ent.divisionCode,
-          allocatedRevenueIDR: ent.allocatedRevenueIDR,
-          source: 'pos_addon',
-          posOrderId: orderId,
-          posOrderRef: refCode,
-          agentId: agent?.agentId,
-          agentName: agent?.agentName,
-          commissionPct: ent.commissionPct,
-          allocatedCommissionIDR: ent.allocatedCommissionIDR,
-          staffEmail: operatorEmail,
-          skipOrderProgressUpdate: true,
+          guestName: resolvedGuest,
+          action: instantRedeem
+            ? `POS Instant Redeem: ${summaryTitle} (${tenderLogSummary})`
+            : `POS Add-On: ${summaryTitle} (${tenderLogSummary} · Added to Band)`,
+          location: stationLabel || 'Counter POS',
+          timestamp: nowIso,
+          amount: isBandPoints ? -totalPoints : 0,
+          amountIdr: totalAmountIdr,
+          status: 'success',
+          category: primaryItem.categoryKey,
+          operatorEmail,
+        },
+      },
+      {
+        collection: 'nfc_transactions',
+        docId: `ntx_${refCode}_${Date.now()}`,
+        data: {
+          refCode,
+          type: 'PURCHASE_ADDON',
+          uid: attachedBand.uid,
+          bandDocId: attachedBand.id,
+          bandCode,
+          bookingId: attachedBand.bookingId || '',
+          guestName: resolvedGuest,
+          pointsDelta: isBandPoints ? -totalPoints : 0,
+          amountIdr: totalAmountIdr,
+          paymentMethod: paymentMethodLabel,
+          paymentTender,
+          instantRedeemed: Boolean(instantRedeem),
+          agentId: agent?.agentId || null,
+          agentName: agent?.agentName || null,
+          pendingCommissionIDR: totalCommissionIDR,
+          operatorEmail,
+          createdAt: nowIso,
+        },
+      },
+    ];
+
+    if (totalAmountIdr > 0) {
+      extraWrites.push({
+        collection: 'accounting_journals',
+        docId: `jv_pos_unearned_${refCode}`,
+        data: {
+          entryNo: `JV-${refCode}`,
+          date: todayStr,
+          reference: refCode,
+          description: `POS Add-On Unearned · ${summaryTitle} (${resolvedGuest}) — ${paymentMethodLabel}`,
+          source: 'POS_UNEARNED',
+          status: 'posted',
+          totalDebit: totalAmountIdr,
+          totalCredit: totalAmountIdr,
+          lines: [
+            {
+              accountCode: entDebitAccount.code,
+              accountName: entDebitAccount.name,
+              divisionCode: '00',
+              debit: totalAmountIdr,
+              credit: 0,
+              memo: debitMemo,
+            },
+            {
+              accountCode: '2-00-05',
+              accountName: 'Pendapatan Diterima di Muka (Unearned Package & POS)',
+              divisionCode: '00',
+              debit: 0,
+              credit: totalAmountIdr,
+              memo: `Deferred POS Add-On · ${summaryTitle}`,
+            },
+          ],
+          createdBy: operatorEmail,
+          createdAt: nowIso,
+        },
+      });
+    }
+
+    try {
+      const commitRes = await d1PosAtomicCommitClient({
+        mode: 'checkout',
+        bandDocId: attachedBand.id,
+        pointsDelta: isBandPoints ? -totalPoints : 0,
+        bandPatch: {
+          ...(instantRedeem ? {} : { redeemed: false }),
+          lastActionAt: nowIso,
+          lastActionSummary: instantRedeem
+            ? `POS Delivered & Redeemed: ${summaryTitle} (${summaryTag})`
+            : `POS Add-On: ${summaryTitle} (${summaryTag} · Ready to Redeem)`,
+          ...(agent && !attachedBand.agentId
+            ? { agentId: agent.agentId, agentName: agent.agentName }
+            : {}),
+        },
+        appendEntitlements: newlyAppendedEnts,
+        prependHistory: historyBase,
+        prependPurchases: newPurchases,
+        extraWrites,
+      });
+      remainingPointsAfter = commitRes.pointsBalanceAfter;
+    } catch (err: any) {
+      if (
+        err?.code === 'INSUFFICIENT_POINTS' ||
+        err?.status === 409 ||
+        String(err?.message || '').includes('INSUFFICIENT_POINTS')
+      ) {
+        const typedErr: any = new Error(err?.message || 'INSUFFICIENT_POINTS');
+        typedErr.code = 'INSUFFICIENT_POINTS';
+        typedErr.requiredPoints = totalPoints;
+        throw typedErr;
+      }
+      throw err;
+    }
+
+    // Optional ERP ledger & instant-redeem final revenue sync in background (non-blocking)
+    const bgTasks: Array<Promise<unknown>> = [];
+    if (totalAmountIdr > 0) {
+      const erpDebitAccount = isBandPoints
+        ? { id: '2-00-02', name: 'Liabilitas Point Gelang NFC' }
+        : { id: '1-00-01', name: 'Kas & Bank Operasional' };
+      bgTasks.push(
+        postDoubleEntryJournal({
+          journalId: `jrn_pos_unearned_${refCode}`,
+          journalDate: todayStr,
+          sourceType: 'POS_SALE',
+          sourceId: orderId,
+          description: `POS Add-On Unearned (${refCode}): ${summaryTitle} · ${resolvedGuest} (${paymentMethodLabel})`,
+          lines: [
+            {
+              accountId: erpDebitAccount.id,
+              accountName: erpDebitAccount.name,
+              divisionCode: '00',
+              debit: totalAmountIdr,
+              credit: 0,
+              memo: debitMemo,
+            },
+            {
+              accountId: '2-00-01',
+              accountName: 'Pendapatan Diterima di Muka (Unearned)',
+              divisionCode: '00',
+              debit: 0,
+              credit: totalAmountIdr,
+              memo: `Unearned POS Add-On · ${summaryTitle}`,
+            },
+          ],
         }).catch(() => {})
       );
-    });
-  }
+    }
+    if (instantRedeem) {
+      createdEntitlements.forEach((ent) => {
+        bgTasks.push(
+          recognizeItemRedemptionFinalRevenue({
+            bandDocId: attachedBand.id,
+            bandUid: attachedBand.uid || bandCode,
+            bandCode,
+            guestName: resolvedGuest,
+            bookingId: attachedBand.bookingId || refCode,
+            entitlementId: ent.entId,
+            itemName: ent.itemName,
+            categoryKey: ent.categoryKey,
+            divisionCode: ent.divisionCode,
+            allocatedRevenueIDR: ent.allocatedRevenueIDR,
+            source: 'pos_addon',
+            posOrderId: orderId,
+            posOrderRef: refCode,
+            agentId: agent?.agentId,
+            agentName: agent?.agentName,
+            commissionPct: ent.commissionPct,
+            allocatedCommissionIDR: ent.allocatedCommissionIDR,
+            staffEmail: operatorEmail,
+            skipOrderProgressUpdate: true,
+          }).catch(() => {})
+        );
+      });
+    }
+    if (bgTasks.length > 0) void Promise.allSettled(bgTasks);
+  } else {
+    // FIRESTORE FALLBACK PATH: Atomic Transaction + Order Write + Parallel Background Logs
+    const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(bandRef);
+      if (!snap.exists()) throw new Error('Wristband record not found.');
+      const data = snap.data() as any;
+      const liveCoins = getBandCoinBalance({ id: snap.id, ...data });
 
-  void Promise.allSettled(backgroundTasks);
+      if (isBandPoints && (liveCoins < totalPoints || totalPoints <= 0)) {
+        const err: any = new Error(
+          `INSUFFICIENT_POINTS: Needs ${totalPoints.toLocaleString()} Pts, band has ${liveCoins.toLocaleString()} Pts. Transaction cancelled automatically.`
+        );
+        err.code = 'INSUFFICIENT_POINTS';
+        err.requiredPoints = totalPoints;
+        err.availablePoints = liveCoins;
+        throw err;
+      }
+
+      const nextCoins = isBandPoints ? Math.max(0, liveCoins - totalPoints) : liveCoins;
+      remainingPointsAfter = nextCoins;
+      const nextWalletIdr = nextCoins * NFC_COIN_VALUE_IDR;
+
+      const existingEnts: RfidEntitlementItem[] = Array.isArray(data.entitlements)
+        ? [...data.entitlements]
+        : [];
+      const newlyAppendedEnts = buildEntitlements(existingEnts.length);
+      const prevHistory = Array.isArray(data.bandHistory) ? data.bandHistory : [];
+      const prevPurchases = Array.isArray(data.purchases) ? data.purchases : [];
+
+      const bandUpdates: Record<string, any> = {
+        pointsBalance: nextCoins,
+        walletBalance: nextWalletIdr,
+        balance: nextCoins,
+        entitlements: [...existingEnts, ...newlyAppendedEnts],
+        purchases: [...newPurchases, ...prevPurchases].slice(0, 60),
+        bandHistory: [{ ...historyBase, balanceAfter: nextCoins }, ...prevHistory].slice(0, 60),
+        ...(instantRedeem ? {} : { redeemed: false }),
+        lastActionAt: nowIso,
+        lastActionSummary: instantRedeem
+          ? `POS Delivered & Redeemed: ${summaryTitle} (${summaryTag})`
+          : `POS Add-On: ${summaryTitle} (${summaryTag} · Ready to Redeem)`,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (agent && !data.agentId) {
+        bandUpdates.agentId = agent.agentId;
+        bandUpdates.agentName = agent.agentName;
+      }
+
+      tx.update(bandRef, bandUpdates);
+    });
+
+    createdEntitlementIds = createdEntitlements.map((e) => e.entId);
+
+    await setDoc(orderDocRef, {
+      orderRef: refCode,
+      customerName: resolvedGuest,
+      paymentMethod: paymentMethodLabel,
+      paymentTender,
+      pricingMode: 'PUBLISHED_COMMISSION_ONLY',
+      instantRedeemed: Boolean(instantRedeem),
+      bandDocId: attachedBand.id,
+      bandUid: attachedBand.uid || '',
+      bandCode,
+      bandBookingId,
+      bookingId: attachedBand.bookingId || '',
+      items: computedItems.map((l) => ({
+        productId: l.productId,
+        docId: l.docId,
+        name: l.name,
+        categoryKey: l.categoryKey,
+        divisionCode: l.divisionCode,
+        qty: l.qty,
+        unitPrice: l.unitPrice,
+        unitPoints: l.unitPoints,
+        subtotal: l.subtotal,
+        commissionPct: l.commissionPct,
+        commissionIDR: l.commissionIDR,
+      })),
+      entitlementIds: createdEntitlementIds,
+      totalItems: totalUnits,
+      totalUnits,
+      redeemedUnits: instantRedeem ? totalUnits : 0,
+      totalAmount: totalAmountIdr,
+      totalPoints: pointsCharged,
+      recognizedRevenueIDR: instantRedeem ? totalAmountIdr : 0,
+      revenueStatus: instantRedeem ? 'redeemed' : 'unearned',
+      status: instantRedeem ? 'completed' : 'pending_redeem',
+      ...(instantRedeem ? { lastRedeemedAt: nowIso, lastRedeemedBy: operatorEmail } : {}),
+      ...(agent
+        ? {
+            agentId: agent.agentId,
+            agentName: agent.agentName,
+            totalCommissionIDR,
+            recognizedCommissionIDR: instantRedeem ? totalCommissionIDR : 0,
+            commissionStatus: !hasAgentComm
+              ? 'none'
+              : instantRedeem
+              ? 'payable'
+              : 'pending_redeem',
+          }
+        : {
+            agentId: null,
+            agentName: null,
+            totalCommissionIDR: 0,
+            recognizedCommissionIDR: 0,
+            commissionStatus: 'none',
+          }),
+      cashierEmail: operatorEmail,
+      stationLabel: stationLabel || 'Counter POS',
+      createdAt: nowIso,
+      serverCreatedAt: serverTimestamp(),
+    });
+
+    const backgroundTasks: Array<Promise<unknown>> = [
+      addDoc(collection(db, 'rfid_logs'), {
+        uid: attachedBand.uid,
+        bandDocId: attachedBand.id,
+        bandBookingId,
+        bandCode,
+        bookingId: attachedBand.bookingId || refCode,
+        guestName: resolvedGuest,
+        action: instantRedeem
+          ? `POS Instant Redeem: ${summaryTitle} (${tenderLogSummary})`
+          : `POS Add-On: ${summaryTitle} (${tenderLogSummary} · Added to Band)`,
+        location: stationLabel || 'Counter POS',
+        timestamp: nowIso,
+        amount: isBandPoints ? -totalPoints : 0,
+        amountIdr: totalAmountIdr,
+        status: 'success',
+        category: primaryItem.categoryKey,
+        operatorEmail,
+      }).catch(() => {}),
+      addDoc(collection(db, 'nfc_transactions'), {
+        refCode,
+        type: 'PURCHASE_ADDON',
+        uid: attachedBand.uid,
+        bandDocId: attachedBand.id,
+        bandCode,
+        bookingId: attachedBand.bookingId || '',
+        guestName: resolvedGuest,
+        pointsDelta: isBandPoints ? -totalPoints : 0,
+        amountIdr: totalAmountIdr,
+        balanceAfter: remainingPointsAfter,
+        paymentMethod: paymentMethodLabel,
+        paymentTender,
+        instantRedeemed: Boolean(instantRedeem),
+        agentId: agent?.agentId || null,
+        agentName: agent?.agentName || null,
+        pendingCommissionIDR: totalCommissionIDR,
+        operatorEmail,
+        createdAt: nowIso,
+        serverCreatedAt: serverTimestamp(),
+      }).catch(() => {}),
+    ];
+
+    if (totalAmountIdr > 0) {
+      const erpDebitAccount = isBandPoints
+        ? { id: '2-00-02', name: 'Liabilitas Point Gelang NFC' }
+        : { id: '1-00-01', name: 'Kas & Bank Operasional' };
+      const entDebitAccount = isBandPoints
+        ? { code: '2-00-02', name: 'Deposit Gelang NFC Tamu (Unearned Points)' }
+        : paymentTender === 'cash'
+        ? { code: '1-00-01', name: 'Kas Operasional (Cash on Hand)' }
+        : { code: '1-00-02', name: 'Bank BCA Operasional / QRIS / EDC' };
+      const debitMemo = isBandPoints
+        ? `Potong point ${bandCode} (-${totalPoints} Pts) · ${refCode}`
+        : `Pembayaran langsung ${paymentMethodLabel} (${bandCode}) · ${refCode}`;
+
+      backgroundTasks.push(
+        postDoubleEntryJournal({
+          journalId: `jrn_pos_unearned_${refCode}`,
+          journalDate: todayStr,
+          sourceType: 'POS_SALE',
+          sourceId: orderId,
+          description: `POS Add-On Unearned (${refCode}): ${summaryTitle} · ${resolvedGuest} (${paymentMethodLabel})`,
+          lines: [
+            {
+              accountId: erpDebitAccount.id,
+              accountName: erpDebitAccount.name,
+              divisionCode: '00',
+              debit: totalAmountIdr,
+              credit: 0,
+              memo: debitMemo,
+            },
+            {
+              accountId: '2-00-01',
+              accountName: 'Pendapatan Diterima di Muka (Unearned)',
+              divisionCode: '00',
+              debit: 0,
+              credit: totalAmountIdr,
+              memo: `Unearned POS Add-On · ${summaryTitle}`,
+            },
+          ],
+        }).catch(() => {}),
+        setDoc(doc(db, 'accounting_journals', `jv_pos_unearned_${refCode}`), {
+          entryNo: `JV-${refCode}`,
+          date: todayStr,
+          reference: refCode,
+          description: `POS Add-On Unearned · ${summaryTitle} (${resolvedGuest}) — ${paymentMethodLabel}`,
+          source: 'POS_UNEARNED',
+          status: 'posted',
+          totalDebit: totalAmountIdr,
+          totalCredit: totalAmountIdr,
+          lines: [
+            {
+              accountCode: entDebitAccount.code,
+              accountName: entDebitAccount.name,
+              divisionCode: '00',
+              debit: totalAmountIdr,
+              credit: 0,
+              memo: debitMemo,
+            },
+            {
+              accountCode: '2-00-05',
+              accountName: 'Pendapatan Diterima di Muka (Unearned Package & POS)',
+              divisionCode: '00',
+              debit: 0,
+              credit: totalAmountIdr,
+              memo: `Deferred POS Add-On · ${summaryTitle}`,
+            },
+          ],
+          createdBy: operatorEmail,
+          createdAt: serverTimestamp(),
+        }).catch(() => {})
+      );
+    }
+
+    if (instantRedeem) {
+      createdEntitlements.forEach((ent) => {
+        backgroundTasks.push(
+          recognizeItemRedemptionFinalRevenue({
+            bandDocId: attachedBand.id,
+            bandUid: attachedBand.uid || bandCode,
+            bandCode,
+            guestName: resolvedGuest,
+            bookingId: attachedBand.bookingId || refCode,
+            entitlementId: ent.entId,
+            itemName: ent.itemName,
+            categoryKey: ent.categoryKey,
+            divisionCode: ent.divisionCode,
+            allocatedRevenueIDR: ent.allocatedRevenueIDR,
+            source: 'pos_addon',
+            posOrderId: orderId,
+            posOrderRef: refCode,
+            agentId: agent?.agentId,
+            agentName: agent?.agentName,
+            commissionPct: ent.commissionPct,
+            allocatedCommissionIDR: ent.allocatedCommissionIDR,
+            staffEmail: operatorEmail,
+            skipOrderProgressUpdate: true,
+          }).catch(() => {})
+        );
+      });
+    }
+
+    void Promise.allSettled(backgroundTasks);
+  }
 
   return {
     orderId,

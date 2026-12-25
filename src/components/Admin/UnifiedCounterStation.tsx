@@ -13,6 +13,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Banknote,
@@ -23,7 +24,9 @@ import {
   Check,
   CheckCircle2,
   Coins,
+  Compass,
   CreditCard,
+  Lock,
   Maximize2,
   Menu,
   Minimize2,
@@ -38,15 +41,20 @@ import {
   RefreshCw,
   ScanLine,
   Search,
+  Ship,
   ShoppingCart,
   Store,
   Trash2,
+  Unlock,
   UserPlus,
+  Utensils,
   Wallet,
+  Waves,
   X,
   Zap,
 } from 'lucide-react';
 import { auth, db } from '../../lib/firebase';
+import { isD1BackendEnabled } from '../../lib/d1Client';
 import { Booking, UserProfile } from '../../types';
 import {
   CATEGORY_MODULE_BY_KEY,
@@ -78,6 +86,7 @@ import {
 } from '../../lib/erpBlueprintEngine';
 import {
   AgentDirectoryEntry,
+  d1PosAtomicCommitClient,
   executePointsOnlyAddonCheckout,
   issueWalkInBandWithTopUp,
   POS_PAYMENT_TENDER_LABELS,
@@ -102,6 +111,40 @@ import PosTransactionsAndReport from './PosTransactionsAndReport';
 export type StationTab = 'pos' | 'topup' | 'redeem' | 'transactions' | 'report';
 export type StationInitialView = 'launcher' | StationTab;
 type TopUpPaymentMethod = 'Cash (IDR)' | 'QRIS' | 'Card / EDC' | 'Bank Transfer';
+type RedeemCheckpointLock =
+  | 'manual'
+  | 'depart_boat'
+  | 'return_boat'
+  | 'meal'
+  | 'watersport'
+  | 'tour';
+
+interface ScanFlashOverlay {
+  tone: 'success' | 'error' | 'warning';
+  headline: string;
+  guestName: string;
+  bandCode?: string;
+  detail: string;
+  subDetail?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+}
+
+const REDEEM_CHECKPOINT_OPTIONS: Array<{
+  id: RedeemCheckpointLock;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'manual', label: 'Manual (All Items)', shortLabel: 'Manual', icon: Unlock },
+  { id: 'depart_boat', label: 'Depart Boat', shortLabel: 'Depart Boat', icon: Ship },
+  { id: 'return_boat', label: 'Return Boat', shortLabel: 'Return Boat', icon: Ship },
+  { id: 'meal', label: 'Buffet / Lunch', shortLabel: 'Buffet / F&B', icon: Utensils },
+  { id: 'watersport', label: 'Watersport', shortLabel: 'Watersport', icon: Waves },
+  { id: 'tour', label: 'Island Tour', shortLabel: 'Island Tour', icon: Compass },
+];
 
 export interface UnifiedCounterStationProps {
   effectiveRole: NormalizedRole;
@@ -196,9 +239,10 @@ export default function UnifiedCounterStation({
   divisionFilter = 'ALL',
 }: UnifiedCounterStationProps) {
   const userEmail = currentUserProfile?.email || auth.currentUser?.email || '';
+  const isFnbRole = effectiveRole === 'fnb_staff';
   const isRedeemOnly = isRedeemOnlyStaffRole(effectiveRole, userEmail);
   const canUsePos = !isRedeemOnly;
-  const canUseTopUp = !isRedeemOnly && effectiveRole !== 'fnb_staff';
+  const canUseTopUp = !isRedeemOnly && !isFnbRole;
   const canViewAllStaffReports = isManagerOrBoss(effectiveRole, userEmail);
   const enforcePhysicalScanOnly = useMemo(
     () => requiresPhysicalScanToRedeem(effectiveRole, userEmail),
@@ -207,6 +251,67 @@ export default function UnifiedCounterStation({
   const lockedRoleModule = CATEGORY_MODULE_BY_ROLE[effectiveRole] || null;
   const deviceCaps = useMemo(() => detectDeviceNfcCapabilities(), []);
   const { bands: registeredBands } = useRegisteredBandInventory();
+
+  // Role-first Express Tap-to-Pay & Station-Locked Auto-Redeem State
+  const [expressTapToPay, setExpressTapToPay] = useState<boolean>(() => isFnbRole);
+  const [checkpointLock, setCheckpointLock] = useState<RedeemCheckpointLock>(() => {
+    try {
+      const saved = localStorage.getItem('caspla_redeem_lock_v1') as RedeemCheckpointLock | null;
+      if (
+        saved &&
+        ['manual', 'depart_boat', 'return_boat', 'meal', 'watersport', 'tour'].includes(saved)
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'manual';
+  });
+  const [checkpointCount, setCheckpointCount] = useState<number>(0);
+  const [scanFlash, setScanFlash] = useState<ScanFlashOverlay | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const scanActionHookRef = useRef<((band: StoredWristbandDoc, fromPhysical: boolean) => void) | null>(
+    null
+  );
+
+  const dismissScanFlash = useCallback(() => {
+    if (flashTimerRef.current) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    setScanFlash(null);
+  }, []);
+
+  const triggerScanFlash = useCallback((payload: ScanFlashOverlay, durationMs = 1750) => {
+    if (flashTimerRef.current) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    setScanFlash(payload);
+    if (durationMs > 0) {
+      flashTimerRef.current = window.setTimeout(() => {
+        setScanFlash(null);
+        flashTimerRef.current = null;
+      }, durationMs);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
+
+  const handleSelectCheckpointLock = useCallback((nextLock: RedeemCheckpointLock) => {
+    setCheckpointLock(nextLock);
+    setCheckpointCount(0);
+    try {
+      localStorage.setItem('caspla_redeem_lock_v1', nextLock);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Collapsible Sidebar & Fullscreen State
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -672,6 +777,8 @@ export default function UnifiedCounterStation({
       setVerifiedByPhysicalScan(fromPhysical);
       setScanInput('');
       setShowQuickPick(false);
+      // Trigger Station-Locked Auto-Redeem or Express Tap-to-Pay immediately on band scan
+      scanActionHookRef.current?.(matched, fromPhysical);
     },
     [
       activeWristbands,
@@ -820,210 +927,245 @@ export default function UnifiedCounterStation({
     ? CATEGORY_MODULE_BY_KEY[activeCounterFilter].label
     : 'Counter';
 
-  const resolvedPackage = useMemo(() => {
-    if (!attachedBand) {
-      return { packageTitle: '', allItems: [] as UnifiedRedeemItem[] };
-    }
+  const resolveBandItems = useCallback(
+    (
+      band: StoredWristbandDoc | null,
+      booking: Booking | null
+    ): { packageTitle: string; allItems: UnifiedRedeemItem[] } => {
+      if (!band) {
+        return { packageTitle: '', allItems: [] as UnifiedRedeemItem[] };
+      }
 
-    const rawTourTitle = (
-      attachedBooking?.tourTitle ||
-      attachedBand.tourTitle ||
-      'Tour / Package'
-    ).trim();
-    const rawPkgName = (
-      attachedBooking?.packageName ||
-      attachedBand.packageName ||
-      ''
-    ).trim();
+      const rawTourTitle = (booking?.tourTitle || band.tourTitle || 'Tour / Package').trim();
+      const rawPkgName = (booking?.packageName || band.packageName || '').trim();
 
-    let packageTitle = rawTourTitle;
-    if (
-      rawPkgName &&
-      !rawTourTitle.toLowerCase().includes(rawPkgName.toLowerCase()) &&
-      !/^standard publish package$/i.test(rawPkgName) &&
-      !/^published rate$/i.test(rawPkgName)
-    ) {
-      packageTitle = `${rawPkgName}: ${rawTourTitle}`;
-    }
+      let packageTitle = rawTourTitle;
+      if (
+        rawPkgName &&
+        !rawTourTitle.toLowerCase().includes(rawPkgName.toLowerCase()) &&
+        !/^standard publish package$/i.test(rawPkgName) &&
+        !/^published rate$/i.test(rawPkgName)
+      ) {
+        packageTitle = `${rawPkgName}: ${rawTourTitle}`;
+      }
 
-    const isWalkInPointsBand =
-      Boolean(attachedBand.isWalkIn) ||
-      /^walk-in points band$/i.test(rawTourTitle) ||
-      /^on-site points pass$/i.test(rawPkgName) ||
-      (attachedBand.bookingId || '').startsWith('WLK-');
+      const isWalkInPointsBand =
+        Boolean(band.isWalkIn) ||
+        /^walk-in points band$/i.test(rawTourTitle) ||
+        /^on-site points pass$/i.test(rawPkgName) ||
+        (band.bookingId || '').startsWith('WLK-');
 
-    const existingEntitlements = Array.isArray(attachedBand.entitlements)
-      ? attachedBand.entitlements
-      : [];
-    const packageEntitlements = existingEntitlements.filter(
-      (e) => (e as any).source !== 'pos_addon'
-    );
-    const posAddonEntitlements = existingEntitlements.filter(
-      (e) => (e as any).source === 'pos_addon'
-    );
+      const existingEntitlements = Array.isArray(band.entitlements) ? band.entitlements : [];
+      const packageEntitlements = existingEntitlements.filter(
+        (e) => (e as any).source !== 'pos_addon'
+      );
+      const posAddonEntitlements = existingEntitlements.filter(
+        (e) => (e as any).source === 'pos_addon'
+      );
 
-    const normTourLower = rawTourTitle.toLowerCase();
-    const matchedCategoryProduct = products.find(
-      (cp) => cp.name.trim().toLowerCase() === normTourLower || cp.id === attachedBooking?.tourId
-    );
-    const pdfTourMatch = CASPLA_V31_PARSED_IMPORT.tours.find(
-      (t) =>
-        t.id === attachedBooking?.tourId ||
-        t.id === attachedBand.tourId ||
-        t.title.trim().toLowerCase() === normTourLower
-    );
+      const normTourLower = rawTourTitle.toLowerCase();
+      const matchedCategoryProduct = products.find(
+        (cp) => cp.name.trim().toLowerCase() === normTourLower || cp.id === booking?.tourId
+      );
+      const pdfTourMatch = CASPLA_V31_PARSED_IMPORT.tours.find(
+        (t) =>
+          t.id === booking?.tourId ||
+          t.id === band.tourId ||
+          t.title.trim().toLowerCase() === normTourLower
+      );
 
-    const hasOnlyCoarseSingleItem =
-      !isWalkInPointsBand &&
-      (packageEntitlements.length === 0 ||
-        (packageEntitlements.length === 1 &&
-          (packageEntitlements[0].name.toLowerCase().includes(normTourLower) ||
-            normTourLower.includes(packageEntitlements[0].name.toLowerCase()))));
+      const hasOnlyCoarseSingleItem =
+        !isWalkInPointsBand &&
+        (packageEntitlements.length === 0 ||
+          (packageEntitlements.length === 1 &&
+            (packageEntitlements[0].name.toLowerCase().includes(normTourLower) ||
+              normTourLower.includes(packageEntitlements[0].name.toLowerCase()))));
 
-    const items: UnifiedRedeemItem[] = [];
+      const items: UnifiedRedeemItem[] = [];
 
-    if (
-      hasOnlyCoarseSingleItem &&
-      matchedCategoryProduct?.includedItems &&
-      matchedCategoryProduct.includedItems.length > 0
-    ) {
-      const coarseRedeemed =
-        packageEntitlements.length === 1 &&
-        (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
+      if (
+        hasOnlyCoarseSingleItem &&
+        matchedCategoryProduct?.includedItems &&
+        matchedCategoryProduct.includedItems.length > 0
+      ) {
+        const coarseRedeemed =
+          packageEntitlements.length === 1 &&
+          (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
 
-      matchedCategoryProduct.includedItems.forEach((inc, idx) => {
-        const cKey = inc.categoryKey || 'tour';
-        const lower = inc.label.toLowerCase();
-        const isDepart =
-          lower.includes('bali - nusa penida') ||
-          lower.includes('bali → penida') ||
-          lower.includes('return boat');
-        const isReturn =
-          lower.includes('nusa penida - bali') || lower.includes('penida → bali');
-        const isRedeemed = isDepart
-          ? coarseRedeemed || attachedBand.fastboatDepartStatus === 'redeemed'
-          : isReturn
-          ? coarseRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
-          : coarseRedeemed;
-
-        const rawCat = CATEGORY_MODULE_BY_KEY[cKey].checkpointCategory;
-        const safeCat: UnifiedRedeemItem['category'] =
-          rawCat === 'Meal'
-            ? 'Meal'
-            : rawCat === 'Transport'
-            ? 'Transport'
-            : rawCat === 'Add-On' || rawCat === 'Equipment'
-            ? 'Add-On'
-            : 'Activity';
-
-        items.push({
-          id: `${matchedCategoryProduct.id}-inc-${idx + 1}`,
-          label: inc.label,
-          category: safeCat,
-          categoryKey: cKey,
-          iconKey: resolveItemIconKey(inc.iconKey, inc.label, cKey),
-          reiconName: inc.reiconName,
-          customIconSvg: inc.customIconSvg,
-          isRedeemed,
-          redeemedAt: isDepart
-            ? attachedBand.fastboatDepartRedeemedAt
+        matchedCategoryProduct.includedItems.forEach((inc, idx) => {
+          const cKey = inc.categoryKey || 'tour';
+          const lower = inc.label.toLowerCase();
+          const isDepart =
+            lower.includes('bali - nusa penida') ||
+            lower.includes('bali → penida') ||
+            lower.includes('return boat');
+          const isReturn =
+            lower.includes('nusa penida - bali') || lower.includes('penida → bali');
+          const isRedeemed = isDepart
+            ? coarseRedeemed || band.fastboatDepartStatus === 'redeemed'
             : isReturn
-            ? attachedBand.fastboatReturnRedeemedAt
-            : packageEntitlements[0]?.scannedAt,
-          kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
-          source: 'package',
-          allocatedRevenue: Number(inc.allocatedRevenue || 0),
+            ? coarseRedeemed || band.fastboatReturnStatus === 'redeemed'
+            : coarseRedeemed;
+
+          const rawCat = CATEGORY_MODULE_BY_KEY[cKey].checkpointCategory;
+          const safeCat: UnifiedRedeemItem['category'] =
+            rawCat === 'Meal'
+              ? 'Meal'
+              : rawCat === 'Transport'
+              ? 'Transport'
+              : rawCat === 'Add-On' || rawCat === 'Equipment'
+              ? 'Add-On'
+              : 'Activity';
+
+          items.push({
+            id: `${matchedCategoryProduct.id}-inc-${idx + 1}`,
+            label: inc.label,
+            category: safeCat,
+            categoryKey: cKey,
+            iconKey: resolveItemIconKey(inc.iconKey, inc.label, cKey),
+            reiconName: inc.reiconName,
+            customIconSvg: inc.customIconSvg,
+            isRedeemed,
+            redeemedAt: isDepart
+              ? band.fastboatDepartRedeemedAt
+              : isReturn
+              ? band.fastboatReturnRedeemedAt
+              : packageEntitlements[0]?.scannedAt,
+            kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
+            source: 'package',
+            allocatedRevenue: Number(inc.allocatedRevenue || 0),
+          });
         });
-      });
-    } else if (
-      hasOnlyCoarseSingleItem &&
-      pdfTourMatch &&
-      Array.isArray(pdfTourMatch.redeemableItems) &&
-      pdfTourMatch.redeemableItems.length > 0
-    ) {
-      const coarseRedeemed =
-        packageEntitlements.length === 1 &&
-        (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
+      } else if (
+        hasOnlyCoarseSingleItem &&
+        pdfTourMatch &&
+        Array.isArray(pdfTourMatch.redeemableItems) &&
+        pdfTourMatch.redeemableItems.length > 0
+      ) {
+        const coarseRedeemed =
+          packageEntitlements.length === 1 &&
+          (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
 
-      pdfTourMatch.redeemableItems.forEach((d: any, idx: number) => {
-        const lower = String(d.label || '').toLowerCase();
-        const isDepart =
-          lower.includes('bali - nusa penida') || lower.includes('bali-nusa penida');
-        const isReturn =
-          lower.includes('nusa penida - bali') || lower.includes('nusa penida-bali');
-        const cKey: CategoryModuleKey =
-          isDepart || isReturn
-            ? 'boat'
-            : resolveEntitlementCategoryKey({ name: d.label, category: d.category });
-        const isRedeemed = isDepart
-          ? coarseRedeemed || attachedBand.fastboatDepartStatus === 'redeemed'
-          : isReturn
-          ? coarseRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
-          : coarseRedeemed;
-
-        const rawCat = CATEGORY_MODULE_BY_KEY[cKey].checkpointCategory;
-        const safeCat: UnifiedRedeemItem['category'] =
-          rawCat === 'Meal'
-            ? 'Meal'
-            : rawCat === 'Transport'
-            ? 'Transport'
-            : rawCat === 'Add-On' || rawCat === 'Equipment'
-            ? 'Add-On'
-            : 'Activity';
-
-        items.push({
-          id: `bundled-${d.id || idx + 1}`,
-          label: d.label,
-          category: safeCat,
-          categoryKey: cKey,
-          iconKey: resolveItemIconKey(undefined, d.label, cKey),
-          isRedeemed,
-          redeemedAt: isDepart
-            ? attachedBand.fastboatDepartRedeemedAt
+        pdfTourMatch.redeemableItems.forEach((d: any, idx: number) => {
+          const lower = String(d.label || '').toLowerCase();
+          const isDepart =
+            lower.includes('bali - nusa penida') || lower.includes('bali-nusa penida');
+          const isReturn =
+            lower.includes('nusa penida - bali') || lower.includes('nusa penida-bali');
+          const cKey: CategoryModuleKey =
+            isDepart || isReturn
+              ? 'boat'
+              : resolveEntitlementCategoryKey({ name: d.label, category: d.category });
+          const isRedeemed = isDepart
+            ? coarseRedeemed || band.fastboatDepartStatus === 'redeemed'
             : isReturn
-            ? attachedBand.fastboatReturnRedeemedAt
-            : packageEntitlements[0]?.scannedAt,
-          kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
-          source: 'package',
-        });
-      });
-    } else {
-      packageEntitlements.forEach((e) => {
-        const lower = e.name.toLowerCase();
-        const isDepart =
-          lower.includes('bali - nusa penida') ||
-          lower.includes('bali → penida') ||
-          lower.includes('gate check in sanur');
-        const isReturn =
-          lower.includes('nusa penida - bali') ||
-          lower.includes('penida → bali') ||
-          lower.includes('gate check out');
+            ? coarseRedeemed || band.fastboatReturnStatus === 'redeemed'
+            : coarseRedeemed;
 
+          const rawCat = CATEGORY_MODULE_BY_KEY[cKey].checkpointCategory;
+          const safeCat: UnifiedRedeemItem['category'] =
+            rawCat === 'Meal'
+              ? 'Meal'
+              : rawCat === 'Transport'
+              ? 'Transport'
+              : rawCat === 'Add-On' || rawCat === 'Equipment'
+              ? 'Add-On'
+              : 'Activity';
+
+          items.push({
+            id: `bundled-${d.id || idx + 1}`,
+            label: d.label,
+            category: safeCat,
+            categoryKey: cKey,
+            iconKey: resolveItemIconKey(undefined, d.label, cKey),
+            isRedeemed,
+            redeemedAt: isDepart
+              ? band.fastboatDepartRedeemedAt
+              : isReturn
+              ? band.fastboatReturnRedeemedAt
+              : packageEntitlements[0]?.scannedAt,
+            kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
+            source: 'package',
+          });
+        });
+      } else {
+        packageEntitlements.forEach((e) => {
+          const lower = e.name.toLowerCase();
+          const isDepart =
+            lower.includes('bali - nusa penida') ||
+            lower.includes('bali → penida') ||
+            lower.includes('gate check in sanur');
+          const isReturn =
+            lower.includes('nusa penida - bali') ||
+            lower.includes('penida → bali') ||
+            lower.includes('gate check out');
+
+          const entRedeemed =
+            !e.active || e.status === 'inactive' || (e.status as string) === 'redeemed';
+          const isRedeemed = isDepart
+            ? entRedeemed || band.fastboatDepartStatus === 'redeemed'
+            : isReturn
+            ? entRedeemed || band.fastboatReturnStatus === 'redeemed'
+            : entRedeemed;
+
+          const cKey: CategoryModuleKey =
+            isDepart || isReturn
+              ? 'boat'
+              : resolveEntitlementCategoryKey({
+                  name: e.name,
+                  category: e.category,
+                  checkpointCategory: e.checkpointCategory,
+                  categoryKey: (e as any).categoryKey,
+                });
+
+          items.push({
+            id: e.id,
+            label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
+            category:
+              e.category === 'Meal'
+                ? 'Meal'
+                : e.category === 'Transport' || isDepart || isReturn
+                ? 'Transport'
+                : e.category === 'Add-On' || e.category === 'Extra'
+                ? 'Add-On'
+                : 'Activity',
+            categoryKey: cKey,
+            iconKey: resolveItemIconKey((e as any).iconKey, e.name, cKey),
+            reiconName: (e as any).reiconName,
+            customIconSvg: (e as any).customIconSvg,
+            isRedeemed,
+            redeemedAt:
+              e.scannedAt ||
+              (isDepart
+                ? band.fastboatDepartRedeemedAt
+                : isReturn
+                ? band.fastboatReturnRedeemedAt
+                : undefined),
+            kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
+            source: 'package',
+            sourceEntitlementId: e.id,
+            allocatedRevenue: Number((e as any).allocatedRevenue || 0),
+          });
+        });
+      }
+
+      posAddonEntitlements.forEach((e) => {
         const entRedeemed =
           !e.active || e.status === 'inactive' || (e.status as string) === 'redeemed';
-        const isRedeemed = isDepart
-          ? entRedeemed || attachedBand.fastboatDepartStatus === 'redeemed'
-          : isReturn
-          ? entRedeemed || attachedBand.fastboatReturnStatus === 'redeemed'
-          : entRedeemed;
-
-        const cKey: CategoryModuleKey =
-          isDepart || isReturn
-            ? 'boat'
-            : resolveEntitlementCategoryKey({
-                name: e.name,
-                category: e.category,
-                checkpointCategory: e.checkpointCategory,
-                categoryKey: (e as any).categoryKey,
-              });
+        const cKey: CategoryModuleKey = resolveEntitlementCategoryKey({
+          name: e.name,
+          category: e.category,
+          checkpointCategory: e.checkpointCategory,
+          categoryKey: (e as any).categoryKey,
+        });
 
         items.push({
           id: e.id,
-          label: e.quantity > 1 ? `${e.name} (×${e.quantity})` : e.name,
+          label: e.name,
           category:
             e.category === 'Meal'
               ? 'Meal'
-              : e.category === 'Transport' || isDepart || isReturn
+              : e.category === 'Transport'
               ? 'Transport'
               : e.category === 'Add-On' || e.category === 'Extra'
               ? 'Add-On'
@@ -1032,68 +1174,34 @@ export default function UnifiedCounterStation({
           iconKey: resolveItemIconKey((e as any).iconKey, e.name, cKey),
           reiconName: (e as any).reiconName,
           customIconSvg: (e as any).customIconSvg,
-          isRedeemed,
-          redeemedAt:
-            e.scannedAt ||
-            (isDepart
-              ? attachedBand.fastboatDepartRedeemedAt
-              : isReturn
-              ? attachedBand.fastboatReturnRedeemedAt
-              : undefined),
-          kind: isDepart ? 'depart_boat' : isReturn ? 'return_boat' : 'entitlement',
-          source: 'package',
+          isRedeemed: entRedeemed,
+          redeemedAt: e.scannedAt,
+          kind: 'entitlement',
+          source: 'pos_addon',
           sourceEntitlementId: e.id,
-          allocatedRevenue: Number((e as any).allocatedRevenue || 0),
+          allocatedRevenue: Number((e as any).allocatedRevenue || (e as any).pointsPaid || 0),
+          posOrderId: (e as any).posOrderId,
+          posOrderRef: (e as any).posOrderRef,
+          productId: (e as any).productId,
+          productDocId: (e as any).productDocId,
+          unitLabel: (e as any).unitLabel,
+          pointsPaid: Number((e as any).pointsPaid || (e as any).allocatedRevenue || 0),
+          agentId: (e as any).agentId,
+          agentName: (e as any).agentName,
+          commissionPct: Number((e as any).commissionPct || 0),
+          allocatedCommissionIDR: Number((e as any).allocatedCommissionIDR || 0),
         });
       });
-    }
 
-    posAddonEntitlements.forEach((e) => {
-      const entRedeemed =
-        !e.active || e.status === 'inactive' || (e.status as string) === 'redeemed';
-      const cKey: CategoryModuleKey = resolveEntitlementCategoryKey({
-        name: e.name,
-        category: e.category,
-        checkpointCategory: e.checkpointCategory,
-        categoryKey: (e as any).categoryKey,
-      });
+      return { packageTitle, allItems: items };
+    },
+    [products]
+  );
 
-      items.push({
-        id: e.id,
-        label: e.name,
-        category:
-          e.category === 'Meal'
-            ? 'Meal'
-            : e.category === 'Transport'
-            ? 'Transport'
-            : e.category === 'Add-On' || e.category === 'Extra'
-            ? 'Add-On'
-            : 'Activity',
-        categoryKey: cKey,
-        iconKey: resolveItemIconKey((e as any).iconKey, e.name, cKey),
-        reiconName: (e as any).reiconName,
-        customIconSvg: (e as any).customIconSvg,
-        isRedeemed: entRedeemed,
-        redeemedAt: e.scannedAt,
-        kind: 'entitlement',
-        source: 'pos_addon',
-        sourceEntitlementId: e.id,
-        allocatedRevenue: Number((e as any).allocatedRevenue || (e as any).pointsPaid || 0),
-        posOrderId: (e as any).posOrderId,
-        posOrderRef: (e as any).posOrderRef,
-        productId: (e as any).productId,
-        productDocId: (e as any).productDocId,
-        unitLabel: (e as any).unitLabel,
-        pointsPaid: Number((e as any).pointsPaid || (e as any).allocatedRevenue || 0),
-        agentId: (e as any).agentId,
-        agentName: (e as any).agentName,
-        commissionPct: Number((e as any).commissionPct || 0),
-        allocatedCommissionIDR: Number((e as any).allocatedCommissionIDR || 0),
-      });
-    });
-
-    return { packageTitle, allItems: items };
-  }, [attachedBand, attachedBooking, products]);
+  const resolvedPackage = useMemo(
+    () => resolveBandItems(attachedBand, attachedBooking),
+    [resolveBandItems, attachedBand, attachedBooking]
+  );
 
   const visibleRedeemItems = useMemo(() => {
     if (!activeCounterFilter) return resolvedPackage.allItems;
@@ -1213,37 +1321,69 @@ export default function UnifiedCounterStation({
     });
   };
 
-  const handleCompletePosSale = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executePosSaleForBand = async (
+    targetBand: StoredWristbandDoc,
+    opts?: { autoClearAfter?: boolean; forceInstantRedeem?: boolean }
+  ) => {
     setFeedback(null);
-    if (cartLines.length === 0) return;
-    if (!attachedBand) {
-      setFeedback({
-        type: 'error',
-        title: 'Scan a guest wristband first',
-        detail: 'Tap the guest band so the add-on links straight to their profile.',
-      });
-      return;
-    }
-    if (isBandPoints && pointShortfall > 0) {
+    if (cartLines.length === 0 || submittingPos) return;
+
+    const livePts = getBandCoinBalance(targetBand);
+    const liveShortfall = Math.max(0, posTotals.totalPoints - livePts);
+    const targetBandCode = getBandCodeForDoc(targetBand);
+
+    if (isBandPoints && liveShortfall > 0) {
       playNfcBeep('err', true);
-      setCart({});
-      setInstantRedeemManual(false);
-      setFeedback({
-        type: 'error',
-        title: 'Transaction Cancelled Automatically — Insufficient Points',
-        detail: `Required ${posTotals.totalPoints.toLocaleString()} Pts, but band only has ${bandPointsBalance.toLocaleString()} Pts (short by ${pointShortfall.toLocaleString()} Pts). Order was cancelled.`,
-        ctaLabel: canUseTopUp ? `Top Up +${pointShortfall} Pts` : undefined,
-        ctaTab: canUseTopUp ? 'topup' : undefined,
-      });
+      const shortIdr = liveShortfall * NFC_COIN_VALUE_IDR;
+      const availIdr = livePts * NFC_COIN_VALUE_IDR;
+      if (opts?.autoClearAfter) {
+        triggerScanFlash(
+          {
+            tone: 'error',
+            headline: 'INSUFFICIENT BALANCE',
+            guestName: targetBand.guestName || 'Guest',
+            bandCode: targetBandCode,
+            detail: `Order ${formatIDR(posTotals.totalIdr)} · Band has ${formatIDR(availIdr)}`,
+            subDetail: `Short by ${formatIDR(shortIdr)} (${liveShortfall.toLocaleString()} Pts)`,
+            actionLabel: 'Switch to Cash',
+            onAction: () => {
+              setPaymentTender('cash');
+              dismissScanFlash();
+            },
+            secondaryLabel: 'Cancel Order',
+            onSecondary: () => {
+              setCart({});
+              setInstantRedeemManual(false);
+              dismissScanFlash();
+            },
+          },
+          4500
+        );
+      } else {
+        setCart({});
+        setInstantRedeemManual(false);
+        setFeedback({
+          type: 'error',
+          title: 'Transaction Cancelled Automatically — Insufficient Balance',
+          detail: `Order needed ${formatIDR(posTotals.totalIdr)}, band only has ${formatIDR(availIdr)} (short ${formatIDR(shortIdr)}). Order was cancelled.`,
+          ctaLabel: canUseTopUp ? `Top Up +${formatIDR(shortIdr)}` : undefined,
+          ctaTab: canUseTopUp ? 'topup' : undefined,
+        });
+      }
       return;
     }
 
     setSubmittingPos(true);
     try {
       const staffEmail = auth.currentUser?.email || userEmail || 'pos-staff';
+      const targetBooking = targetBand.bookingId
+        ? bookings.find((b) => b.id === targetBand.bookingId) || null
+        : null;
+      const targetAgent = resolveBandAgentAttribution(targetBand, targetBooking, agents);
+      const effectiveInstant = Boolean(opts?.forceInstantRedeem ?? (isFnbRole || instantRedeem));
+
       const result = await executePointsOnlyAddonCheckout({
-        attachedBand,
+        attachedBand: targetBand,
         lines: cartLines.map(({ product, qty }) => ({
           productId: product.sku || product.id,
           docId: product.id,
@@ -1259,30 +1399,57 @@ export default function UnifiedCounterStation({
           reiconName: product.reiconName,
           customIconSvg: product.customIconSvg,
         })),
-        agent: resolvedAgent,
+        agent: targetAgent,
         staffEmail,
         stationLabel: lockedRoleModule ? lockedRoleModule.counterLabel : 'Counter POS',
         paymentTender,
-        instantRedeem,
+        instantRedeem: effectiveInstant,
       });
 
       setCart({});
       setInstantRedeemManual(false);
       playNfcBeep('ok', true);
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(40);
+      }
 
+      const remainingIdr = result.remainingPoints * NFC_COIN_VALUE_IDR;
       const tenderSummary =
         result.paymentTender === 'band_points'
-          ? `-${result.totalPoints.toLocaleString()} Pts (Bal: ${result.remainingPoints.toLocaleString()} Pts)`
-          : `${result.paymentMethod} (${formatIDR(result.totalAmountIdr)})`;
+          ? `Paid ${formatIDR(result.totalAmountIdr)} · Left ${formatIDR(remainingIdr)} (${result.remainingPoints.toLocaleString()} Pts)`
+          : `${result.paymentMethod} · ${formatIDR(result.totalAmountIdr)}`;
+
+      if (opts?.autoClearAfter || isFnbRole) {
+        setAttachedBandDocId('');
+        setVerifiedByPhysicalScan(false);
+        setScanInput('');
+      }
+
+      triggerScanFlash(
+        {
+          tone: 'success',
+          headline: result.instantRedeemed
+            ? `PAID · ${formatIDR(result.totalAmountIdr)}`
+            : `ADDED TO BAND · ${formatIDR(result.totalAmountIdr)}`,
+          guestName: result.guestName,
+          bandCode: result.bandCode,
+          detail:
+            result.paymentTender === 'band_points'
+              ? `Balance left: ${formatIDR(remainingIdr)} (${result.remainingPoints.toLocaleString()} Pts)`
+              : `Collected via ${result.paymentMethod}`,
+          subDetail: `${result.orderRef} · ${
+            result.instantRedeemed ? 'Delivered & Redeemed' : `${result.totalUnits} ticket(s) queued`
+          }`,
+        },
+        1750
+      );
 
       setFeedback({
         type: 'success',
         title: result.instantRedeemed
           ? `Delivered & Redeemed (${result.orderRef})`
           : `Added ${result.totalUnits} Ticket${result.totalUnits > 1 ? 's' : ''} to ${result.bandCode} (${result.orderRef})`,
-        detail: `${result.guestName} · ${tenderSummary} · ${
-          result.instantRedeemed ? 'Revenue recognized now.' : 'Ready to redeem (no chip rewrite).'
-        }`,
+        detail: `${result.guestName} · ${tenderSummary}`,
         ctaLabel: !result.instantRedeemed ? 'View in Redeem' : undefined,
         ctaTab: !result.instantRedeemed ? 'redeem' : undefined,
       });
@@ -1295,15 +1462,30 @@ export default function UnifiedCounterStation({
 
       if (isInsufficient) {
         const reqPts = Number(err?.requiredPoints || posTotals.totalPoints || 0);
-        const availPts = Number(err?.availablePoints ?? bandPointsBalance ?? 0);
+        const availPts = Number(err?.availablePoints ?? livePts ?? 0);
         const deficit = Math.max(0, reqPts - availPts);
         setCart({});
         setInstantRedeemManual(false);
+        triggerScanFlash(
+          {
+            tone: 'error',
+            headline: 'INSUFFICIENT BALANCE',
+            guestName: targetBand.guestName || 'Guest',
+            bandCode: targetBandCode,
+            detail: `Required ${formatIDR(reqPts * NFC_COIN_VALUE_IDR)} · Available ${formatIDR(
+              availPts * NFC_COIN_VALUE_IDR
+            )}`,
+            subDetail: 'Transaction aborted automatically.',
+          },
+          2600
+        );
         setFeedback({
           type: 'error',
-          title: 'Transaction Cancelled Automatically — Insufficient Points',
-          detail: `Order needed ${reqPts.toLocaleString()} Pts, band only has ${availPts.toLocaleString()} Pts. Transaction was aborted cleanly.`,
-          ctaLabel: canUseTopUp && deficit > 0 ? `Top Up +${deficit} Pts` : undefined,
+          title: 'Transaction Cancelled Automatically — Insufficient Balance',
+          detail: `Order needed ${formatIDR(reqPts * NFC_COIN_VALUE_IDR)}, band only has ${formatIDR(
+            availPts * NFC_COIN_VALUE_IDR
+          )}. Transaction was aborted cleanly.`,
+          ctaLabel: canUseTopUp && deficit > 0 ? `Top Up +${formatIDR(deficit * NFC_COIN_VALUE_IDR)}` : undefined,
           ctaTab: canUseTopUp && deficit > 0 ? 'topup' : undefined,
         });
       } else {
@@ -1318,8 +1500,22 @@ export default function UnifiedCounterStation({
     }
   };
 
+  const handleCompletePosSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (cartLines.length === 0) return;
+    if (!attachedBand) {
+      setFeedback({
+        type: 'error',
+        title: 'Scan a guest wristband first',
+        detail: 'Tap the guest band so the order links straight to their profile.',
+      });
+      return;
+    }
+    await executePosSaleForBand(attachedBand, { autoClearAfter: isFnbRole });
+  };
+
   // =========================================================================
-  // TOP-UP COMPUTED VALUES & HANDLER
+  // TOP-UP COMPUTED VALUES & HANDLER (SINGLE-CALL ATOMIC D1 + FIRESTORE FALLBACK)
   // =========================================================================
   const parsedTopUpPoints = useMemo(() => {
     const n = parseInt(topUpPointsInput.replace(/[^0-9]/g, ''), 10);
@@ -1344,7 +1540,7 @@ export default function UnifiedCounterStation({
       return;
     }
     if (parsedTopUpPoints <= 0) {
-      setFeedback({ type: 'error', title: 'Enter a valid point amount.' });
+      setFeedback({ type: 'error', title: 'Enter a valid top-up amount.' });
       return;
     }
 
@@ -1355,20 +1551,17 @@ export default function UnifiedCounterStation({
     const staffEmail = auth.currentUser?.email || userEmail || 'counter-staff';
     const bandCode = getBandCodeForDoc(attachedBand);
     const bandBookingId = getBandBookingIdForDoc(attachedBand);
+    const debitCode = topUpPaymentMethod === 'Cash (IDR)' ? '1-00-01' : '1-00-02';
+    const debitName =
+      topUpPaymentMethod === 'Cash (IDR)'
+        ? 'Kas Operasional (Cash on Hand)'
+        : 'Bank BCA Operasional / QRIS / EDC';
 
     try {
-      const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
       let updatedPoints = 0;
 
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(bandRef);
-        if (!snap.exists()) throw new Error('Wristband record not found.');
-        const data = snap.data() as any;
-        const livePts = getBandCoinBalance({ id: snap.id, ...data });
-        updatedPoints = livePts + parsedTopUpPoints;
-        const updatedWalletIdr = updatedPoints * NFC_COIN_VALUE_IDR;
-
-        const prevHistory = Array.isArray(data.bandHistory) ? data.bandHistory : [];
+      if (isD1BackendEnabled()) {
+        const expectedBalanceAfter = getBandCoinBalance(attachedBand) + parsedTopUpPoints;
         const historyEntry = {
           id: `topup_${Date.now()}`,
           timestamp: nowIso,
@@ -1380,83 +1573,122 @@ export default function UnifiedCounterStation({
           slotIndex: Number(attachedBand.slotIndex || 1),
           slotLabel: attachedBand.slotLabel || 'Guest #1',
           actionType: 'POINTS_TOPUP' as const,
-          title: `Counter Top-Up (+${parsedTopUpPoints.toLocaleString()} Pts)`,
-          details: `${topUpPaymentMethod} · ${formatIDR(topUpAmountIdr)}${
+          title: `Counter Top-Up (+${formatIDR(topUpAmountIdr)})`,
+          details: `${topUpPaymentMethod} · +${parsedTopUpPoints.toLocaleString()} Pts${
             topUpNote.trim() ? ` · ${topUpNote.trim()}` : ''
           }`,
           pointsDelta: parsedTopUpPoints,
-          balanceAfter: updatedPoints,
+          balanceAfter: expectedBalanceAfter,
           staffName: staffEmail,
         };
 
-        tx.update(bandRef, {
-          pointsBalance: updatedPoints,
-          walletBalance: updatedWalletIdr,
-          balance: updatedPoints,
-          bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
-          lastActionAt: nowIso,
-          lastActionSummary: `Top-Up: +${parsedTopUpPoints.toLocaleString()} Pts (${topUpPaymentMethod})`,
-          updatedAt: serverTimestamp(),
-        });
-      });
-
-      await addDoc(collection(db, 'nfc_transactions'), {
-        refCode,
-        type: 'TOP_UP',
-        uid: attachedBand.uid || '',
-        bandDocId: attachedBand.id,
-        bandBookingId,
-        bandCode,
-        bookingId: attachedBand.bookingId || '',
-        guestName: attachedBand.guestName || 'Guest',
-        pointsDelta: parsedTopUpPoints,
-        pointsBalanceAfter: updatedPoints,
-        balanceAfter: updatedPoints,
-        amountIdr: topUpAmountIdr,
-        paymentMethod: topUpPaymentMethod,
-        receiptNote: topUpNote.trim() || undefined,
-        createdAt: nowIso,
-        serverCreatedAt: serverTimestamp(),
-        operatorEmail: staffEmail,
-      });
-
-      // Fire secondary logs & accounting journals in parallel background so Top-Up UI completes immediately
-      const debitCode = topUpPaymentMethod === 'Cash (IDR)' ? '1-00-01' : '1-00-02';
-      const debitName =
-        topUpPaymentMethod === 'Cash (IDR)'
-          ? 'Kas Operasional (Cash on Hand)'
-          : 'Bank BCA Operasional / QRIS / EDC';
-
-      void Promise.allSettled([
-        addDoc(collection(db, 'rfid_logs'), {
-          uid: attachedBand.uid || '',
+        const atomicRes = await d1PosAtomicCommitClient({
+          mode: 'topup',
           bandDocId: attachedBand.id,
-          bandBookingId,
-          bandCode,
-          bookingId: attachedBand.bookingId || refCode,
-          guestName: attachedBand.guestName || 'Guest',
-          action: `Counter Top-Up: +${parsedTopUpPoints.toLocaleString()} Pts via ${topUpPaymentMethod}`,
-          location: 'Counter Top-Up',
-          timestamp: nowIso,
-          amount: topUpAmountIdr,
-          points: parsedTopUpPoints,
-          status: 'success',
-          category: 'topup',
-          operatorEmail: staffEmail,
-        }),
-        addDoc(collection(db, 'accounting_entries'), {
-          date: todayStr,
-          createdAt: nowIso,
-          type: 'LIABILITY',
-          category: 'NFC Wristband Deposit (Prepaid)',
-          description: `Band Top-Up Deposit +${parsedTopUpPoints.toLocaleString()} Pts (${bandCode} - ${attachedBand.guestName || 'Guest'}) via ${topUpPaymentMethod}`,
-          amount: topUpAmountIdr,
-          paymentMethod: topUpPaymentMethod,
-          bookingId: attachedBand.bookingId || '',
-          reference: refCode,
-          status: 'POSTED',
-        }),
-        executeAtomicNfcTap({
+          pointsDelta: parsedTopUpPoints,
+          bandPatch: {
+            lastActionAt: nowIso,
+            lastActionSummary: `Top-Up: +${formatIDR(topUpAmountIdr)} (${topUpPaymentMethod})`,
+          },
+          prependHistory: historyEntry,
+          extraWrites: [
+            {
+              collection: 'nfc_transactions',
+              docId: `topup_tx_${refCode}`,
+              data: {
+                refCode,
+                type: 'TOP_UP',
+                uid: attachedBand.uid || '',
+                bandDocId: attachedBand.id,
+                bandBookingId,
+                bandCode,
+                bookingId: attachedBand.bookingId || '',
+                guestName: attachedBand.guestName || 'Guest',
+                pointsDelta: parsedTopUpPoints,
+                pointsBalanceAfter: expectedBalanceAfter,
+                balanceAfter: expectedBalanceAfter,
+                amountIdr: topUpAmountIdr,
+                paymentMethod: topUpPaymentMethod,
+                receiptNote: topUpNote.trim() || undefined,
+                createdAt: nowIso,
+                operatorEmail: staffEmail,
+              },
+            },
+            {
+              collection: 'rfid_logs',
+              docId: `topup_log_${refCode}`,
+              data: {
+                uid: attachedBand.uid || '',
+                bandDocId: attachedBand.id,
+                bandBookingId,
+                bandCode,
+                bookingId: attachedBand.bookingId || refCode,
+                guestName: attachedBand.guestName || 'Guest',
+                action: `Counter Top-Up: +${parsedTopUpPoints.toLocaleString()} Pts via ${topUpPaymentMethod}`,
+                location: 'Counter Top-Up',
+                timestamp: nowIso,
+                amount: topUpAmountIdr,
+                points: parsedTopUpPoints,
+                status: 'success',
+                category: 'topup',
+                operatorEmail: staffEmail,
+              },
+            },
+            {
+              collection: 'accounting_entries',
+              docId: `topup_acc_${refCode}`,
+              data: {
+                date: todayStr,
+                createdAt: nowIso,
+                type: 'LIABILITY',
+                category: 'NFC Wristband Deposit (Prepaid)',
+                description: `Band Top-Up Deposit +${formatIDR(topUpAmountIdr)} (${bandCode} - ${attachedBand.guestName || 'Guest'}) via ${topUpPaymentMethod}`,
+                amount: topUpAmountIdr,
+                paymentMethod: topUpPaymentMethod,
+                bookingId: attachedBand.bookingId || '',
+                reference: refCode,
+                status: 'POSTED',
+              },
+            },
+            {
+              collection: 'accounting_journals',
+              docId: `jv_topup_${refCode}`,
+              data: {
+                entryNo: `JV-${refCode}`,
+                date: todayStr,
+                reference: refCode,
+                description: `Band Top-Up ${bandCode} (+${formatIDR(topUpAmountIdr)} via ${topUpPaymentMethod})`,
+                source: 'NFC_TOPUP',
+                status: 'posted',
+                totalDebit: topUpAmountIdr,
+                totalCredit: topUpAmountIdr,
+                lines: [
+                  {
+                    accountCode: debitCode,
+                    accountName: debitName,
+                    divisionCode: '00',
+                    debit: topUpAmountIdr,
+                    credit: 0,
+                    memo: `Top-Up ${bandCode} (${topUpPaymentMethod})`,
+                  },
+                  {
+                    accountCode: '2-00-02',
+                    accountName: 'Deposit Gelang NFC Tamu (Unearned Points)',
+                    divisionCode: '00',
+                    debit: 0,
+                    credit: topUpAmountIdr,
+                    memo: `Guest Deposit ${attachedBand.guestName || 'Guest'}`,
+                  },
+                ],
+                createdBy: staffEmail,
+                createdAt: nowIso,
+              },
+            },
+          ],
+        });
+        updatedPoints = atomicRes.pointsBalanceAfter;
+
+        void executeAtomicNfcTap({
           idempotencyKey: `topup_${attachedBand.id}_${refCode}`,
           nfcUid: attachedBand.uid || bandCode,
           bandDocId: attachedBand.id,
@@ -1468,46 +1700,164 @@ export default function UnifiedCounterStation({
           amountIDR: topUpAmountIdr,
           deductBandBalanceInTransaction: false,
           staffName: staffEmail,
-        }),
-        setDoc(doc(db, 'accounting_journals', `jv_topup_${refCode}`), {
-          entryNo: `JV-${refCode}`,
-          date: todayStr,
-          reference: refCode,
-          description: `Band Point Top-Up ${bandCode} (+${parsedTopUpPoints.toLocaleString()} Pts via ${topUpPaymentMethod})`,
-          source: 'NFC_TOPUP',
-          status: 'posted',
-          totalDebit: topUpAmountIdr,
-          totalCredit: topUpAmountIdr,
-          lines: [
-            {
-              accountCode: debitCode,
-              accountName: debitName,
-              divisionCode: '00',
-              debit: topUpAmountIdr,
-              credit: 0,
-              memo: `Top-Up ${bandCode} (${topUpPaymentMethod})`,
-            },
-            {
-              accountCode: '2-00-02',
-              accountName: 'Deposit Gelang NFC Tamu (Unearned Points)',
-              divisionCode: '00',
-              debit: 0,
-              credit: topUpAmountIdr,
-              memo: `Guest Deposit ${attachedBand.guestName || 'Guest'}`,
-            },
-          ],
-          createdBy: staffEmail,
-          createdAt: serverTimestamp(),
-        }),
-      ]);
+        }).catch(() => {});
+      } else {
+        const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(bandRef);
+          if (!snap.exists()) throw new Error('Wristband record not found.');
+          const data = snap.data() as any;
+          const livePts = getBandCoinBalance({ id: snap.id, ...data });
+          updatedPoints = livePts + parsedTopUpPoints;
+          const updatedWalletIdr = updatedPoints * NFC_COIN_VALUE_IDR;
+
+          const prevHistory = Array.isArray(data.bandHistory) ? data.bandHistory : [];
+          const historyEntry = {
+            id: `topup_${Date.now()}`,
+            timestamp: nowIso,
+            bandDocId: attachedBand.id,
+            bandBookingId,
+            bandSuffix: attachedBand.bandSuffix || 'A1',
+            uid: attachedBand.uid,
+            bookingId: attachedBand.bookingId || refCode,
+            slotIndex: Number(attachedBand.slotIndex || 1),
+            slotLabel: attachedBand.slotLabel || 'Guest #1',
+            actionType: 'POINTS_TOPUP' as const,
+            title: `Counter Top-Up (+${formatIDR(topUpAmountIdr)})`,
+            details: `${topUpPaymentMethod} · +${parsedTopUpPoints.toLocaleString()} Pts${
+              topUpNote.trim() ? ` · ${topUpNote.trim()}` : ''
+            }`,
+            pointsDelta: parsedTopUpPoints,
+            balanceAfter: updatedPoints,
+            staffName: staffEmail,
+          };
+
+          tx.update(bandRef, {
+            pointsBalance: updatedPoints,
+            walletBalance: updatedWalletIdr,
+            balance: updatedPoints,
+            bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
+            lastActionAt: nowIso,
+            lastActionSummary: `Top-Up: +${formatIDR(topUpAmountIdr)} (${topUpPaymentMethod})`,
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        await addDoc(collection(db, 'nfc_transactions'), {
+          refCode,
+          type: 'TOP_UP',
+          uid: attachedBand.uid || '',
+          bandDocId: attachedBand.id,
+          bandBookingId,
+          bandCode,
+          bookingId: attachedBand.bookingId || '',
+          guestName: attachedBand.guestName || 'Guest',
+          pointsDelta: parsedTopUpPoints,
+          pointsBalanceAfter: updatedPoints,
+          balanceAfter: updatedPoints,
+          amountIdr: topUpAmountIdr,
+          paymentMethod: topUpPaymentMethod,
+          receiptNote: topUpNote.trim() || undefined,
+          createdAt: nowIso,
+          serverCreatedAt: serverTimestamp(),
+          operatorEmail: staffEmail,
+        });
+
+        void Promise.allSettled([
+          addDoc(collection(db, 'rfid_logs'), {
+            uid: attachedBand.uid || '',
+            bandDocId: attachedBand.id,
+            bandBookingId,
+            bandCode,
+            bookingId: attachedBand.bookingId || refCode,
+            guestName: attachedBand.guestName || 'Guest',
+            action: `Counter Top-Up: +${parsedTopUpPoints.toLocaleString()} Pts via ${topUpPaymentMethod}`,
+            location: 'Counter Top-Up',
+            timestamp: nowIso,
+            amount: topUpAmountIdr,
+            points: parsedTopUpPoints,
+            status: 'success',
+            category: 'topup',
+            operatorEmail: staffEmail,
+          }),
+          addDoc(collection(db, 'accounting_entries'), {
+            date: todayStr,
+            createdAt: nowIso,
+            type: 'LIABILITY',
+            category: 'NFC Wristband Deposit (Prepaid)',
+            description: `Band Top-Up Deposit +${formatIDR(topUpAmountIdr)} (${bandCode} - ${attachedBand.guestName || 'Guest'}) via ${topUpPaymentMethod}`,
+            amount: topUpAmountIdr,
+            paymentMethod: topUpPaymentMethod,
+            bookingId: attachedBand.bookingId || '',
+            reference: refCode,
+            status: 'POSTED',
+          }),
+          executeAtomicNfcTap({
+            idempotencyKey: `topup_${attachedBand.id}_${refCode}`,
+            nfcUid: attachedBand.uid || bandCode,
+            bandDocId: attachedBand.id,
+            bookingId: attachedBand.bookingId || refCode,
+            divisionCode: '00',
+            tapMode: 'TOPUP_POINT',
+            itemName: `Counter Top-Up (${topUpPaymentMethod})`,
+            qty: parsedTopUpPoints,
+            amountIDR: topUpAmountIdr,
+            deductBandBalanceInTransaction: false,
+            staffName: staffEmail,
+          }),
+          setDoc(doc(db, 'accounting_journals', `jv_topup_${refCode}`), {
+            entryNo: `JV-${refCode}`,
+            date: todayStr,
+            reference: refCode,
+            description: `Band Top-Up ${bandCode} (+${formatIDR(topUpAmountIdr)} via ${topUpPaymentMethod})`,
+            source: 'NFC_TOPUP',
+            status: 'posted',
+            totalDebit: topUpAmountIdr,
+            totalCredit: topUpAmountIdr,
+            lines: [
+              {
+                accountCode: debitCode,
+                accountName: debitName,
+                divisionCode: '00',
+                debit: topUpAmountIdr,
+                credit: 0,
+                memo: `Top-Up ${bandCode} (${topUpPaymentMethod})`,
+              },
+              {
+                accountCode: '2-00-02',
+                accountName: 'Deposit Gelang NFC Tamu (Unearned Points)',
+                divisionCode: '00',
+                debit: 0,
+                credit: topUpAmountIdr,
+                memo: `Guest Deposit ${attachedBand.guestName || 'Guest'}`,
+              },
+            ],
+            createdBy: staffEmail,
+            createdAt: serverTimestamp(),
+          }),
+        ]);
+      }
 
       playNfcBeep('ok', true);
       setCashReceivedInput('');
       setTopUpNote('');
+      triggerScanFlash(
+        {
+          tone: 'success',
+          headline: `TOP UP +${formatIDR(topUpAmountIdr)}`,
+          guestName: attachedBand.guestName || 'Guest',
+          bandCode,
+          detail: `New Balance: ${formatIDR(updatedPoints * NFC_COIN_VALUE_IDR)} (${updatedPoints.toLocaleString()} Pts)`,
+          subDetail: `${topUpPaymentMethod} · ${refCode}`,
+        },
+        1750
+      );
       setFeedback({
         type: 'success',
-        title: `Added +${parsedTopUpPoints.toLocaleString()} Pts to ${bandCode} (${refCode})`,
-        detail: `${attachedBand.guestName || 'Guest'} · ${formatIDR(topUpAmountIdr)} via ${topUpPaymentMethod} · New balance: ${updatedPoints.toLocaleString()} Pts`,
+        title: `Added +${formatIDR(topUpAmountIdr)} to ${bandCode} (${refCode})`,
+        detail: `${attachedBand.guestName || 'Guest'} · ${topUpPaymentMethod} · New balance: ${formatIDR(
+          updatedPoints * NFC_COIN_VALUE_IDR
+        )} (${updatedPoints.toLocaleString()} Pts)`,
         ctaLabel: 'Go to POS',
         ctaTab: 'pos',
       });
@@ -1516,7 +1866,7 @@ export default function UnifiedCounterStation({
       setFeedback({
         type: 'error',
         title: 'Top-up failed',
-        detail: err?.message || 'Could not add points.',
+        detail: err?.message || 'Could not add balance.',
       });
     } finally {
       setSubmittingTopUp(false);
@@ -1524,137 +1874,179 @@ export default function UnifiedCounterStation({
   };
 
   // =========================================================================
-  // ONE-TAP REDEEM HANDLER
+  // ONE-TAP REDEEM & STATION-LOCKED AUTO-REDEEM (ATOMIC D1 + FALLBACK)
   // =========================================================================
-  const handleRedeemItem = async (item: UnifiedRedeemItem) => {
-    if (!attachedBand || item.isRedeemed || redeemingItemId) return;
-    if (enforcePhysicalScanOnly && !verifiedByPhysicalScan) {
-      setFeedback({ type: 'error', title: 'Scan guest wristband physically first.' });
-      return;
-    }
-
+  const executeRedeemForBand = async (
+    targetBand: StoredWristbandDoc,
+    targetBooking: Booking | null,
+    allItems: UnifiedRedeemItem[],
+    item: UnifiedRedeemItem,
+    opts?: { autoClearAfter?: boolean; checkpointLabel?: string }
+  ) => {
+    if (item.isRedeemed || redeemingItemId) return;
     setRedeemingItemId(item.id);
     setFeedback(null);
+
     const nowIso = new Date().toISOString();
     const staffEmail = auth.currentUser?.email || userEmail || 'station-staff';
-    const bandBookingId = getBandBookingIdForDoc(attachedBand);
-    const bandCode = getBandCodeForDoc(attachedBand);
+    const bandBookingId = getBandBookingIdForDoc(targetBand);
+    const bandCode = getBandCodeForDoc(targetBand);
+    const stationTitle = opts?.checkpointLabel || activeCounterLabel;
+
+    const updatedEntitlements: RfidEntitlementItem[] = allItems.map((bItem, idx) => {
+      const isTarget = bItem.id === item.id;
+      const nowRedeemed = isTarget ? true : bItem.isRedeemed;
+      return {
+        id: bItem.sourceEntitlementId || bItem.id,
+        name: bItem.label,
+        category: bItem.category,
+        checkpointCategory: bItem.category,
+        categoryKey: bItem.categoryKey,
+        iconKey: bItem.iconKey,
+        ...(bItem.reiconName ? { reiconName: bItem.reiconName } : {}),
+        ...(bItem.customIconSvg ? { customIconSvg: bItem.customIconSvg } : {}),
+        sequence: idx + 1,
+        quantity: 1,
+        source: bItem.source,
+        ...(bItem.posOrderId ? { posOrderId: bItem.posOrderId } : {}),
+        ...(bItem.posOrderRef ? { posOrderRef: bItem.posOrderRef } : {}),
+        ...(bItem.productId ? { productId: bItem.productId } : {}),
+        ...(bItem.productDocId ? { productDocId: bItem.productDocId } : {}),
+        ...(bItem.unitLabel ? { unitLabel: bItem.unitLabel } : {}),
+        ...(bItem.pointsPaid ? { pointsPaid: bItem.pointsPaid } : {}),
+        ...(bItem.agentId ? { agentId: bItem.agentId } : {}),
+        ...(bItem.agentName ? { agentName: bItem.agentName } : {}),
+        ...(typeof bItem.commissionPct === 'number' && bItem.commissionPct > 0
+          ? { commissionPct: bItem.commissionPct }
+          : {}),
+        ...(typeof bItem.allocatedCommissionIDR === 'number' && bItem.allocatedCommissionIDR > 0
+          ? { allocatedCommissionIDR: bItem.allocatedCommissionIDR }
+          : {}),
+        allocatedRevenue: bItem.allocatedRevenue,
+        active: !nowRedeemed,
+        status: nowRedeemed ? 'inactive' : 'active',
+        scannedAt: isTarget ? nowIso : bItem.redeemedAt,
+        scannedBy: isTarget ? staffEmail : undefined,
+      };
+    });
+
+    const allRedeemed =
+      updatedEntitlements.length > 0 &&
+      updatedEntitlements.every((e) => !e.active || e.status === 'inactive');
+    const allocatedRevenue =
+      item.source === 'pos_addon'
+        ? Math.round(Number(item.allocatedRevenue || item.pointsPaid || 0))
+        : 0;
+    const currentCoins = getBandCoinBalance(targetBand);
+    const historyEntry = {
+      id: `redeem_${Date.now()}`,
+      timestamp: nowIso,
+      bandDocId: targetBand.id,
+      bandBookingId,
+      bandSuffix: targetBand.bandSuffix,
+      uid: targetBand.uid,
+      bookingId: targetBand.bookingId || '',
+      slotIndex: Number(targetBand.slotIndex || 1),
+      slotLabel: targetBand.slotLabel || 'Guest #1',
+      actionType: 'ACTIVITY_REDEEMED',
+      title: `Redeemed${item.source === 'pos_addon' ? ' Add-On' : ''}: ${item.label}`,
+      details: `Redeem Station (${stationTitle})${
+        item.posOrderRef ? ` · ${item.posOrderRef}` : ''
+      }`,
+      pointsDelta: 0,
+      balanceAfter: currentCoins,
+      staffName: staffEmail,
+    };
 
     try {
-      const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(bandRef);
-        if (!snap.exists()) throw new Error('Wristband record not found.');
-        const data = snap.data() as any;
+      if (isD1BackendEnabled()) {
+        const prevRedeemedIds = Array.isArray((targetBand as any).redeemedEntitlements)
+          ? [...(targetBand as any).redeemedEntitlements]
+          : [];
+        const entIdToAdd = item.sourceEntitlementId || item.id;
+        if (!prevRedeemedIds.includes(entIdToAdd)) prevRedeemedIds.push(entIdToAdd);
 
-        const updatedEntitlements: RfidEntitlementItem[] = resolvedPackage.allItems.map(
-          (bItem, idx) => {
-            const isTarget = bItem.id === item.id;
-            const nowRedeemed = isTarget ? true : bItem.isRedeemed;
-            return {
-              id: bItem.sourceEntitlementId || bItem.id,
-              name: bItem.label,
-              category: bItem.category,
-              checkpointCategory: bItem.category,
-              categoryKey: bItem.categoryKey,
-              iconKey: bItem.iconKey,
-              ...(bItem.reiconName ? { reiconName: bItem.reiconName } : {}),
-              ...(bItem.customIconSvg ? { customIconSvg: bItem.customIconSvg } : {}),
-              sequence: idx + 1,
-              quantity: 1,
-              source: bItem.source,
-              ...(bItem.posOrderId ? { posOrderId: bItem.posOrderId } : {}),
-              ...(bItem.posOrderRef ? { posOrderRef: bItem.posOrderRef } : {}),
-              ...(bItem.productId ? { productId: bItem.productId } : {}),
-              ...(bItem.productDocId ? { productDocId: bItem.productDocId } : {}),
-              ...(bItem.unitLabel ? { unitLabel: bItem.unitLabel } : {}),
-              ...(bItem.pointsPaid ? { pointsPaid: bItem.pointsPaid } : {}),
-              ...(bItem.agentId ? { agentId: bItem.agentId } : {}),
-              ...(bItem.agentName ? { agentName: bItem.agentName } : {}),
-              ...(typeof bItem.commissionPct === 'number' && bItem.commissionPct > 0
-                ? { commissionPct: bItem.commissionPct }
-                : {}),
-              ...(typeof bItem.allocatedCommissionIDR === 'number' &&
-              bItem.allocatedCommissionIDR > 0
-                ? { allocatedCommissionIDR: bItem.allocatedCommissionIDR }
-                : {}),
-              allocatedRevenue: bItem.allocatedRevenue,
-              active: !nowRedeemed,
-              status: nowRedeemed ? 'inactive' : 'active',
-              scannedAt: isTarget ? nowIso : bItem.redeemedAt,
-              scannedBy: isTarget ? staffEmail : undefined,
-            };
-          }
-        );
-
-        const allRedeemed =
-          updatedEntitlements.length > 0 &&
-          updatedEntitlements.every((e) => !e.active || e.status === 'inactive');
-        const currentCoins = getBandCoinBalance({ id: snap.id, ...data });
-        const prevHistory = Array.isArray(data.bandHistory) ? data.bandHistory : [];
-        const historyEntry = {
-          id: `redeem_${Date.now()}`,
-          timestamp: nowIso,
-          bandDocId: attachedBand.id,
-          bandBookingId,
-          bandSuffix: attachedBand.bandSuffix,
-          uid: attachedBand.uid,
-          bookingId: attachedBand.bookingId || '',
-          slotIndex: Number(attachedBand.slotIndex || 1),
-          slotLabel: attachedBand.slotLabel || 'Guest #1',
-          actionType: 'ACTIVITY_REDEEMED',
-          title: `Redeemed${item.source === 'pos_addon' ? ' Add-On' : ''}: ${item.label}`,
-          details: `Redeem Station (${activeCounterLabel})${
-            item.posOrderRef ? ` · ${item.posOrderRef}` : ''
-          }`,
-          pointsDelta: 0,
-          balanceAfter: currentCoins,
-          staffName: staffEmail,
-        };
-
-        const bandUpdates: Record<string, any> = {
+        const bandPatch: Record<string, any> = {
           entitlements: updatedEntitlements,
-          redeemedEntitlements: arrayUnion(item.sourceEntitlementId || item.id),
+          redeemedEntitlements: prevRedeemedIds,
           hasAnyRedemption: true,
           redeemed: allRedeemed,
-          bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
           lastActionAt: nowIso,
-          lastActionSummary: `Redeemed (${activeCounterLabel}): ${item.label}`,
-          updatedAt: serverTimestamp(),
+          lastActionSummary: `Redeemed (${stationTitle}): ${item.label}`,
         };
-
         if (item.kind === 'depart_boat') {
-          bandUpdates.fastboatDepartStatus = 'redeemed';
-          bandUpdates.fastboatDepartRedeemedAt = nowIso;
+          bandPatch.fastboatDepartStatus = 'redeemed';
+          bandPatch.fastboatDepartRedeemedAt = nowIso;
         } else if (item.kind === 'return_boat') {
-          bandUpdates.fastboatReturnStatus = 'redeemed';
-          bandUpdates.fastboatReturnRedeemedAt = nowIso;
+          bandPatch.fastboatReturnStatus = 'redeemed';
+          bandPatch.fastboatReturnRedeemedAt = nowIso;
         }
 
-        tx.update(bandRef, bandUpdates);
-      });
+        await d1PosAtomicCommitClient({
+          mode: 'redeem',
+          bandDocId: targetBand.id,
+          bandPatch,
+          prependHistory: historyEntry,
+          redeemedEntitlementId: entIdToAdd,
+          extraWrites: [
+            {
+              collection: 'rfid_logs',
+              docId: `red_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              data: {
+                uid: targetBand.uid,
+                bandBookingId,
+                bandCode,
+                bookingId: targetBand.bookingId,
+                guestName: targetBand.guestName,
+                action: `Redeemed (${stationTitle}${item.source === 'pos_addon' ? ' Add-On' : ''}): ${item.label}`,
+                location: `${stationTitle} Redeem Station`,
+                timestamp: nowIso,
+                amount: allocatedRevenue,
+                status: 'success',
+                category: item.categoryKey,
+                source: item.source,
+                ...(item.posOrderId ? { posOrderId: item.posOrderId } : {}),
+                operatorEmail: staffEmail,
+              },
+            },
+          ],
+        });
+      } else {
+        const bandRef = doc(db, 'rfid_wristbands', targetBand.id);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(bandRef);
+          if (!snap.exists()) throw new Error('Wristband record not found.');
+          const data = snap.data() as any;
+          const prevHistory = Array.isArray(data.bandHistory) ? data.bandHistory : [];
 
-      const allocatedRevenue =
-        item.source === 'pos_addon'
-          ? Math.round(Number(item.allocatedRevenue || item.pointsPaid || 0))
-          : 0;
+          const bandUpdates: Record<string, any> = {
+            entitlements: updatedEntitlements,
+            redeemedEntitlements: arrayUnion(item.sourceEntitlementId || item.id),
+            hasAnyRedemption: true,
+            redeemed: allRedeemed,
+            bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
+            lastActionAt: nowIso,
+            lastActionSummary: `Redeemed (${stationTitle}): ${item.label}`,
+            updatedAt: serverTimestamp(),
+          };
+          if (item.kind === 'depart_boat') {
+            bandUpdates.fastboatDepartStatus = 'redeemed';
+            bandUpdates.fastboatDepartRedeemedAt = nowIso;
+          } else if (item.kind === 'return_boat') {
+            bandUpdates.fastboatReturnStatus = 'redeemed';
+            bandUpdates.fastboatReturnRedeemedAt = nowIso;
+          }
+          tx.update(bandRef, bandUpdates);
+        });
 
-      const hasRealBooking =
-        Boolean(attachedBand.bookingId) && !attachedBand.bookingId.startsWith('WLK-');
-      const divCode =
-        CATEGORY_MODULE_BY_KEY[item.categoryKey]?.divisionCode ||
-        resolveDivisionFromCategory(`${item.category} ${item.label}`);
-
-      // Fire secondary redemption logs, booking updates & revenue recognition in parallel background
-      const redeemBgTasks: Array<Promise<unknown>> = [
-        addDoc(collection(db, 'rfid_logs'), {
-          uid: attachedBand.uid,
+        void addDoc(collection(db, 'rfid_logs'), {
+          uid: targetBand.uid,
           bandBookingId,
           bandCode,
-          bookingId: attachedBand.bookingId,
-          guestName: attachedBand.guestName,
-          action: `Redeemed (${activeCounterLabel}${item.source === 'pos_addon' ? ' Add-On' : ''}): ${item.label}`,
-          location: `${activeCounterLabel} Redeem Station`,
+          bookingId: targetBand.bookingId,
+          guestName: targetBand.guestName,
+          action: `Redeemed (${stationTitle}${item.source === 'pos_addon' ? ' Add-On' : ''}): ${item.label}`,
+          location: `${stationTitle} Redeem Station`,
           timestamp: nowIso,
           amount: allocatedRevenue,
           status: 'success',
@@ -1662,13 +2054,23 @@ export default function UnifiedCounterStation({
           source: item.source,
           ...(item.posOrderId ? { posOrderId: item.posOrderId } : {}),
           operatorEmail: staffEmail,
-        }),
+        }).catch(() => {});
+      }
+
+      const hasRealBooking =
+        Boolean(targetBand.bookingId) && !targetBand.bookingId.startsWith('WLK-');
+      const divCode =
+        CATEGORY_MODULE_BY_KEY[item.categoryKey]?.divisionCode ||
+        resolveDivisionFromCategory(`${item.category} ${item.label}`);
+      const targetAgent = resolveBandAgentAttribution(targetBand, targetBooking, agents);
+
+      const redeemBgTasks: Array<Promise<unknown>> = [
         recognizeItemRedemptionFinalRevenue({
-          bandDocId: attachedBand.id,
-          bandUid: attachedBand.uid || bandCode,
+          bandDocId: targetBand.id,
+          bandUid: targetBand.uid || bandCode,
           bandCode,
-          bookingId: hasRealBooking ? attachedBand.bookingId : undefined,
-          guestName: attachedBand.guestName || 'Guest',
+          bookingId: hasRealBooking ? targetBand.bookingId : undefined,
+          guestName: targetBand.guestName || 'Guest',
           entitlementId: item.sourceEntitlementId || item.id,
           itemName: item.label,
           categoryKey: item.categoryKey,
@@ -1677,9 +2079,9 @@ export default function UnifiedCounterStation({
           source: item.source,
           posOrderId: item.posOrderId,
           posOrderRef: item.posOrderRef,
-          agentId: item.agentId || (item.source === 'pos_addon' ? resolvedAgent?.agentId : undefined),
+          agentId: item.agentId || (item.source === 'pos_addon' ? targetAgent?.agentId : undefined),
           agentName:
-            item.agentName || (item.source === 'pos_addon' ? resolvedAgent?.agentName : undefined),
+            item.agentName || (item.source === 'pos_addon' ? targetAgent?.agentName : undefined),
           commissionPct: item.commissionPct,
           allocatedCommissionIDR: item.allocatedCommissionIDR,
           staffEmail,
@@ -1701,23 +2103,22 @@ export default function UnifiedCounterStation({
           bookingUpdates.fastboatReturnRedeemedAt = nowIso;
         }
         redeemBgTasks.push(
-          updateDoc(doc(db, 'bookings', attachedBand.bookingId), bookingUpdates),
-          recognizeBookingRevenueOnRedeem(attachedBooking || attachedBand.bookingId, {
-            rfidUid: attachedBand.uid,
+          updateDoc(doc(db, 'bookings', targetBand.bookingId), bookingUpdates),
+          recognizeBookingRevenueOnRedeem(targetBooking || targetBand.bookingId, {
+            rfidUid: targetBand.uid,
             redeemedBy: staffEmail,
             redeemedAt: nowIso,
             redeemedItemName: item.label,
-            bandDocId: attachedBand.id,
+            bandDocId: targetBand.id,
             bandBookingId,
-            bandSuffix: attachedBand.bandSuffix,
+            bandSuffix: targetBand.bandSuffix,
             bandCode,
-            slotIndex: attachedBand.slotIndex,
-            slotLabel: attachedBand.slotLabel,
-            guestType: attachedBand.guestType,
+            slotIndex: targetBand.slotIndex,
+            slotLabel: targetBand.slotLabel,
+            guestType: targetBand.guestType,
           })
         );
       }
-
       void Promise.allSettled(redeemBgTasks);
 
       playNfcBeep('ok', true);
@@ -1725,10 +2126,29 @@ export default function UnifiedCounterStation({
         navigator.vibrate(40);
       }
 
+      if (opts?.autoClearAfter) {
+        setCheckpointCount((c) => c + 1);
+        setAttachedBandDocId('');
+        setVerifiedByPhysicalScan(false);
+        setScanInput('');
+      }
+
+      triggerScanFlash(
+        {
+          tone: 'success',
+          headline: 'OK · REDEEMED',
+          guestName: targetBand.guestName || 'Guest',
+          bandCode,
+          detail: item.label,
+          subDetail: `${stationTitle} · Ready for next guest`,
+        },
+        1600
+      );
+
       setFeedback({
         type: 'success',
         title: `Redeemed: ${item.label}`,
-        detail: `${attachedBand.guestName || 'Guest'} (${bandCode})${
+        detail: `${targetBand.guestName || 'Guest'} (${bandCode})${
           item.source === 'pos_addon' && allocatedRevenue > 0
             ? ` · Final Revenue ${formatIDR(allocatedRevenue)} posted`
             : ' · Completed'
@@ -1736,6 +2156,16 @@ export default function UnifiedCounterStation({
       });
     } catch (err: any) {
       playNfcBeep('err', true);
+      triggerScanFlash(
+        {
+          tone: 'error',
+          headline: 'REDEEM FAILED',
+          guestName: targetBand.guestName || 'Guest',
+          bandCode,
+          detail: err?.message || 'Could not redeem item.',
+        },
+        2400
+      );
       setFeedback({
         type: 'error',
         title: 'Redemption failed',
@@ -1743,6 +2173,149 @@ export default function UnifiedCounterStation({
       });
     } finally {
       setRedeemingItemId(null);
+    }
+  };
+
+  const handleRedeemItem = async (item: UnifiedRedeemItem) => {
+    if (!attachedBand || item.isRedeemed || redeemingItemId) return;
+    if (enforcePhysicalScanOnly && !verifiedByPhysicalScan) {
+      setFeedback({ type: 'error', title: 'Scan guest wristband physically first.' });
+      return;
+    }
+    await executeRedeemForBand(attachedBand, attachedBooking, resolvedPackage.allItems, item);
+  };
+
+  const runCheckpointAutoRedeem = async (targetBand: StoredWristbandDoc) => {
+    if (checkpointLock === 'manual') return;
+    const targetBooking = targetBand.bookingId
+      ? bookings.find((b) => b.id === targetBand.bookingId) || null
+      : null;
+    const { allItems } = resolveBandItems(targetBand, targetBooking);
+    const bandCode = getBandCodeForDoc(targetBand);
+    const cpMeta = REDEEM_CHECKPOINT_OPTIONS.find((c) => c.id === checkpointLock);
+    const cpLabel = cpMeta?.label || checkpointLock;
+
+    const matchesCheckpoint = (item: UnifiedRedeemItem): boolean => {
+      const lower = item.label.toLowerCase();
+      if (checkpointLock === 'depart_boat') {
+        return (
+          item.kind === 'depart_boat' ||
+          (item.categoryKey === 'boat' &&
+            (lower.includes('depart') ||
+              lower.includes('bali - nusa penida') ||
+              lower.includes('sanur')))
+        );
+      }
+      if (checkpointLock === 'return_boat') {
+        return (
+          item.kind === 'return_boat' ||
+          (item.categoryKey === 'boat' &&
+            (lower.includes('return') || lower.includes('nusa penida - bali')))
+        );
+      }
+      if (checkpointLock === 'meal') {
+        return (
+          item.categoryKey === 'fnb' ||
+          item.category === 'Meal' ||
+          /lunch|buffet|meal|dinner|breakfast|drink|food/.test(lower)
+        );
+      }
+      if (checkpointLock === 'watersport') {
+        return (
+          item.categoryKey === 'watersport' ||
+          /banana|jetski|snorkel|donut|kayak|canoe|watersport|diving/.test(lower)
+        );
+      }
+      if (checkpointLock === 'tour') {
+        return (
+          item.categoryKey === 'tour' ||
+          item.categoryKey === 'package' ||
+          /tour|island|kelingking|diamond|broken|angel/.test(lower)
+        );
+      }
+      return false;
+    };
+
+    const matchingItems = allItems.filter(matchesCheckpoint);
+    const firstPending = matchingItems.find((i) => !i.isRedeemed);
+
+    if (firstPending) {
+      await executeRedeemForBand(targetBand, targetBooking, allItems, firstPending, {
+        autoClearAfter: true,
+        checkpointLabel: cpLabel,
+      });
+      return;
+    }
+
+    if (matchingItems.length > 0) {
+      const prev = matchingItems[0];
+      const prevTime = prev.redeemedAt
+        ? new Date(prev.redeemedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : '';
+      playNfcBeep('err', true);
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([120, 60, 120]);
+      }
+      setAttachedBandDocId('');
+      setVerifiedByPhysicalScan(false);
+      triggerScanFlash(
+        {
+          tone: 'error',
+          headline: 'ALREADY USED',
+          guestName: targetBand.guestName || 'Guest',
+          bandCode,
+          detail: prev.label,
+          subDetail: prevTime ? `Previously redeemed at ${prevTime}` : 'Already redeemed earlier',
+        },
+        2400
+      );
+      return;
+    }
+
+    // No matching ticket on this band
+    playNfcBeep('err', true);
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([120, 60, 120]);
+    }
+    triggerScanFlash(
+      {
+        tone: 'warning',
+        headline: 'NOT INCLUDED',
+        guestName: targetBand.guestName || 'Guest',
+        bandCode,
+        detail: `No ${cpLabel} ticket on this band`,
+        subDetail: `Balance: ${formatIDR(getBandCoinBalance(targetBand) * NFC_COIN_VALUE_IDR)}`,
+        actionLabel: canUsePos ? 'Sell in POS' : undefined,
+        onAction: canUsePos
+          ? () => {
+              dismissScanFlash();
+              setActiveTab('pos');
+            }
+          : undefined,
+      },
+      3000
+    );
+  };
+
+  // Wire live scan hook for Station-Locked Auto-Redeem & Express Tap-to-Pay
+  scanActionHookRef.current = (matchedBand, fromPhysical) => {
+    if (!fromPhysical) return;
+    if (activeTab === 'redeem' && checkpointLock !== 'manual') {
+      void runCheckpointAutoRedeem(matchedBand);
+      return;
+    }
+    if (
+      activeTab === 'pos' &&
+      canUsePos &&
+      (expressTapToPay || isFnbRole) &&
+      cartLines.length > 0 &&
+      paymentTender === 'band_points' &&
+      !submittingPos
+    ) {
+      void executePosSaleForBand(matchedBand, {
+        autoClearAfter: true,
+        forceInstantRedeem: isFnbRole ? true : instantRedeem,
+      });
     }
   };
 
@@ -2262,10 +2835,10 @@ export default function UnifiedCounterStation({
                           <div className="pt-2.5 border-t border-[#F1F5F9] flex items-end justify-between gap-2 min-w-0">
                             <div className="tabular-nums min-w-0">
                               <div className="text-[15px] font-bold text-[#0F766E] leading-tight truncate">
-                                {pts.toLocaleString()} Pts
+                                {formatIDR(publishedPrice)}
                               </div>
                               <div className="text-[11px] text-[#64748B] mt-0.5 truncate">
-                                {formatIDR(publishedPrice)}/{prod.unitLabel || 'pax'}
+                                {pts.toLocaleString()} Pts · /{prod.unitLabel || 'pax'}
                               </div>
                             </div>
 
@@ -2284,7 +2857,7 @@ export default function UnifiedCounterStation({
                                 }`}
                               >
                                 {cannotAffordMore ? (
-                                  <span>Low Pts</span>
+                                  <span>Low Bal</span>
                                 ) : (
                                   <>
                                     <Plus className="w-3.5 h-3.5" />
@@ -2336,22 +2909,25 @@ export default function UnifiedCounterStation({
               >
                 <div className="flex items-center justify-between">
                   <div>
-                    <h2 className="text-lg font-bold text-[#0F172A]">Top Up Point</h2>
+                    <h2 className="text-lg font-bold text-[#0F172A]">Top Up Band Wallet</h2>
                     <p className="text-xs text-[#64748B] mt-0.5">
-                      1 Pt = Rp 1.000 · Recorded as Prepaid Deposit (no band rewrite).
+                      Rp 1.000 = 1 Pt · Instant cloud wallet deposit (no chip rewrite).
                     </p>
                   </div>
                   {attachedBand && (
                     <div className="text-right tabular-nums">
                       <div className="text-[11px] text-[#64748B]">After Top-Up</div>
                       <div className="text-base font-bold text-[#0F766E]">
+                        {formatIDR((bandPointsBalance + parsedTopUpPoints) * NFC_COIN_VALUE_IDR)}
+                      </div>
+                      <div className="text-[10px] text-[#64748B]">
                         {(bandPointsBalance + parsedTopUpPoints).toLocaleString()} Pts
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Preset Points */}
+                {/* Preset Amounts (IDR-first) */}
                 <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {PRESET_POINTS.map((preset) => {
                     const active = parsedTopUpPoints === preset;
@@ -2366,13 +2942,15 @@ export default function UnifiedCounterStation({
                             : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
                         }`}
                       >
-                        <div className="text-sm font-bold">{preset.toLocaleString()} Pts</div>
+                        <div className="text-xs sm:text-sm font-bold">
+                          {formatIDR(preset * NFC_COIN_VALUE_IDR)}
+                        </div>
                         <div
                           className={`text-[11px] mt-0.5 ${
                             active ? 'text-teal-100' : 'text-slate-500'
                           }`}
                         >
-                          {formatIDR(preset * NFC_COIN_VALUE_IDR)}
+                          +{preset.toLocaleString()} Pts
                         </div>
                       </button>
                     );
@@ -2502,11 +3080,51 @@ export default function UnifiedCounterStation({
               </form>
             )}
 
-            {/* VIEW C: 1-TAP REDEEM */}
+            {/* VIEW C: 1-TAP STATION-LOCKED & MANUAL REDEEM */}
             {activeTab === 'redeem' && (
-              <div className="max-w-2xl mx-auto">
+              <div className="max-w-2xl mx-auto space-y-4">
+                {/* Station-Locked Checkpoint Bar */}
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
+                      {checkpointLock === 'manual' ? (
+                        <Unlock className="w-3.5 h-3.5 text-[#64748B]" />
+                      ) : (
+                        <Lock className="w-3.5 h-3.5 text-[#0F766E]" />
+                      )}
+                      <span>Station Checkpoint Lock</span>
+                    </div>
+                    {checkpointLock !== 'manual' && (
+                      <span className="text-[11px] font-bold text-[#0F766E] tabular-nums">
+                        1-Tap Auto-Redeem ON · {checkpointCount} scanned
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {REDEEM_CHECKPOINT_OPTIONS.map((opt) => {
+                      const Icon = opt.icon;
+                      const isLocked = checkpointLock === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectCheckpointLock(opt.id)}
+                          className={`px-2.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                            isLocked
+                              ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                              : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569] hover:border-[#0F766E]/40 hover:text-[#0F172A]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{opt.shortLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {!attachedBand ? (
-                  <div className="bg-white border border-[#E2E8F0] rounded-3xl p-10 text-center space-y-5">
+                  <div className="bg-white border border-[#E2E8F0] rounded-3xl p-8 sm:p-10 text-center space-y-5">
                     <button
                       type="button"
                       onClick={handleOneClickScan}
@@ -2514,14 +3132,25 @@ export default function UnifiedCounterStation({
                     >
                       <ScanLine className="w-9 h-9" />
                       <span className="text-sm font-bold">
-                        {scanner.status === 'tap_to_arm' ? 'Enable NFC' : 'Tap to Scan'}
+                        {scanner.status === 'tap_to_arm'
+                          ? 'Enable NFC'
+                          : checkpointLock !== 'manual'
+                          ? '1-Tap Ready'
+                          : 'Tap to Scan'}
                       </span>
                     </button>
                     <div className="space-y-1">
-                      <h2 className="text-lg font-bold text-[#0F172A]">Ready to Redeem</h2>
-                      <p className="text-xs text-[#64748B]">
-                        Hold guest wristband to your NFC phone or USB reader — items appear
-                        immediately.
+                      <h2 className="text-lg font-bold text-[#0F172A]">
+                        {checkpointLock !== 'manual'
+                          ? `Locked: ${
+                              REDEEM_CHECKPOINT_OPTIONS.find((o) => o.id === checkpointLock)?.label
+                            }`
+                          : 'Ready to Redeem'}
+                      </h2>
+                      <p className="text-xs text-[#64748B] max-w-md mx-auto">
+                        {checkpointLock !== 'manual'
+                          ? 'Tap any guest wristband — auto-redeems this checkpoint instantly with a full-screen GREEN / RED flash and resets for the next guest.'
+                          : 'Hold guest wristband to your NFC phone or USB reader — all items appear immediately for 1-tap redemption.'}
                       </p>
                     </div>
                   </div>
@@ -2656,6 +3285,7 @@ export default function UnifiedCounterStation({
                 mode={activeTab}
                 staffEmail={userEmail}
                 staffDisplayName={currentUserProfile?.displayName || undefined}
+                stationDefaultLabel={activeCounterLabel}
                 canViewAllStaff={canViewAllStaffReports}
                 onSelectBandCode={(code) => handleAttachByScanPayload(code, true)}
               />
@@ -2702,10 +3332,13 @@ export default function UnifiedCounterStation({
 
                 <div className="flex items-center justify-between pt-2 border-t border-[#CCFBF1] text-xs tabular-nums">
                   <div>
-                    <span className="text-[#475569]">Balance: </span>
+                    <span className="text-[#475569]">Wallet: </span>
                     <strong className="text-[#0F766E] text-sm">
-                      {bandPointsBalance.toLocaleString()} Pts
+                      {formatIDR(bandPointsBalance * NFC_COIN_VALUE_IDR)}
                     </strong>
+                    <span className="text-[11px] text-[#64748B] ml-1">
+                      ({bandPointsBalance.toLocaleString()} Pts)
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -2833,23 +3466,46 @@ export default function UnifiedCounterStation({
               className="flex-1 flex flex-col min-h-0 overflow-hidden"
             >
               {/* Order Header */}
-              <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
-                  <ShoppingCart className="w-4 h-4 text-[#0F766E]" />
-                  <h2 className="text-sm font-bold text-[#0F172A]">
+              <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShoppingCart className="w-4 h-4 text-[#0F766E] shrink-0" />
+                  <h2 className="text-sm font-bold text-[#0F172A] truncate">
                     Order ({posTotals.totalItems})
                   </h2>
                 </div>
-                {cartLines.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setCart({})}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Clear</span>
-                  </button>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {!isFnbRole ? (
+                    <button
+                      type="button"
+                      onClick={() => setExpressTapToPay((v) => !v)}
+                      title="Auto-charge & reset when guest taps wristband"
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                        expressTapToPay
+                          ? 'bg-[#F0FDFA] border-[#0F766E] text-[#0F766E]'
+                          : 'bg-white border-[#E2E8F0] text-[#64748B] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      <Zap className="w-3 h-3" />
+                      <span>Express Tap</span>
+                    </button>
+                  ) : (
+                    <span className="px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E]">
+                      <Zap className="w-3 h-3" />
+                      <span>Express F&amp;B</span>
+                    </span>
+                  )}
+
+                  {cartLines.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCart({})}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Payment Tender Selector */}
@@ -2857,7 +3513,7 @@ export default function UnifiedCounterStation({
                 <div className="grid grid-cols-2 gap-1.5">
                   {(
                     [
-                      { id: 'band_points', label: 'Band Points', icon: Coins },
+                      { id: 'band_points', label: 'Band Wallet', icon: Coins },
                       { id: 'cash', label: 'Cash', icon: Banknote },
                       { id: 'qris', label: 'QRIS', icon: QrCode },
                       { id: 'card', label: 'Card / EDC', icon: CreditCard },
@@ -2891,10 +3547,10 @@ export default function UnifiedCounterStation({
                   <div className="mt-2 p-2.5 rounded-xl bg-red-50 border border-red-200 space-y-2 text-xs text-red-900">
                     <div className="flex items-center justify-between gap-2 tabular-nums">
                       <span className="font-bold">
-                        Insufficient Points (Short {pointShortfall.toLocaleString()} Pts)
+                        Low Balance (Short {formatIDR(pointShortfall * NFC_COIN_VALUE_IDR)})
                       </span>
                       <span className="text-[11px] font-semibold text-red-700">
-                        Bal: {bandPointsBalance.toLocaleString()} Pts
+                        Bal: {formatIDR(bandPointsBalance * NFC_COIN_VALUE_IDR)}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -2908,7 +3564,7 @@ export default function UnifiedCounterStation({
                       >
                         Cancel Order
                       </button>
-                      {canUseTopUp && (
+                      {canUseTopUp ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -2917,7 +3573,15 @@ export default function UnifiedCounterStation({
                           }}
                           className="flex-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] cursor-pointer"
                         >
-                          Top Up +{pointShortfall.toLocaleString()} Pts
+                          Top Up +{formatIDR(pointShortfall * NFC_COIN_VALUE_IDR)}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPaymentTender('cash')}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Pay Cash
                         </button>
                       )}
                     </div>
@@ -2930,7 +3594,11 @@ export default function UnifiedCounterStation({
                 {cartLines.length === 0 ? (
                   <div className="h-full min-h-[110px] flex flex-col items-center justify-center text-center text-xs text-slate-400 gap-1.5">
                     <ShoppingCart className="w-6 h-6 text-slate-300" />
-                    <p>Tap products to build an order.</p>
+                    <p>
+                      {expressTapToPay || isFnbRole
+                        ? 'Tap items, then tap guest band to auto-charge.'
+                        : 'Tap products to build an order.'}
+                    </p>
                   </div>
                 ) : (
                   <div className="divide-y divide-[#F1F5F9]">
@@ -2947,10 +3615,7 @@ export default function UnifiedCounterStation({
                           <div className="min-w-0 flex-1">
                             <p className="font-semibold text-[#0F172A] truncate">{product.name}</p>
                             <p className="text-[#64748B] tabular-nums">
-                              {isBandPoints
-                                ? `${unitPts.toLocaleString()} Pts`
-                                : formatIDR(unitPrice)}{' '}
-                              each
+                              {formatIDR(unitPrice)} each
                             </p>
                           </div>
 
@@ -2973,10 +3638,8 @@ export default function UnifiedCounterStation({
                             </button>
                           </div>
 
-                          <span className="font-bold text-[#0F766E] tabular-nums w-[72px] text-right shrink-0">
-                            {isBandPoints
-                              ? `${(unitPts * qty).toLocaleString()} Pts`
-                              : formatIDR(unitPrice * qty)}
+                          <span className="font-bold text-[#0F766E] tabular-nums w-[82px] text-right shrink-0">
+                            {formatIDR(unitPrice * qty)}
                           </span>
                         </div>
                       );
@@ -2987,28 +3650,30 @@ export default function UnifiedCounterStation({
 
               {/* Sticky Order Footer */}
               <div className="p-4 border-t border-[#E2E8F0] bg-[#FAFBF9] space-y-3 shrink-0 pb-20 lg:pb-4">
-                <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-[#E2E8F0] bg-white cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={instantRedeem}
-                    onChange={(e) => {
-                      setInstantRedeem(e.target.checked);
-                      setInstantRedeemManual(true);
-                    }}
-                    className="mt-0.5 w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-[#0F172A] flex items-center gap-1.5">
-                      <Zap className="w-3.5 h-3.5 text-[#0F766E]" />
-                      <span>Deliver &amp; Redeem Now</span>
+                {!isFnbRole && (
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-[#E2E8F0] bg-white cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={instantRedeem}
+                      onChange={(e) => {
+                        setInstantRedeem(e.target.checked);
+                        setInstantRedeemManual(true);
+                      }}
+                      className="mt-0.5 w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#0F172A] flex items-center gap-1.5">
+                        <Zap className="w-3.5 h-3.5 text-[#0F766E]" />
+                        <span>Deliver &amp; Redeem Now</span>
+                      </div>
+                      <p className="text-[11px] text-[#64748B]">
+                        {instantRedeem
+                          ? 'Redeems immediately (F&B / Bar).'
+                          : 'Queues on band for field redemption.'}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-[#64748B]">
-                      {instantRedeem
-                        ? 'Redeems immediately (F&B / Bar).'
-                        : 'Queues on band for field redemption.'}
-                    </p>
-                  </div>
-                </label>
+                  </label>
+                )}
 
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#64748B]">Total</span>
@@ -3018,13 +3683,11 @@ export default function UnifiedCounterStation({
                         hasInsufficientPoints ? 'text-red-600' : 'text-[#0F766E]'
                       }`}
                     >
-                      {isBandPoints
-                        ? `${posTotals.totalPoints.toLocaleString()} Pts`
-                        : formatIDR(posTotals.totalIdr)}
+                      {formatIDR(posTotals.totalIdr)}
                     </div>
                     <div className="text-[11px] text-[#64748B]">
                       {isBandPoints
-                        ? formatIDR(posTotals.totalIdr)
+                        ? `${posTotals.totalPoints.toLocaleString()} Pts · Band Wallet`
                         : POS_PAYMENT_TENDER_LABELS[paymentTender]}
                     </div>
                   </div>
@@ -3047,17 +3710,21 @@ export default function UnifiedCounterStation({
                   ) : !attachedBand ? (
                     <>
                       <ScanLine className="w-4 h-4" />
-                      <span>Scan Band Above to Checkout</span>
+                      <span>
+                        {(expressTapToPay || isFnbRole) && cartLines.length > 0 && isBandPoints
+                          ? 'Tap Guest Band to Auto-Charge'
+                          : 'Scan Band Above to Checkout'}
+                      </span>
                     </>
                   ) : hasInsufficientPoints ? (
                     <>
                       <X className="w-4 h-4" />
-                      <span>Insufficient Points — Cannot Proceed</span>
+                      <span>Insufficient Balance — Cannot Proceed</span>
                     </>
-                  ) : instantRedeem ? (
+                  ) : isFnbRole || instantRedeem ? (
                     <>
                       <Zap className="w-4 h-4" />
-                      <span>Confirm &amp; Redeem Now</span>
+                      <span>Charge &amp; Serve Now</span>
                     </>
                   ) : (
                     <>
@@ -3310,6 +3977,85 @@ export default function UnifiedCounterStation({
                 Cancel
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* HIGH-CONTRAST FULL-SCREEN SCAN FLASH OVERLAY (GREEN / RED / AMBER)*/}
+      {/* ================================================================= */}
+      {scanFlash && (
+        <div
+          role="alert"
+          onClick={dismissScanFlash}
+          className={`fixed inset-0 z-[90] flex items-center justify-center p-6 cursor-pointer transition-opacity ${
+            scanFlash.tone === 'success'
+              ? 'bg-emerald-600/95'
+              : scanFlash.tone === 'warning'
+              ? 'bg-amber-600/95'
+              : 'bg-red-600/95'
+          } text-white backdrop-blur-xs`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md text-center space-y-4"
+          >
+            <div className="w-24 h-24 rounded-full bg-white/20 mx-auto flex items-center justify-center">
+              {scanFlash.tone === 'success' ? (
+                <CheckCircle2 className="w-14 h-14 text-white" />
+              ) : scanFlash.tone === 'warning' ? (
+                <AlertTriangle className="w-14 h-14 text-white" />
+              ) : (
+                <X className="w-14 h-14 text-white" />
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-3xl sm:text-4xl font-extrabold tracking-tight uppercase tabular-nums">
+                {scanFlash.headline}
+              </div>
+              <div className="text-lg font-bold text-white/95">
+                {scanFlash.guestName}
+                {scanFlash.bandCode ? ` · ${scanFlash.bandCode}` : ''}
+              </div>
+              <div className="text-sm font-semibold text-white/90 tabular-nums">
+                {scanFlash.detail}
+              </div>
+              {scanFlash.subDetail && (
+                <div className="text-xs text-white/80 tabular-nums">{scanFlash.subDetail}</div>
+              )}
+            </div>
+
+            {(scanFlash.actionLabel || scanFlash.secondaryLabel) && (
+              <div className="flex items-center justify-center gap-2.5 pt-2">
+                {scanFlash.actionLabel && scanFlash.onAction && (
+                  <button
+                    type="button"
+                    onClick={scanFlash.onAction}
+                    className="px-5 py-2.5 rounded-xl bg-white text-[#0F172A] text-sm font-bold hover:bg-slate-100 cursor-pointer shadow-md"
+                  >
+                    {scanFlash.actionLabel}
+                  </button>
+                )}
+                {scanFlash.secondaryLabel && scanFlash.onSecondary && (
+                  <button
+                    type="button"
+                    onClick={scanFlash.onSecondary}
+                    className="px-5 py-2.5 rounded-xl bg-black/25 border border-white/30 text-white text-sm font-bold hover:bg-black/35 cursor-pointer"
+                  >
+                    {scanFlash.secondaryLabel}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={dismissScanFlash}
+              className="text-xs font-semibold text-white/75 hover:text-white underline cursor-pointer pt-1"
+            >
+              Tap anywhere to continue
+            </button>
           </div>
         </div>
       )}

@@ -14,6 +14,7 @@ import {
   d1GetDocument,
   d1KioskLookupBand,
   d1ListCollection,
+  d1PosAtomicCommit,
   d1ReserveInventory,
   d1UpsertDocument,
   ensureD1Schema,
@@ -386,6 +387,18 @@ export function registerLocalD1Routes(
         station: req.body?.station,
         cashierId: req.body?.cashierId,
       });
+      return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/pos/atomic-commit', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      const result = await d1PosAtomicCommit(db, actor, req.body || {});
       return res.json(result);
     } catch (err) {
       return handleError(res, err);

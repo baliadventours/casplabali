@@ -24,12 +24,14 @@ import {
   StaffReportSummary,
 } from '../../lib/posStaffReportExport';
 import { todayLocalYmd } from '../../lib/erpBlueprintEngine';
+import PosShiftZReport from './PosShiftZReport';
 
 interface PosTransactionsAndReportProps {
   mode: 'transactions' | 'report';
   staffEmail: string;
   staffDisplayName?: string;
   companyName?: string;
+  stationDefaultLabel?: string;
   canViewAllStaff?: boolean;
   onSelectBandCode?: (bandCode: string) => void;
 }
@@ -85,6 +87,7 @@ export default function PosTransactionsAndReport({
   staffEmail,
   staffDisplayName,
   companyName = 'Caspla Bali Group',
+  stationDefaultLabel = 'Main Counter POS',
   canViewAllStaff = false,
   onSelectBandCode,
 }: PosTransactionsAndReportProps) {
@@ -92,6 +95,7 @@ export default function PosTransactionsAndReport({
   const [nfcTxs, setNfcTxs] = useState<any[]>([]);
   const [rfidLogs, setRfidLogs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [reportSubTab, setReportSubTab] = useState<'shift' | 'period'>('shift');
 
   const [datePreset, setDatePreset] = useState<DatePreset>('today');
   const [customFrom, setCustomFrom] = useState(todayLocalYmd());
@@ -386,8 +390,47 @@ export default function PosTransactionsAndReport({
 
   return (
     <div className="space-y-4">
-      {/* Top Toolbar */}
-      <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
+      {/* Report Mode Sub-Navigation: Shift Open/Close Z-Report vs Period Summary */}
+      {mode === 'report' && (
+        <div className="inline-flex items-center p-1 rounded-xl bg-white border border-[#E2E8F0]">
+          <button
+            type="button"
+            onClick={() => setReportSubTab('shift')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              reportSubTab === 'shift'
+                ? 'bg-[#0F766E] text-white'
+                : 'text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            Shift Open / Close (Z-Report)
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportSubTab('period')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              reportSubTab === 'period'
+                ? 'bg-[#0F766E] text-white'
+                : 'text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            Period Summary &amp; Ledger
+          </button>
+        </div>
+      )}
+
+      {mode === 'report' && reportSubTab === 'shift' ? (
+        <PosShiftZReport
+          staffEmail={staffEmail}
+          staffDisplayName={staffDisplayName}
+          companyName={companyName}
+          stationDefaultLabel={stationDefaultLabel}
+          canViewAllStaff={canViewAllStaff}
+          allEntries={allEntries}
+        />
+      ) : (
+        <>
+          {/* Top Toolbar */}
+          <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-[#0F172A] tracking-tight">
@@ -771,6 +814,8 @@ export default function PosTransactionsAndReport({
           </table>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

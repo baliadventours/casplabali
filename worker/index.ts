@@ -19,6 +19,7 @@ import {
   d1GetDocument,
   d1KioskLookupBand,
   d1ListCollection,
+  d1PosAtomicCommit,
   d1ReserveInventory,
   d1UpsertDocument,
   ensureD1Schema,
@@ -967,6 +968,14 @@ export default {
           station: body.station,
           cashierId: body.cashierId,
         });
+        return json(res, 200, cors);
+      }
+
+      if (pathname === '/api/pos/atomic-commit' && request.method === 'POST') {
+        const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        const body = (await request.json().catch(() => ({}))) as any;
+        const res = await d1PosAtomicCommit(db as any, actor, body);
         return json(res, 200, cors);
       }
 

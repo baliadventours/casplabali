@@ -669,6 +669,12 @@ service cloud.firestore {
       allow delete: if isManagerOrBoss();
     }
 
+    match /pos_shifts/{id} {
+      allow read: if isStaff();
+      allow create, update: if isCounterOrFieldStaff() || isAccountingOrAbove();
+      allow delete: if isManagerOrBoss();
+    }
+
     match /ota_channels/{id} {
       allow read: if true;
       allow create, update: if isSignedIn();

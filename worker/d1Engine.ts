@@ -1940,6 +1940,209 @@ export async function d1DeductWristbandCoins(
   };
 }
 
+const POS_ATOMIC_ALLOWED_COLLECTIONS = new Set<string>([
+  'pos_orders',
+  'pos_shifts',
+  'rfid_logs',
+  'nfc_transactions',
+  'nfc_tap_logs',
+  'accounting_entries',
+  'accounting_journals',
+  'erp_journals',
+  'bookings',
+  'payouts',
+]);
+
+/**
+ * Single-call atomic server-side POS / Top-Up / Redeem commit for Cloudflare D1.
+ * Verifies live wristband point balance server-side, blocks negative balances with 409 INSUFFICIENT_POINTS,
+ * and writes wristband + order + logs + journals in ONE atomic D1 batch (~40ms).
+ */
+export async function d1PosAtomicCommit(
+  db: D1LikeDatabase,
+  actor: D1ActorContext,
+  args: {
+    mode: 'checkout' | 'topup' | 'redeem';
+    bandDocId: string;
+    pointsDelta?: number;
+    bandPatch?: Record<string, any>;
+    appendEntitlements?: any[];
+    prependHistory?: Record<string, any> | null;
+    prependPurchases?: any[];
+    redeemedEntitlementId?: string;
+    extraWrites?: Array<{
+      collection: string;
+      docId: string;
+      data: Record<string, any>;
+    }>;
+  }
+) {
+  await ensureD1Schema(db);
+  if (!actor.isStaff) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      'Unauthorized: Staff role required for POS / Counter operations.'
+    );
+  }
+  const bandDocId = String(args.bandDocId || '').trim();
+  if (!bandDocId) {
+    throw new D1AppError(400, 'invalid-argument', 'Missing bandDocId.');
+  }
+
+  const band = await rawGetDocument(db, 'rfid_wristbands', bandDocId);
+  if (!band) {
+    throw new D1AppError(404, 'not-found', 'Wristband record not found.');
+  }
+
+  const livePoints = Math.max(
+    0,
+    Math.round(
+      Number(
+        band.pointsBalance ??
+          band.balance ??
+          band.coins ??
+          Math.floor(Number(band.walletBalance || 0) / 1000)
+      ) || 0
+    )
+  );
+  const delta = Math.round(Number(args.pointsDelta || 0));
+
+  if (delta < 0 && livePoints < Math.abs(delta)) {
+    throw new D1AppError(
+      409,
+      'INSUFFICIENT_POINTS',
+      `INSUFFICIENT_POINTS: Needs ${Math.abs(delta).toLocaleString()} Pts, band has ${livePoints.toLocaleString()} Pts.`
+    );
+  }
+
+  const nextPoints = Math.max(0, livePoints + delta);
+  const nextWalletIdr = nextPoints * 1000;
+  const nowIso = new Date().toISOString();
+
+  const existingEnts = Array.isArray(band.entitlements) ? [...band.entitlements] : [];
+  const nextEntitlements =
+    Array.isArray(args.bandPatch?.entitlements)
+      ? args.bandPatch!.entitlements
+      : Array.isArray(args.appendEntitlements) && args.appendEntitlements.length > 0
+      ? [...existingEnts, ...args.appendEntitlements]
+      : existingEnts;
+
+  const existingHistory = Array.isArray(band.bandHistory) ? band.bandHistory : [];
+  const nextHistory = args.prependHistory
+    ? [{ ...args.prependHistory, balanceAfter: nextPoints }, ...existingHistory].slice(0, 60)
+    : existingHistory;
+
+  const existingPurchases = Array.isArray(band.purchases) ? band.purchases : [];
+  const nextPurchases =
+    Array.isArray(args.prependPurchases) && args.prependPurchases.length > 0
+      ? [...args.prependPurchases, ...existingPurchases].slice(0, 60)
+      : existingPurchases;
+
+  const existingRedeemedIds = Array.isArray(band.redeemedEntitlements)
+    ? [...band.redeemedEntitlements]
+    : [];
+  if (
+    args.redeemedEntitlementId &&
+    !existingRedeemedIds.includes(args.redeemedEntitlementId)
+  ) {
+    existingRedeemedIds.push(args.redeemedEntitlementId);
+  }
+
+  const nextBand: Record<string, any> = {
+    ...band,
+    ...(args.bandPatch || {}),
+    id: bandDocId,
+    pointsBalance: nextPoints,
+    walletBalance: nextWalletIdr,
+    balance: nextPoints,
+    entitlements: nextEntitlements,
+    bandHistory: nextHistory,
+    purchases: nextPurchases,
+    ...(args.redeemedEntitlementId ? { redeemedEntitlements: existingRedeemedIds } : {}),
+    updatedAt: nowIso,
+  };
+
+  const upsertSql = `INSERT INTO documents (
+    collection, doc_id, status, email, uid, user_id, booking_id, tour_id,
+    date, code, chat_id, slug, category, created_at, updated_at, data
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(collection, doc_id) DO UPDATE SET
+    status = excluded.status,
+    email = excluded.email,
+    uid = excluded.uid,
+    user_id = excluded.user_id,
+    booking_id = excluded.booking_id,
+    tour_id = excluded.tour_id,
+    date = excluded.date,
+    code = excluded.code,
+    chat_id = excluded.chat_id,
+    slug = excluded.slug,
+    category = excluded.category,
+    updated_at = excluded.updated_at,
+    data = excluded.data`;
+
+  const makeStmt = (colName: string, docId: string, docData: Record<string, any>) => {
+    const cleanData = { ...docData, id: docData.id || docId };
+    const cols = extractIndexedColumns(docId, cleanData);
+    return db
+      .prepare(upsertSql)
+      .bind(
+        colName,
+        cols.doc_id,
+        cols.status,
+        cols.email,
+        cols.uid,
+        cols.user_id,
+        cols.booking_id,
+        cols.tour_id,
+        cols.date,
+        cols.code,
+        cols.chat_id,
+        cols.slug,
+        cols.category,
+        cols.created_at,
+        cols.updated_at,
+        JSON.stringify(cleanData)
+      );
+  };
+
+  const statements: D1LikePreparedStatement[] = [makeStmt('rfid_wristbands', bandDocId, nextBand)];
+  const writtenCollections = new Set<string>(['rfid_wristbands']);
+
+  if (Array.isArray(args.extraWrites)) {
+    for (const w of args.extraWrites.slice(0, 20)) {
+      const col = String(w?.collection || '').trim();
+      const id = String(w?.docId || '').trim();
+      if (!col || !id || !POS_ATOMIC_ALLOWED_COLLECTIONS.has(col)) continue;
+      const payload = { ...(w.data || {}) };
+      if (col === 'nfc_transactions') {
+        payload.balanceAfter = nextPoints;
+        if (args.mode === 'topup') payload.pointsBalanceAfter = nextPoints;
+      }
+      statements.push(makeStmt(col, id, payload));
+      writtenCollections.add(col);
+    }
+  }
+
+  if (typeof db.batch === 'function') {
+    await db.batch(statements);
+  } else {
+    for (const stmt of statements) {
+      await stmt.run();
+    }
+  }
+
+  return {
+    success: true,
+    bandDocId,
+    livePointsBefore: livePoints,
+    pointsBalanceAfter: nextPoints,
+    walletBalanceAfter: nextWalletIdr,
+    writtenCollections: Array.from(writtenCollections),
+  };
+}
+
 // =============================================================================
 // Public Sanitized Guest Kiosk Band Lookup (Single Band Only — Zero PII Leak)
 // =============================================================================

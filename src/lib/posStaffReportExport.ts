@@ -20,6 +20,26 @@ export interface StaffLedgerEntry {
   status: string;
 }
 
+export interface ShiftReconciliationSummary {
+  shiftId: string;
+  status: 'open' | 'closed';
+  stationName: string;
+  staffName: string;
+  staffEmail: string;
+  openedAt: string;
+  closedAt?: string;
+  openingFloatIdr: number;
+  cashCollectedIdr: number;
+  qrisCollectedIdr: number;
+  cardCollectedIdr: number;
+  transferCollectedIdr: number;
+  bandWalletSpentIdr: number;
+  expectedCashIdr: number;
+  actualCashCountedIdr?: number;
+  varianceIdr?: number;
+  handoverNote?: string;
+}
+
 export interface StaffReportSummary {
   companyName: string;
   staffLabel: string;
@@ -35,6 +55,7 @@ export interface StaffReportSummary {
   redeemCount: number;
   tenderBreakdown: Array<{ method: string; count: number; amountIdr: number }>;
   categoryBreakdown: Array<{ category: string; count: number; amountIdr: number }>;
+  shiftReconciliation?: ShiftReconciliationSummary;
 }
 
 const fmtIdr = (v: number) => `Rp ${Math.round(Number(v || 0)).toLocaleString('id-ID')}`;
@@ -61,20 +82,55 @@ function triggerDownload(blob: Blob, filename: string) {
 
 /**
  * Exports a clean multi-worksheet Excel workbook (.xls SpreadsheetML)
- * containing Summary, Payment Tenders, Category Breakdown, and Itemized Transactions.
+ * containing Summary, Shift Cash Reconciliation (if Z-Report), Payment Tenders, and Itemized Transactions.
  */
 export function exportStaffReportToExcel(
   summary: StaffReportSummary,
   entries: StaffLedgerEntry[]
 ) {
   const safeDate = summary.dateRangeLabel.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32);
+  const rec = summary.shiftReconciliation;
 
-  const summaryRows = [
-    ['Caspla Bali Group — Staff POS & Counter Shift Report', ''],
+  const shiftRows: Array<Array<string | number>> = rec
+    ? [
+        ['Cash Drawer Reconciliation (Z-Report)', ''],
+        ['Shift ID', rec.shiftId],
+        ['Station', rec.stationName],
+        ['Status', rec.status.toUpperCase()],
+        ['Opened At', new Date(rec.openedAt).toLocaleString('en-GB')],
+        ['Closed At', rec.closedAt ? new Date(rec.closedAt).toLocaleString('en-GB') : 'In Progress'],
+        ['Opening Cash Float (IDR)', Math.round(rec.openingFloatIdr)],
+        ['Cash Sales & Top-Ups (IDR)', Math.round(rec.cashCollectedIdr)],
+        ['Expected Cash in Drawer (IDR)', Math.round(rec.expectedCashIdr)],
+        [
+          'Actual Cash Counted (IDR)',
+          rec.actualCashCountedIdr !== undefined ? Math.round(rec.actualCashCountedIdr) : 'Pending',
+        ],
+        [
+          'Cash Variance Over / Short (IDR)',
+          rec.varianceIdr !== undefined ? Math.round(rec.varianceIdr) : 0,
+        ],
+        ['QRIS Collected (IDR)', Math.round(rec.qrisCollectedIdr)],
+        ['Card / EDC Collected (IDR)', Math.round(rec.cardCollectedIdr)],
+        ['Bank Transfer Collected (IDR)', Math.round(rec.transferCollectedIdr)],
+        ['Band Wallet Spent (IDR)', Math.round(rec.bandWalletSpentIdr)],
+        ['Handover Note', rec.handoverNote || '-'],
+        ['', ''],
+      ]
+    : [];
+
+  const summaryRows: Array<Array<string | number>> = [
+    [
+      rec
+        ? 'Caspla Bali Group — Staff Shift Close Z-Report'
+        : 'Caspla Bali Group — Staff POS & Counter Shift Report',
+      '',
+    ],
     ['Generated At', summary.generatedAtLabel],
     ['Staff / Scope', summary.staffLabel],
     ['Period', summary.dateRangeLabel],
     ['', ''],
+    ...shiftRows,
     ['Metric', 'Value'],
     ['Total Cash / Non-Points Collected (IDR)', summary.totalCashInIdr],
     ['POS Add-On Sales (IDR Value)', summary.totalPosSalesIdr],
@@ -187,9 +243,14 @@ export function exportStaffReportToPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.text(summary.companyName || 'Caspla Bali Group', margin, 11);
+  const rec = summary.shiftReconciliation;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.text('Staff POS, Top Up & Redeem Shift Report', margin, 17.5);
+  doc.text(
+    rec ? 'Staff Shift Close Cash Handover (Z-Report)' : 'Staff POS, Top Up & Redeem Shift Report',
+    margin,
+    17.5
+  );
   doc.setFontSize(8.5);
   doc.text(`Generated: ${summary.generatedAtLabel}`, pageWidth - margin, 11, { align: 'right' });
   doc.text(`Period: ${summary.dateRangeLabel}`, pageWidth - margin, 17.5, { align: 'right' });
@@ -200,6 +261,80 @@ export function exportStaffReportToPdf(
   doc.setFontSize(10);
   doc.text(`Staff Scope: ${summary.staffLabel}`, margin, y);
   y += 6;
+
+  // Optional Shift Cash Drawer Reconciliation (Z-Report)
+  if (rec) {
+    doc.setFillColor(240, 253, 250);
+    doc.setDrawColor(153, 246, 228);
+    doc.roundedRect(margin, y, pageWidth - margin * 2, 34, 2, 2, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(15, 118, 110);
+    doc.text(
+      `CASH DRAWER RECONCILIATION · ${rec.stationName.toUpperCase()} (${rec.status.toUpperCase()})`,
+      margin + 4,
+      y + 6
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Opened: ${new Date(rec.openedAt).toLocaleString('en-GB')}${
+        rec.closedAt ? `  |  Closed: ${new Date(rec.closedAt).toLocaleString('en-GB')}` : ''
+      }`,
+      margin + 4,
+      y + 11
+    );
+
+    const colW = (pageWidth - margin * 2 - 8) / 4;
+    const drawerCols = [
+      { label: 'Opening Float', val: fmtIdr(rec.openingFloatIdr) },
+      { label: 'Cash Sales & Top-Up', val: fmtIdr(rec.cashCollectedIdr) },
+      { label: 'Expected Cash', val: fmtIdr(rec.expectedCashIdr) },
+      {
+        label: 'Actual Counted',
+        val:
+          rec.actualCashCountedIdr !== undefined ? fmtIdr(rec.actualCashCountedIdr) : 'Pending',
+      },
+    ];
+    drawerCols.forEach((c, idx) => {
+      const cx = margin + 4 + idx * colW;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(c.label, cx, y + 17.5);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(15, 23, 42);
+      doc.text(c.val, cx, y + 23);
+    });
+
+    const variance = Number(rec.varianceIdr ?? 0);
+    const varianceLabel =
+      rec.actualCashCountedIdr === undefined
+        ? 'Variance: Pending Count'
+        : variance === 0
+        ? 'Variance: EXACT MATCH (Rp 0)'
+        : variance > 0
+        ? `Variance: OVER +${fmtIdr(variance)}`
+        : `Variance: SHORT ${fmtIdr(variance)}`;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    if (variance < 0) doc.setTextColor(220, 38, 38);
+    else doc.setTextColor(5, 150, 105);
+    doc.text(varianceLabel, margin + 4, y + 30);
+
+    if (rec.handoverNote) {
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(71, 85, 105);
+      doc.text(`Note: ${rec.handoverNote.slice(0, 68)}`, pageWidth - margin - 4, y + 30, {
+        align: 'right',
+      });
+    }
+
+    y += 39;
+  }
 
   // KPI Grid (4 boxes)
   const boxW = (pageWidth - margin * 2 - 9) / 4;
