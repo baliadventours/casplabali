@@ -2159,7 +2159,11 @@ export default function UnifiedCounterStation({
                     No products found in this category.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 gap-3">
+                  <div
+                    className={`grid grid-cols-2 md:grid-cols-3 ${
+                      sidebarCollapsed ? 'lg:grid-cols-4' : 'xl:grid-cols-4'
+                    } gap-2.5`}
+                  >
                     {visibleProducts.map((prod) => {
                       const qty = cart[prod.id] || 0;
                       const iconKey = resolveItemIconKey(prod.iconKey, prod.name, prod.categoryKey);
@@ -2173,39 +2177,39 @@ export default function UnifiedCounterStation({
                           onClick={() => {
                             if (qty === 0) adjustQty(prod.id, 1);
                           }}
-                          className={`group bg-white rounded-2xl border p-3.5 flex flex-col justify-between gap-3 transition-all ${
+                          className={`group bg-white rounded-2xl border p-3 flex flex-col justify-between gap-2.5 transition-all min-w-0 ${
                             qty > 0
                               ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20 shadow-xs'
                               : 'border-[#E2E8F0] hover:border-[#0F766E]/50 hover:shadow-xs cursor-pointer'
                           }`}
                         >
-                          <div className="flex items-start gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0">
                             <div
-                              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${CATEGORY_ICON_BG[prod.categoryKey]}`}
+                              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${CATEGORY_ICON_BG[prod.categoryKey]}`}
                             >
                               <ItemDomainIcon
                                 iconKey={iconKey}
                                 reiconName={prod.reiconName}
                                 customIconSvg={prod.customIconSvg}
-                                className="w-5 h-5"
+                                className="w-4 h-4"
                               />
                             </div>
                             <div className="min-w-0 flex-1">
                               <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate block font-mono">
                                 {modMeta.label} · {prod.sku}
                               </span>
-                              <h3 className="text-sm font-bold text-[#0F172A] leading-snug mt-0.5 line-clamp-2">
+                              <h3 className="text-[13px] font-bold text-[#0F172A] leading-snug mt-0.5 line-clamp-2">
                                 {prod.name}
                               </h3>
                             </div>
                           </div>
 
-                          <div className="pt-2.5 border-t border-[#F1F5F9] flex items-end justify-between gap-2">
-                            <div className="tabular-nums">
-                              <div className="text-[15px] font-bold text-[#0F766E] leading-tight">
+                          <div className="pt-2 border-t border-[#F1F5F9] flex items-end justify-between gap-1.5 min-w-0">
+                            <div className="tabular-nums min-w-0">
+                              <div className="text-sm font-bold text-[#0F766E] leading-tight truncate">
                                 {pts.toLocaleString()} Pts
                               </div>
-                              <div className="text-[11px] text-[#64748B] mt-0.5">
+                              <div className="text-[11px] text-[#64748B] mt-0.5 truncate">
                                 {formatIDR(publishedPrice)}/{prod.unitLabel || 'pax'}
                               </div>
                             </div>
@@ -2217,34 +2221,34 @@ export default function UnifiedCounterStation({
                                   e.stopPropagation();
                                   adjustQty(prod.id, 1);
                                 }}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
                               >
-                                <Plus className="w-3.5 h-3.5" />
+                                <Plus className="w-3 h-3" />
                                 <span>Add</span>
                               </button>
                             ) : (
                               <div
                                 onClick={(e) => e.stopPropagation()}
-                                className="inline-flex items-center gap-1 bg-[#F1F5F9] rounded-xl p-1 shrink-0"
+                                className="inline-flex items-center gap-0.5 bg-[#F1F5F9] rounded-xl p-0.5 shrink-0"
                               >
                                 <button
                                   type="button"
                                   onClick={() => adjustQty(prod.id, -1)}
-                                  className="w-7 h-7 rounded-lg bg-white border border-[#E2E8F0] flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  className="w-6 h-6 rounded-lg bg-white border border-[#E2E8F0] flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
                                   aria-label="Decrease quantity"
                                 >
-                                  <Minus className="w-3.5 h-3.5" />
+                                  <Minus className="w-3 h-3" />
                                 </button>
-                                <span className="w-6 text-center text-xs font-bold text-[#0F172A] tabular-nums">
+                                <span className="w-5 text-center text-xs font-bold text-[#0F172A] tabular-nums">
                                   {qty}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => adjustQty(prod.id, 1)}
-                                  className="w-7 h-7 rounded-lg bg-[#0F766E] text-white flex items-center justify-center hover:bg-[#115E59] cursor-pointer"
+                                  className="w-6 h-6 rounded-lg bg-[#0F766E] text-white flex items-center justify-center hover:bg-[#115E59] cursor-pointer"
                                   aria-label="Increase quantity"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
+                                  <Plus className="w-3 h-3" />
                                 </button>
                               </div>
                             )}
