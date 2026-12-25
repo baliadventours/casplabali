@@ -16,6 +16,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Banknote,
+  BarChart3,
   Briefcase,
   Building2,
   Camera,
@@ -23,11 +24,17 @@ import {
   CheckCircle2,
   Coins,
   CreditCard,
+  Maximize2,
+  Menu,
+  Minimize2,
   Minus,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   QrCode,
   Radio,
   Receipt,
+  ReceiptText,
   RefreshCw,
   ScanLine,
   Search,
@@ -53,6 +60,7 @@ import {
 } from '../../lib/categoryModules';
 import { ItemDomainIcon } from './CategoryModuleHub';
 import {
+  isManagerOrBoss,
   isRedeemOnlyStaffRole,
   NormalizedRole,
   requiresPhysicalScanToRedeem,
@@ -89,8 +97,9 @@ import {
   useRegisteredBandInventory,
 } from './nfcHubHelpers';
 import { useContinuousNfcScanner } from './useContinuousNfcScanner';
+import PosTransactionsAndReport from './PosTransactionsAndReport';
 
-export type StationTab = 'pos' | 'topup' | 'redeem';
+export type StationTab = 'pos' | 'topup' | 'redeem' | 'transactions' | 'report';
 export type StationInitialView = 'launcher' | StationTab;
 type TopUpPaymentMethod = 'Cash (IDR)' | 'QRIS' | 'Card / EDC' | 'Bank Transfer';
 
@@ -99,7 +108,7 @@ export interface UnifiedCounterStationProps {
   wristbands?: StoredWristbandDoc[];
   bookings?: Booking[];
   currentUserProfile?: UserProfile | null;
-  /** 'launcher' shows the clean 3-icon POS | Top Up | Redeem screen first; otherwise opens directly into the tab */
+  /** 'launcher' opens directly into the 3-column POS workspace unless launcher mode is explicitly chosen */
   initialView?: StationInitialView;
   /** Controlled active tab (used by standalone /redeem URL sync) */
   controlledTab?: StationTab;
@@ -109,8 +118,13 @@ export interface UnifiedCounterStationProps {
   onConsumeInitialBand?: () => void;
   /** Increment to reset back to initialView (e.g. clicking sidebar menu again) */
   resetToken?: number;
-  /** Render mobile sticky bottom 3-icon dock (used on /redeem standalone PWA) */
+  /** Keep floating sticky bottom 3-icon dock visible */
   mobileBottomDock?: boolean;
+  /** Edge-to-edge full-screen POS shell (used on /redeem and /station) */
+  fullScreenShell?: boolean;
+  /** Controlled fullscreen state when header sits outside component */
+  isFullScreen?: boolean;
+  onToggleFullScreen?: () => void;
   /** Optional manager division scope filter */
   divisionFilter?: 'ALL' | CategoryModuleKey;
 }
@@ -175,13 +189,17 @@ export default function UnifiedCounterStation({
   initialBandId = '',
   onConsumeInitialBand,
   resetToken = 0,
-  mobileBottomDock = false,
+  mobileBottomDock = true,
+  fullScreenShell = false,
+  isFullScreen: controlledFullScreen,
+  onToggleFullScreen,
   divisionFilter = 'ALL',
 }: UnifiedCounterStationProps) {
   const userEmail = currentUserProfile?.email || auth.currentUser?.email || '';
   const isRedeemOnly = isRedeemOnlyStaffRole(effectiveRole, userEmail);
   const canUsePos = !isRedeemOnly;
   const canUseTopUp = !isRedeemOnly && effectiveRole !== 'fnb_staff';
+  const canViewAllStaffReports = isManagerOrBoss(effectiveRole, userEmail);
   const enforcePhysicalScanOnly = useMemo(
     () => requiresPhysicalScanToRedeem(effectiveRole, userEmail),
     [effectiveRole, userEmail]
@@ -190,35 +208,76 @@ export default function UnifiedCounterStation({
   const deviceCaps = useMemo(() => detectDeviceNfcCapabilities(), []);
   const { bands: registeredBands } = useRegisteredBandInventory();
 
-  // Navigation state: 'launcher' (clean 3-icon screen) or active tab ('pos' | 'topup' | 'redeem')
-  const [internalView, setInternalView] = useState<StationInitialView>(() => {
-    if (isRedeemOnly) return 'redeem';
+  // Collapsible Sidebar & Fullscreen State
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [internalFullScreen, setInternalFullScreen] = useState(false);
+  const isFullScreenActive = controlledFullScreen ?? internalFullScreen;
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && controlledFullScreen === undefined) {
+        setInternalFullScreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, [controlledFullScreen]);
+
+  const handleToggleFullScreen = useCallback(async () => {
+    if (onToggleFullScreen) {
+      onToggleFullScreen();
+      return;
+    }
+    const next = !internalFullScreen;
+    setInternalFullScreen(next);
+    try {
+      if (next && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Graceful fallback: CSS fixed inset-0 full-screen mode still activates cleanly inside iframes
+    }
+  }, [internalFullScreen, onToggleFullScreen]);
+
+  // Navigation state: defaults directly into 3-column POS (or redeem for redeem-only roles)
+  const resolvedDefaultTab: StationTab = isRedeemOnly
+    ? 'redeem'
+    : initialView === 'launcher'
+    ? 'pos'
+    : initialView;
+
+  const [internalView, setInternalView] = useState<StationTab>(() => {
     if (controlledTab) return controlledTab;
-    if (initialBandId) return 'pos';
-    return initialView;
+    if (initialBandId && !isRedeemOnly) return 'pos';
+    return resolvedDefaultTab;
   });
 
-  const activeView: StationInitialView = isRedeemOnly
-    ? 'redeem'
-    : controlledTab
-    ? controlledTab
-    : internalView;
+  const activeTab: StationTab = useMemo(() => {
+    const candidate = controlledTab || internalView;
+    if (isRedeemOnly && (candidate === 'pos' || candidate === 'topup')) return 'redeem';
+    if (!canUseTopUp && candidate === 'topup') return canUsePos ? 'pos' : 'redeem';
+    return candidate;
+  }, [controlledTab, internalView, isRedeemOnly, canUseTopUp, canUsePos]);
 
   const setActiveTab = useCallback(
     (tab: StationTab) => {
-      if (isRedeemOnly && tab !== 'redeem') return;
+      if (isRedeemOnly && (tab === 'pos' || tab === 'topup')) return;
       if (tab === 'topup' && !canUseTopUp) return;
       setInternalView(tab);
+      setMobileSidebarOpen(false);
       onTabChange?.(tab);
     },
     [isRedeemOnly, canUseTopUp, onTabChange]
   );
 
   useEffect(() => {
-    if (resetToken > 0 && !isRedeemOnly) {
-      setInternalView(initialView);
+    if (resetToken > 0) {
+      setInternalView(resolvedDefaultTab);
     }
-  }, [resetToken, initialView, isRedeemOnly]);
+  }, [resetToken, resolvedDefaultTab]);
 
   // Live collections (use passed props when available, fallback to own subscriptions)
   const [ownWristbands, setOwnWristbands] = useState<StoredWristbandDoc[]>([]);
@@ -602,11 +661,6 @@ export default function UnifiedCounterStation({
       setVerifiedByPhysicalScan(fromPhysical);
       setScanInput('');
       setShowQuickPick(false);
-
-      // If user scanned while sitting on the 3-icon launcher, jump straight if redeem-only
-      if (activeView === 'launcher' && isRedeemOnly) {
-        setInternalView('redeem');
-      }
     },
     [
       activeWristbands,
@@ -614,8 +668,6 @@ export default function UnifiedCounterStation({
       extractScanToken,
       findBandInList,
       showWalkInModal,
-      activeView,
-      isRedeemOnly,
     ]
   );
 
@@ -1684,9 +1736,9 @@ export default function UnifiedCounterStation({
   };
 
   // =========================================================================
-  // 3-ICON MENU DEFINITION: POS | Top Up | Redeem
+  // SIDEBAR MENU (5 ITEMS) + FLOATING STICKY FOOTER (3 CORE ACTIONS)
   // =========================================================================
-  const menuTabs = useMemo(() => {
+  const sidebarItems = useMemo(() => {
     const list: Array<{
       id: StationTab;
       label: string;
@@ -1715,12 +1767,32 @@ export default function UnifiedCounterStation({
       icon: ScanLine,
       badge: unredeemedItems.length > 0 ? String(unredeemedItems.length) : null,
     });
+    list.push({
+      id: 'transactions',
+      label: 'Transaction',
+      icon: ReceiptText,
+      badge: null,
+    });
+    list.push({
+      id: 'report',
+      label: 'Report',
+      icon: BarChart3,
+      badge: null,
+    });
     return list;
   }, [canUsePos, canUseTopUp, posTotals.totalItems, unredeemedItems.length]);
 
+  const dockTabs = useMemo(
+    () =>
+      sidebarItems.filter(
+        (item) => item.id === 'pos' || item.id === 'topup' || item.id === 'redeem'
+      ),
+    [sidebarItems]
+  );
+
   const filteredQuickBands = useMemo(() => {
     const q = scanInput.trim().toLowerCase();
-    if (!q) return activeWristbands.slice(0, 10);
+    if (!q) return activeWristbands.slice(0, 8);
     return activeWristbands
       .filter((w) => {
         const code = getBandCodeForDoc(w).toLowerCase();
@@ -1730,915 +1802,1091 @@ export default function UnifiedCounterStation({
           (w.guestName || '').toLowerCase().includes(q)
         );
       })
-      .slice(0, 10);
+      .slice(0, 8);
   }, [activeWristbands, scanInput]);
 
-  // =========================================================================
-  // RENDER 1: CLEAN 3-ICON LAUNCHER SCREEN (POS | Top Up | Redeem)
-  // =========================================================================
-  if (activeView === 'launcher') {
-    return (
-      <div className="min-h-[66vh] flex items-center justify-center px-4 py-10">
-        <div
-          className={`w-full ${
-            menuTabs.length === 3 ? 'max-w-3xl sm:grid-cols-3' : 'max-w-2xl sm:grid-cols-2'
-          } grid grid-cols-1 gap-5`}
-        >
-          {menuTabs.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className="group bg-white border border-[#EBE9E2] hover:border-[#0F766E] rounded-3xl p-10 flex flex-col items-center justify-center gap-5 shadow-xs hover:shadow-md transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-[#0F766E]"
-              >
-                <div className="w-20 h-20 rounded-2xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] group-hover:bg-[#0F766E] group-hover:text-white group-hover:border-[#0F766E] flex items-center justify-center transition-colors">
-                  <Icon className="w-9 h-9" />
-                </div>
-                <span className="text-lg font-bold text-slate-900 tracking-tight">
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
+  // Shell classes: true full-screen when expanded or standalone, sleek framed workspace inside Admin
+  const rootShellClass = isFullScreenActive
+    ? 'fixed inset-0 z-[70] bg-[#F8FAFC] flex flex-col h-screen w-screen overflow-hidden'
+    : fullScreenShell
+    ? 'flex flex-col flex-1 min-h-0 h-full w-full bg-[#F8FAFC] overflow-hidden'
+    : 'flex flex-col bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl overflow-hidden h-[calc(100vh-120px)] min-h-[640px]';
 
   // =========================================================================
-  // RENDER 2: UNIFIED WORKSPACE (1-CLICK SCAN BAR + 3-ICON SWITCHER + VIEW)
+  // 3-COLUMN MODERN POS DESIGN SYSTEM
+  // Col 1: Collapsible Sidebar | Col 2: Main Workspace | Col 3: Band Scanner ABOVE Order Box
   // =========================================================================
   return (
-    <div className={`space-y-4 ${mobileBottomDock ? 'pb-24' : ''}`}>
-      {/* Top Bar: 3-Icon Switcher (Desktop/Admin) + Back to Launcher */}
-      {!mobileBottomDock && menuTabs.length > 1 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {initialView === 'launcher' ? (
+    <div className={rootShellClass}>
+      {/* Compact Internal Top Bar (only shown when expanded into overlay fullscreen or embedded inside Admin) */}
+      {(!fullScreenShell || isFullScreenActive) && (
+        <div className="h-12 px-3 sm:px-4 bg-[#0F766E] text-white flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => setInternalView('launcher')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="Open menu"
+              className="md:hidden p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Menu</span>
+              <Menu className="w-4 h-4" />
             </button>
-          ) : (
-            <div />
-          )}
-
-          {/* Clean 3-Icon Menu: POS | Top Up | Redeem */}
-          <div
-            role="tablist"
-            aria-label="Counter Station Mode"
-            className="inline-flex items-center gap-1 p-1 bg-white border border-[#EBE9E2] rounded-2xl shadow-xs"
-          >
-            {menuTabs.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeView === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={isActive}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[#0F766E] text-white'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{tab.label}</span>
-                  {tab.badge && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
-                        isActive ? 'bg-white/20 text-white' : 'bg-[#F0FDFA] text-[#0F766E]'
-                      }`}
-                    >
-                      {tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ================================================================= */}
-      {/* PERSISTENT 1-CLICK GUEST BAND BAR (SHARED ACROSS ALL 3 MODES)     */}
-      {/* ================================================================= */}
-      <div className="bg-white border border-[#EBE9E2] rounded-2xl p-3.5 shadow-xs">
-        {attachedBand ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center shrink-0">
-                <Radio className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-bold text-slate-900 truncate">
-                    {attachedBand.guestName || 'Guest'}
-                  </span>
-                  <span className="text-xs font-mono font-bold text-[#0F766E] tabular-nums">
-                    {getBandCodeForDoc(attachedBand)}
-                  </span>
-                  {resolvedAgent && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
-                      <Briefcase className="w-3 h-3 text-[#0F766E]" />
-                      {resolvedAgent.agentName}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-0.5 tabular-nums">
-                  <span>
-                    Balance:{' '}
-                    <strong className="text-[#0F766E]">
-                      {bandPointsBalance.toLocaleString()} Pts
-                    </strong>
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {unredeemedItems.length} item{unredeemedItems.length === 1 ? '' : 's'} ready to redeem
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleClearBand}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <ScanLine className="w-3.5 h-3.5" />
-                <span>Next Guest</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleOneClickScan}
-                className="px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
-              >
-                <ScanLine className="w-4 h-4" />
-                <span>
-                  {scanner.status === 'tap_to_arm'
-                    ? 'Tap to Enable NFC Scan'
-                    : scanner.status === 'scanning'
-                    ? 'NFC Live · Tap Band'
-                    : 'Scan Band'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOpenQrCamera}
-                title="Scan QR Pass with Camera"
-                className="px-3 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-              >
-                <Camera className="w-4 h-4 text-slate-500" />
-                <span className="hidden sm:inline">QR</span>
-              </button>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleAttachByScanPayload(scanInput, true);
-                }}
-                className="flex-1 min-w-[180px] flex items-center gap-1.5"
-              >
-                <input
-                  ref={scanInputRef}
-                  type="text"
-                  value={scanInput}
-                  onChange={(e) => {
-                    setScanInput(e.target.value);
-                    if (allowManualPick && e.target.value.trim().length > 0) {
-                      setShowQuickPick(true);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Tab' && scanInput.trim().length >= 3) {
-                      e.preventDefault();
-                      handleAttachByScanPayload(scanInput, true);
-                    }
-                  }}
-                  placeholder="Tap reader or enter #Code / guest..."
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-[#0F766E]"
-                />
-                {scanInput.trim() && (
-                  <button
-                    type="submit"
-                    className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
-                  >
-                    Go
-                  </button>
-                )}
-              </form>
-
-              {canUseTopUp && (
-                <button
-                  type="button"
-                  onClick={() => setShowWalkInModal(true)}
-                  className="px-3 py-2.5 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-bold text-[#0F766E] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>Walk-In</span>
-                </button>
-              )}
-            </div>
-
-            {scanHint && <p className="text-xs text-[#0F766E] font-medium">{scanHint}</p>}
-
-            {/* Quick inline active band selector (available to Counter/Admin; hidden for redeem-only field roles) */}
-            {allowManualPick && showQuickPick && filteredQuickBands.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
-                {filteredQuickBands.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    onClick={() => {
-                      playNfcBeep('ok', true);
-                      setAttachedBandDocId(w.id);
-                      setVerifiedByPhysicalScan(true);
-                      setShowQuickPick(false);
-                      setScanInput('');
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:border-[#0F766E] hover:bg-[#F0FDFA] text-xs text-slate-800 transition-colors cursor-pointer tabular-nums"
-                  >
-                    <span className="font-mono font-bold text-[#0F766E]">
-                      {getBandCodeForDoc(w)}
-                    </span>{' '}
-                    · {w.guestName || 'Guest'} ({getBandCoinBalance(w).toLocaleString()} Pts)
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Feedback Banner */}
-      {feedback && (
-        <div
-          className={`rounded-2xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
-            feedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-900'
-          }`}
-        >
-          <div className="flex items-start gap-2.5">
-            <CheckCircle2
-              className={`w-5 h-5 shrink-0 mt-0.5 ${
-                feedback.type === 'success' ? 'text-emerald-600' : 'text-red-600'
-              }`}
-            />
-            <div>
-              <p className="text-sm font-bold">{feedback.title}</p>
-              {feedback.detail && <p className="text-xs opacity-90 mt-0.5">{feedback.detail}</p>}
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {feedback.ctaLabel && feedback.ctaTab && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (feedback.ctaTab === 'topup' && pointShortfall > 0) {
-                    setTopUpPointsInput(String(pointShortfall));
-                  }
-                  setFeedback(null);
-                  setActiveTab(feedback.ctaTab!);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>{feedback.ctaLabel}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setFeedback(null)}
-              className="text-xs font-semibold opacity-70 hover:opacity-100 cursor-pointer px-1.5"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ================================================================= */}
-      {/* VIEW A: POS (ADD-ON SALES)                                        */}
-      {/* ================================================================= */}
-      {activeView === 'pos' && canUsePos && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Product Catalog */}
-          <div className="lg:col-span-8 space-y-3.5">
-            <div className="bg-white border border-[#EBE9E2] rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Search products or SKU..."
-                  className="w-full pl-9 pr-3 py-2 text-sm border border-[#E5E3DC] rounded-xl bg-[#FAF9F6] focus:bg-white focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-
-              {!lockedRoleModule && (
-                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory('all')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
-                      selectedCategory === 'all'
-                        ? 'bg-[#0F766E] text-white'
-                        : 'bg-[#F3F2EE] text-slate-700 hover:bg-[#EAE8E1]'
-                    }`}
-                  >
-                    All
-                  </button>
-                  {COUNTER_CATEGORY_MODULES.map((mod) => (
-                    <button
-                      key={mod.key}
-                      type="button"
-                      onClick={() => setSelectedCategory(mod.key)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
-                        selectedCategory === mod.key
-                          ? 'bg-[#0F766E] text-white'
-                          : 'bg-[#F3F2EE] text-slate-700 hover:bg-[#EAE8E1]'
-                      }`}
-                    >
-                      {mod.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {loadingProducts ? (
-              <div className="bg-white border border-[#EBE9E2] rounded-2xl p-10 text-center text-sm text-slate-500">
-                Loading products...
-              </div>
-            ) : visibleProducts.length === 0 ? (
-              <div className="bg-white border border-[#EBE9E2] rounded-2xl p-10 text-center text-sm text-slate-500">
-                No products found in this category.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {visibleProducts.map((prod) => {
-                  const qty = cart[prod.id] || 0;
-                  const iconKey = resolveItemIconKey(prod.iconKey, prod.name, prod.categoryKey);
-                  const publishedPrice = Number(prod.publishedPrice || 0);
-                  const pts = Number(prod.pointPrice || idrToNfcCoins(publishedPrice));
-                  const modMeta = CATEGORY_MODULE_BY_KEY[prod.categoryKey];
-
-                  return (
-                    <div
-                      key={prod.id}
-                      className={`bg-white rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-all ${
-                        qty > 0
-                          ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20'
-                          : 'border-[#EBE9E2] hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-start gap-3">
-                        <div
-                          className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${CATEGORY_ICON_BG[prod.categoryKey]}`}
-                        >
-                          <ItemDomainIcon
-                            iconKey={iconKey}
-                            reiconName={prod.reiconName}
-                            customIconSvg={prod.customIconSvg}
-                            className="w-5 h-5"
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide truncate block font-mono">
-                            {modMeta.label} · {prod.sku}
-                          </span>
-                          <h3 className="text-sm font-bold text-slate-900 leading-snug mt-0.5">
-                            {prod.name}
-                          </h3>
-                        </div>
-                      </div>
-
-                      <div className="pt-2.5 border-t border-[#F1EFEA] flex items-end justify-between gap-2">
-                        <div className="tabular-nums">
-                          <div className="text-base font-bold text-[#0F766E]">
-                            {pts.toLocaleString()} Pts
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {formatIDR(publishedPrice)}/{prod.unitLabel || 'pax'}
-                          </div>
-                        </div>
-
-                        {qty === 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => adjustQty(prod.id, 1)}
-                            className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add</span>
-                          </button>
-                        ) : (
-                          <div className="inline-flex items-center gap-1.5 bg-[#F3F2EE] rounded-xl p-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => adjustQty(prod.id, -1)}
-                              className="w-7 h-7 rounded-lg bg-white border border-[#E5E3DC] flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
-                              aria-label="Decrease quantity"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="w-6 text-center text-xs font-bold text-slate-900 tabular-nums">
-                              {qty}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => adjustQty(prod.id, 1)}
-                              className="w-7 h-7 rounded-lg bg-[#0F766E] text-white flex items-center justify-center hover:bg-[#115E59] cursor-pointer"
-                              aria-label="Increase quantity"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Right Cart & Checkout */}
-          <form
-            onSubmit={handleCompletePosSale}
-            className="lg:col-span-4 bg-white border border-[#EBE9E2] rounded-2xl p-5 space-y-4 lg:sticky lg:top-4"
-          >
-            <div className="flex items-center justify-between border-b border-[#F1EFEA] pb-3">
-              <div className="flex items-center gap-2">
-                <ShoppingCart className="w-4 h-4 text-[#0F766E]" />
-                <h2 className="text-sm font-bold text-slate-900">
-                  Order ({posTotals.totalItems})
-                </h2>
-              </div>
-              {cartLines.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setCart({})}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-600 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clear
-                </button>
-              )}
-            </div>
-
-            {/* Payment Tender */}
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { id: 'band_points', label: 'Band Points', icon: Coins },
-                  { id: 'cash', label: 'Cash', icon: Banknote },
-                  { id: 'qris', label: 'QRIS', icon: QrCode },
-                  { id: 'card', label: 'Card / EDC', icon: CreditCard },
-                ] as Array<{
-                  id: PosPaymentTender;
-                  label: string;
-                  icon: React.ComponentType<{ className?: string }>;
-                }>
-              ).map((opt) => {
-                const Icon = opt.icon;
-                const active = paymentTender === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setPaymentTender(opt.id)}
-                    className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Shortfall inline helper */}
-            {attachedBand && isBandPoints && pointShortfall > 0 && posTotals.totalPoints > 0 && (
-              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900">
-                <span className="tabular-nums">
-                  Need <strong>{pointShortfall.toLocaleString()} Pts</strong> more
-                </span>
-                {canUseTopUp && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTopUpPointsInput(String(pointShortfall));
-                      setActiveTab('topup');
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-bold cursor-pointer shrink-0"
-                  >
-                    Top Up
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Cart Lines */}
-            {cartLines.length === 0 ? (
-              <div className="py-5 text-center text-xs text-slate-400">
-                Tap products on the left to build an order.
-              </div>
-            ) : (
-              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                {cartLines.map(({ product, qty }) => {
-                  const unitPrice = Number(product.publishedPrice || 0);
-                  const unitPts = Number(product.pointPrice || idrToNfcCoins(unitPrice));
-                  return (
-                    <div
-                      key={product.id}
-                      className="flex items-center justify-between gap-2 text-xs pb-2 border-b border-[#F5F4F0] last:border-0"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 truncate">{product.name}</p>
-                        <p className="text-slate-500 tabular-nums">
-                          {qty} × {isBandPoints ? `${unitPts.toLocaleString()} Pts` : formatIDR(unitPrice)}
-                        </p>
-                      </div>
-                      <span className="font-bold text-[#0F766E] tabular-nums shrink-0">
-                        {isBandPoints
-                          ? `${(unitPts * qty).toLocaleString()} Pts`
-                          : formatIDR(unitPrice * qty)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Instant Redeem Toggle */}
-            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={instantRedeem}
-                onChange={(e) => {
-                  setInstantRedeem(e.target.checked);
-                  setInstantRedeemManual(true);
-                }}
-                className="mt-0.5 w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-                  <Zap className="w-3.5 h-3.5 text-[#0F766E]" />
-                  <span>Deliver &amp; Redeem Now</span>
-                </div>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  {instantRedeem
-                    ? 'Redeems immediately (Restaurant / Bar).'
-                    : 'Queues on band for field staff redemption (no rewrite).'}
-                </p>
-              </div>
-            </label>
-
-            {/* Total + Confirm */}
-            <div className="pt-3 border-t border-[#EBE9E2] space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Total</span>
-                <div className="text-right tabular-nums">
-                  <div className="text-lg font-bold text-[#0F766E]">
-                    {isBandPoints
-                      ? `${posTotals.totalPoints.toLocaleString()} Pts`
-                      : formatIDR(posTotals.totalIdr)}
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    {isBandPoints
-                      ? formatIDR(posTotals.totalIdr)
-                      : POS_PAYMENT_TENDER_LABELS[paymentTender]}
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={!canSubmitPos}
-                className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {submittingPos ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Processing...</span>
-                  </>
-                ) : !attachedBand ? (
-                  <>
-                    <ScanLine className="w-4 h-4" />
-                    <span>Scan Band Above to Checkout</span>
-                  </>
-                ) : instantRedeem ? (
-                  <>
-                    <Zap className="w-4 h-4" />
-                    <span>Confirm &amp; Redeem Now</span>
-                  </>
-                ) : (
-                  <>
-                    <Receipt className="w-4 h-4" />
-                    <span>Confirm &amp; Add to Band</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* ================================================================= */}
-      {/* VIEW B: COUNTER TOP UP                                            */}
-      {/* ================================================================= */}
-      {activeView === 'topup' && canUseTopUp && (
-        <form
-          onSubmit={handleConfirmTopUp}
-          className="max-w-2xl mx-auto bg-white border border-[#EBE9E2] rounded-2xl p-6 space-y-5"
-        >
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900">Top Up Point</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                1 Pt = Rp 1.000 · Recorded as Prepaid Deposit (no band rewrite).
-              </p>
-            </div>
-            {attachedBand && (
-              <div className="text-right tabular-nums">
-                <div className="text-[11px] text-slate-500">After Top-Up</div>
-                <div className="text-base font-bold text-[#0F766E]">
-                  {(bandPointsBalance + parsedTopUpPoints).toLocaleString()} Pts
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Preset Points */}
-          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-            {PRESET_POINTS.map((preset) => {
-              const active = parsedTopUpPoints === preset;
-              return (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setTopUpPointsInput(String(preset))}
-                  className={`py-2.5 px-2 rounded-xl border text-center transition-colors cursor-pointer tabular-nums ${
-                    active
-                      ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                      : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="text-sm font-bold">{preset.toLocaleString()} Pts</div>
-                  <div className={`text-[11px] mt-0.5 ${active ? 'text-teal-100' : 'text-slate-500'}`}>
-                    {formatIDR(preset * NFC_COIN_VALUE_IDR)}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Custom Points
-              </label>
-              <input
-                type="number"
-                min={1}
-                step={1}
-                value={topUpPointsInput}
-                onChange={(e) => setTopUpPointsInput(e.target.value)}
-                className="w-full px-3.5 py-2.5 text-sm font-semibold tabular-nums border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Collect Amount (IDR)
-              </label>
-              <div className="w-full px-3.5 py-2.5 text-sm font-bold tabular-nums border border-slate-200 rounded-xl bg-slate-50 text-[#0F766E]">
-                {formatIDR(topUpAmountIdr)}
-              </div>
-            </div>
-          </div>
-
-          {/* Payment Method */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {(
-              [
-                { id: 'Cash (IDR)', label: 'Cash', icon: Banknote },
-                { id: 'QRIS', label: 'QRIS', icon: QrCode },
-                { id: 'Card / EDC', label: 'Card / EDC', icon: CreditCard },
-                { id: 'Bank Transfer', label: 'Transfer', icon: Building2 },
-              ] as Array<{
-                id: TopUpPaymentMethod;
-                label: string;
-                icon: React.ComponentType<{ className?: string }>;
-              }>
-            ).map((opt) => {
-              const Icon = opt.icon;
-              const active = topUpPaymentMethod === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setTopUpPaymentMethod(opt.id)}
-                  className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {topUpPaymentMethod === 'Cash (IDR)' && (
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  Cash Received (Optional)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={1000}
-                  value={cashReceivedInput}
-                  onChange={(e) => setCashReceivedInput(e.target.value)}
-                  placeholder="e.g. 500000"
-                  className="w-full px-3.5 py-2 text-sm tabular-nums border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
-                />
-                {parsedCashReceived > 0 && (
-                  <p className="text-xs mt-1 tabular-nums text-slate-600">
-                    Change: <strong className="text-[#0F766E]">{formatIDR(changeDueIdr)}</strong>
-                  </p>
-                )}
-              </div>
-            )}
-            <div className={topUpPaymentMethod === 'Cash (IDR)' ? '' : 'sm:col-span-2'}>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Note (Optional)
-              </label>
-              <input
-                type="text"
-                value={topUpNote}
-                onChange={(e) => setTopUpNote(e.target.value)}
-                placeholder="Receipt / desk ref..."
-                className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
-              />
-            </div>
+            <span className="text-sm font-bold tracking-tight truncate">
+              Caspla POS &amp; Counter
+            </span>
+            <span className="hidden sm:inline text-xs text-teal-100/90 truncate">
+              · {activeCounterLabel}
+            </span>
           </div>
 
           <button
-            type="submit"
-            disabled={submittingTopUp || !attachedBand || parsedTopUpPoints <= 0}
-            className="w-full py-3.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            type="button"
+            onClick={handleToggleFullScreen}
+            title={isFullScreenActive ? 'Exit Full Screen' : 'Full Screen'}
+            aria-label={isFullScreenActive ? 'Exit Full Screen' : 'Enter Full Screen'}
+            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer inline-flex items-center gap-1.5 text-xs font-semibold"
           >
-            {submittingTopUp ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Adding Points...</span>
-              </>
-            ) : !attachedBand ? (
-              <>
-                <ScanLine className="w-4 h-4" />
-                <span>Scan Band Above to Top Up</span>
-              </>
+            {isFullScreenActive ? (
+              <Minimize2 className="w-4 h-4" />
             ) : (
-              <>
-                <Coins className="w-4 h-4" />
-                <span>
-                  Confirm Top Up +{parsedTopUpPoints.toLocaleString()} Pts ({formatIDR(topUpAmountIdr)})
-                </span>
-              </>
+              <Maximize2 className="w-4 h-4" />
             )}
+            <span className="hidden sm:inline">
+              {isFullScreenActive ? 'Exit' : 'Full Screen'}
+            </span>
           </button>
-        </form>
+        </div>
       )}
 
-      {/* ================================================================= */}
-      {/* VIEW C: 1-TAP REDEEM                                              */}
-      {/* ================================================================= */}
-      {activeView === 'redeem' && (
-        <div className="max-w-2xl mx-auto">
-          {!attachedBand ? (
-            <div className="bg-white border border-[#EBE9E2] rounded-3xl p-10 text-center space-y-5">
-              <button
-                type="button"
-                onClick={handleOneClickScan}
-                className="w-40 h-40 rounded-full bg-[#0F766E] hover:bg-[#115E59] text-white mx-auto flex flex-col items-center justify-center gap-2 shadow-lg shadow-teal-900/15 transition-all cursor-pointer active:scale-95"
-              >
-                <ScanLine className="w-10 h-10" />
-                <span className="text-sm font-bold">
-                  {scanner.status === 'tap_to_arm' ? 'Enable NFC' : 'Tap to Scan'}
-                </span>
-              </button>
-              <div className="space-y-1">
-                <h2 className="text-lg font-bold text-slate-900">Ready to Redeem</h2>
-                <p className="text-xs text-slate-500">
-                  Hold guest wristband to your NFC phone or USB reader — items appear immediately.
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {/* Unredeemed Items */}
-              <div className="bg-white border border-[#EBE9E2] rounded-2xl overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-                  <div>
-                    <h2 className="text-sm font-bold text-slate-900">
-                      Ready to Redeem ({unredeemedItems.length})
-                    </h2>
-                    {resolvedPackage.packageTitle && (
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {resolvedPackage.packageTitle}
-                      </p>
+      {/* 3-COLUMN MAIN BODY */}
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+        {/* =============================================================== */}
+        {/* COLUMN 1: COLLAPSIBLE SIDEBAR (POS | Top Up | Redeem | Tx | Rep)*/}
+        {/* =============================================================== */}
+        <aside
+          className={`hidden md:flex flex-col shrink-0 bg-white border-r border-[#E2E8F0] transition-all duration-200 select-none ${
+            sidebarCollapsed ? 'w-[68px]' : 'w-[204px]'
+          }`}
+        >
+          <div
+            className={`h-12 px-3 border-b border-[#F1F5F9] flex items-center ${
+              sidebarCollapsed ? 'justify-center' : 'justify-between'
+            }`}
+          >
+            {!sidebarCollapsed && (
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                Station Menu
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+              aria-label={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+              className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          <nav aria-label="POS Sidebar Navigation" className="flex-1 p-2 space-y-1 overflow-y-auto">
+            {sidebarItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={sidebarCollapsed ? item.label : undefined}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`w-full relative flex items-center rounded-xl transition-colors cursor-pointer ${
+                    sidebarCollapsed
+                      ? 'justify-center p-2.5'
+                      : 'justify-between gap-2.5 px-3 py-2.5'
+                  } ${
+                    isActive
+                      ? 'bg-[#0F766E] text-white shadow-2xs'
+                      : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-[18px] h-[18px] shrink-0" />
+                    {!sidebarCollapsed && (
+                      <span className="text-xs font-bold truncate">{item.label}</span>
                     )}
                   </div>
-                  {canUsePos && (
+                  {item.badge && (
+                    <span
+                      className={`${
+                        sidebarCollapsed
+                          ? 'absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 text-[10px]'
+                          : 'px-1.5 py-0.5 text-[10px]'
+                      } rounded-full font-bold tabular-nums flex items-center justify-center ${
+                        isActive
+                          ? 'bg-white/25 text-white'
+                          : 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Bottom Fullscreen Toggle in Sidebar Rail */}
+          <div className="p-2 border-t border-[#F1F5F9]">
+            <button
+              type="button"
+              onClick={handleToggleFullScreen}
+              title={isFullScreenActive ? 'Exit Full Screen' : 'Full Screen'}
+              className={`w-full flex items-center rounded-xl text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors cursor-pointer ${
+                sidebarCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'
+              }`}
+            >
+              {isFullScreenActive ? (
+                <Minimize2 className="w-4 h-4 shrink-0 text-[#0F766E]" />
+              ) : (
+                <Maximize2 className="w-4 h-4 shrink-0 text-[#0F766E]" />
+              )}
+              {!sidebarCollapsed && (
+                <span className="text-xs font-semibold truncate">
+                  {isFullScreenActive ? 'Exit Full Screen' : 'Full Screen'}
+                </span>
+              )}
+            </button>
+          </div>
+        </aside>
+
+        {/* Mobile Drawer Sidebar (< md) */}
+        {mobileSidebarOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs md:hidden flex"
+            onClick={() => setMobileSidebarOpen(false)}
+          >
+            <div
+              className="w-64 max-w-[80vw] bg-white h-full flex flex-col shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="h-14 px-4 border-b border-[#E2E8F0] flex items-center justify-between">
+                <span className="text-sm font-bold text-[#0F172A]">Station Menu</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileSidebarOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+                {sidebarItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl text-sm font-bold cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-[#0F766E] text-white'
+                          : 'text-[#475569] hover:bg-[#F1F5F9]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <Icon className="w-4 h-4" />
+                        {item.label}
+                      </span>
+                      {item.badge && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                            isActive ? 'bg-white/20 text-white' : 'bg-[#F0FDFA] text-[#0F766E]'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+          </div>
+        )}
+
+        {/* =============================================================== */}
+        {/* COLUMN 2: CENTER MAIN WORKSPACE                                 */}
+        {/* =============================================================== */}
+        <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-[#F8FAFC]">
+          {/* Mobile Compact Section Bar (when fullScreenShell header is outside) */}
+          <div className="md:hidden px-3 pt-2.5 pb-1 flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="px-3 py-1.5 rounded-xl bg-white border border-[#E2E8F0] text-xs font-bold text-[#0F172A] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Menu className="w-3.5 h-3.5 text-[#0F766E]" />
+              <span>
+                {sidebarItems.find((i) => i.id === activeTab)?.label || 'Menu'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleFullScreen}
+              aria-label="Toggle Full Screen"
+              className="p-2 rounded-xl bg-white border border-[#E2E8F0] text-[#475569] cursor-pointer"
+            >
+              {isFullScreenActive ? (
+                <Minimize2 className="w-4 h-4" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          {/* Feedback Banner */}
+          {feedback && (
+            <div className="px-4 pt-3 shrink-0">
+              <div
+                className={`rounded-2xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                  feedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      feedback.type === 'success' ? 'text-emerald-600' : 'text-red-600'
+                    }`}
+                  />
+                  <div>
+                    <p className="text-sm font-bold">{feedback.title}</p>
+                    {feedback.detail && (
+                      <p className="text-xs opacity-90 mt-0.5">{feedback.detail}</p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {feedback.ctaLabel && feedback.ctaTab && (
                     <button
                       type="button"
-                      onClick={() => setActiveTab('pos')}
-                      className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
+                      onClick={() => {
+                        if (feedback.ctaTab === 'topup' && pointShortfall > 0) {
+                          setTopUpPointsInput(String(pointShortfall));
+                        }
+                        setFeedback(null);
+                        setActiveTab(feedback.ctaTab!);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
-                      + Buy Add-On
+                      <span>{feedback.ctaLabel}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setFeedback(null)}
+                    className="text-xs font-semibold opacity-70 hover:opacity-100 cursor-pointer px-1.5"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Center Scrollable Content */}
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 lg:p-5 pb-24">
+            {/* VIEW A: POS CATALOG */}
+            {activeTab === 'pos' && canUsePos && (
+              <div className="space-y-3.5">
+                {/* Sticky Search & Category Filter Bar */}
+                <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-xs border border-[#E2E8F0] rounded-2xl p-2.5 flex flex-col xl:flex-row xl:items-center gap-2 shadow-2xs">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      placeholder="Search products or SKU..."
+                      className="w-full pl-9 pr-3 py-2 text-sm border border-[#E2E8F0] rounded-xl bg-[#F8FAFC] focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                    />
+                  </div>
+
+                  {!lockedRoleModule && (
+                    <div className="flex items-center gap-1 overflow-x-auto pb-0.5 xl:pb-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategory('all')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
+                          selectedCategory === 'all'
+                            ? 'bg-[#0F766E] text-white'
+                            : 'bg-[#F1F5F9] text-[#475569] hover:bg-slate-200'
+                        }`}
+                      >
+                        All
+                      </button>
+                      {COUNTER_CATEGORY_MODULES.map((mod) => (
+                        <button
+                          key={mod.key}
+                          type="button"
+                          onClick={() => setSelectedCategory(mod.key)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
+                            selectedCategory === mod.key
+                              ? 'bg-[#0F766E] text-white'
+                              : 'bg-[#F1F5F9] text-[#475569] hover:bg-slate-200'
+                          }`}
+                        >
+                          {mod.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {loadingProducts ? (
+                  <div className="bg-white border border-[#E2E8F0] rounded-2xl p-10 text-center text-sm text-slate-500">
+                    Loading products...
+                  </div>
+                ) : visibleProducts.length === 0 ? (
+                  <div className="bg-white border border-[#E2E8F0] rounded-2xl p-10 text-center text-sm text-slate-500">
+                    No products found in this category.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 gap-3">
+                    {visibleProducts.map((prod) => {
+                      const qty = cart[prod.id] || 0;
+                      const iconKey = resolveItemIconKey(prod.iconKey, prod.name, prod.categoryKey);
+                      const publishedPrice = Number(prod.publishedPrice || 0);
+                      const pts = Number(prod.pointPrice || idrToNfcCoins(publishedPrice));
+                      const modMeta = CATEGORY_MODULE_BY_KEY[prod.categoryKey];
+
+                      return (
+                        <div
+                          key={prod.id}
+                          onClick={() => {
+                            if (qty === 0) adjustQty(prod.id, 1);
+                          }}
+                          className={`group bg-white rounded-2xl border p-3.5 flex flex-col justify-between gap-3 transition-all ${
+                            qty > 0
+                              ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20 shadow-xs'
+                              : 'border-[#E2E8F0] hover:border-[#0F766E]/50 hover:shadow-xs cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3">
+                            <div
+                              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${CATEGORY_ICON_BG[prod.categoryKey]}`}
+                            >
+                              <ItemDomainIcon
+                                iconKey={iconKey}
+                                reiconName={prod.reiconName}
+                                customIconSvg={prod.customIconSvg}
+                                className="w-5 h-5"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate block font-mono">
+                                {modMeta.label} · {prod.sku}
+                              </span>
+                              <h3 className="text-sm font-bold text-[#0F172A] leading-snug mt-0.5 line-clamp-2">
+                                {prod.name}
+                              </h3>
+                            </div>
+                          </div>
+
+                          <div className="pt-2.5 border-t border-[#F1F5F9] flex items-end justify-between gap-2">
+                            <div className="tabular-nums">
+                              <div className="text-[15px] font-bold text-[#0F766E] leading-tight">
+                                {pts.toLocaleString()} Pts
+                              </div>
+                              <div className="text-[11px] text-[#64748B] mt-0.5">
+                                {formatIDR(publishedPrice)}/{prod.unitLabel || 'pax'}
+                              </div>
+                            </div>
+
+                            {qty === 0 ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  adjustQty(prod.id, 1);
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add</span>
+                              </button>
+                            ) : (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 bg-[#F1F5F9] rounded-xl p-1 shrink-0"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => adjustQty(prod.id, -1)}
+                                  className="w-7 h-7 rounded-lg bg-white border border-[#E2E8F0] flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  aria-label="Decrease quantity"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="w-6 text-center text-xs font-bold text-[#0F172A] tabular-nums">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => adjustQty(prod.id, 1)}
+                                  className="w-7 h-7 rounded-lg bg-[#0F766E] text-white flex items-center justify-center hover:bg-[#115E59] cursor-pointer"
+                                  aria-label="Increase quantity"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* VIEW B: COUNTER TOP UP */}
+            {activeTab === 'topup' && canUseTopUp && (
+              <form
+                onSubmit={handleConfirmTopUp}
+                className="max-w-2xl mx-auto bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xs"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-lg font-bold text-[#0F172A]">Top Up Point</h2>
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                      1 Pt = Rp 1.000 · Recorded as Prepaid Deposit (no band rewrite).
+                    </p>
+                  </div>
+                  {attachedBand && (
+                    <div className="text-right tabular-nums">
+                      <div className="text-[11px] text-[#64748B]">After Top-Up</div>
+                      <div className="text-base font-bold text-[#0F766E]">
+                        {(bandPointsBalance + parsedTopUpPoints).toLocaleString()} Pts
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Preset Points */}
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                  {PRESET_POINTS.map((preset) => {
+                    const active = parsedTopUpPoints === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTopUpPointsInput(String(preset))}
+                        className={`py-2.5 px-2 rounded-xl border text-center transition-colors cursor-pointer tabular-nums ${
+                          active
+                            ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                            : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="text-sm font-bold">{preset.toLocaleString()} Pts</div>
+                        <div
+                          className={`text-[11px] mt-0.5 ${
+                            active ? 'text-teal-100' : 'text-slate-500'
+                          }`}
+                        >
+                          {formatIDR(preset * NFC_COIN_VALUE_IDR)}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Custom Points
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={topUpPointsInput}
+                      onChange={(e) => setTopUpPointsInput(e.target.value)}
+                      className="w-full px-3.5 py-2.5 text-sm font-semibold tabular-nums border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Collect Amount (IDR)
+                    </label>
+                    <div className="w-full px-3.5 py-2.5 text-sm font-bold tabular-nums border border-slate-200 rounded-xl bg-slate-50 text-[#0F766E]">
+                      {formatIDR(topUpAmountIdr)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Payment Method */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'Cash (IDR)', label: 'Cash', icon: Banknote },
+                      { id: 'QRIS', label: 'QRIS', icon: QrCode },
+                      { id: 'Card / EDC', label: 'Card / EDC', icon: CreditCard },
+                      { id: 'Bank Transfer', label: 'Transfer', icon: Building2 },
+                    ] as Array<{
+                      id: TopUpPaymentMethod;
+                      label: string;
+                      icon: React.ComponentType<{ className?: string }>;
+                    }>
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = topUpPaymentMethod === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTopUpPaymentMethod(opt.id)}
+                        className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {topUpPaymentMethod === 'Cash (IDR)' && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Cash Received (Optional)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={cashReceivedInput}
+                        onChange={(e) => setCashReceivedInput(e.target.value)}
+                        placeholder="e.g. 500000"
+                        className="w-full px-3.5 py-2 text-sm tabular-nums border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                      />
+                      {parsedCashReceived > 0 && (
+                        <p className="text-xs mt-1 tabular-nums text-slate-600">
+                          Change:{' '}
+                          <strong className="text-[#0F766E]">{formatIDR(changeDueIdr)}</strong>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  <div className={topUpPaymentMethod === 'Cash (IDR)' ? '' : 'sm:col-span-2'}>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Note (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={topUpNote}
+                      onChange={(e) => setTopUpNote(e.target.value)}
+                      placeholder="Receipt / desk ref..."
+                      className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submittingTopUp || !attachedBand || parsedTopUpPoints <= 0}
+                  className="w-full py-3.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {submittingTopUp ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Adding Points...</span>
+                    </>
+                  ) : !attachedBand ? (
+                    <>
+                      <ScanLine className="w-4 h-4" />
+                      <span>Scan Band on Right to Top Up</span>
+                    </>
+                  ) : (
+                    <>
+                      <Coins className="w-4 h-4" />
+                      <span>
+                        Confirm Top Up +{parsedTopUpPoints.toLocaleString()} Pts (
+                        {formatIDR(topUpAmountIdr)})
+                      </span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+
+            {/* VIEW C: 1-TAP REDEEM */}
+            {activeTab === 'redeem' && (
+              <div className="max-w-2xl mx-auto">
+                {!attachedBand ? (
+                  <div className="bg-white border border-[#E2E8F0] rounded-3xl p-10 text-center space-y-5">
+                    <button
+                      type="button"
+                      onClick={handleOneClickScan}
+                      className="w-36 h-36 rounded-full bg-[#0F766E] hover:bg-[#115E59] text-white mx-auto flex flex-col items-center justify-center gap-2 shadow-lg shadow-teal-900/15 transition-all cursor-pointer active:scale-95"
+                    >
+                      <ScanLine className="w-9 h-9" />
+                      <span className="text-sm font-bold">
+                        {scanner.status === 'tap_to_arm' ? 'Enable NFC' : 'Tap to Scan'}
+                      </span>
+                    </button>
+                    <div className="space-y-1">
+                      <h2 className="text-lg font-bold text-[#0F172A]">Ready to Redeem</h2>
+                      <p className="text-xs text-[#64748B]">
+                        Hold guest wristband to your NFC phone or USB reader — items appear
+                        immediately.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                        <div>
+                          <h2 className="text-sm font-bold text-[#0F172A]">
+                            Ready to Redeem ({unredeemedItems.length})
+                          </h2>
+                          {resolvedPackage.packageTitle && (
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              {resolvedPackage.packageTitle}
+                            </p>
+                          )}
+                        </div>
+                        {canUsePos && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('pos')}
+                            className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
+                          >
+                            + Buy Add-On
+                          </button>
+                        )}
+                      </div>
+
+                      {unredeemedItems.length === 0 ? (
+                        <div className="p-8 text-center space-y-1">
+                          <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+                          <p className="text-sm font-bold text-slate-900">All items redeemed</p>
+                          <p className="text-xs text-slate-500">
+                            {canUsePos
+                              ? 'Need an extra activity or meal? Switch to POS to add it live.'
+                              : 'Tap Next Guest on the right to scan the next wristband.'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100">
+                          {unredeemedItems.map((item) => {
+                            const isBusy = redeemingItemId === item.id;
+                            return (
+                              <div
+                                key={item.id}
+                                className="px-5 py-3.5 flex items-center justify-between gap-3"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div
+                                    className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${CATEGORY_ICON_BG[item.categoryKey]}`}
+                                  >
+                                    <ItemDomainIcon
+                                      iconKey={item.iconKey}
+                                      reiconName={item.reiconName}
+                                      customIconSvg={item.customIconSvg}
+                                      className="w-5 h-5"
+                                    />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="text-sm font-bold text-slate-900 truncate">
+                                      {item.label}
+                                    </div>
+                                    <div className="text-xs text-slate-500">
+                                      {item.source === 'pos_addon' ? 'Add-On' : 'Package'} ·{' '}
+                                      {CATEGORY_MODULE_BY_KEY[item.categoryKey]?.label ||
+                                        item.category}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={Boolean(redeemingItemId)}
+                                  onClick={() => handleRedeemItem(item)}
+                                  className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                                >
+                                  {isBusy ? (
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{isBusy ? 'Saving...' : 'Redeem'}</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {redeemedItems.length > 0 && (
+                      <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+                        <div className="px-5 py-3 border-b border-slate-100 text-xs font-bold text-slate-500 uppercase tracking-wide">
+                          Redeemed ({redeemedItems.length})
+                        </div>
+                        <div className="divide-y divide-slate-100">
+                          {redeemedItems.map((item) => (
+                            <div
+                              key={item.id}
+                              className="px-5 py-3 flex items-center justify-between gap-3 text-slate-500"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-600 line-through truncate">
+                                  {item.label}
+                                </div>
+                                {item.redeemedAt && (
+                                  <div className="text-[11px] text-slate-400 tabular-nums">
+                                    {new Date(item.redeemedAt).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                              <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1 shrink-0">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Done
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* VIEW D & E: TRANSACTIONS & STAFF SHIFT REPORT (PDF / EXCEL) */}
+            {(activeTab === 'transactions' || activeTab === 'report') && (
+              <PosTransactionsAndReport
+                mode={activeTab}
+                staffEmail={userEmail}
+                staffDisplayName={currentUserProfile?.displayName || undefined}
+                canViewAllStaff={canViewAllStaffReports}
+                onSelectBandCode={(code) => handleAttachByScanPayload(code, true)}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* =============================================================== */}
+        {/* COLUMN 3: BAND SCANNER DIRECTLY ABOVE THE ORDER BOX             */}
+        {/* =============================================================== */}
+        <aside className="w-full lg:w-[370px] xl:w-[400px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E2E8F0] flex flex-col min-h-0">
+          {/* TOP SECTION: BAND SCANNER (POSITIONED DIRECTLY ABOVE ORDER BOX) */}
+          <div className="p-3.5 border-b border-[#E2E8F0] bg-[#FAFBF9] shrink-0 space-y-2.5">
+            {attachedBand ? (
+              <div className="rounded-xl bg-[#F0FDFA] border border-[#99F6E4] p-3 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                      <Radio className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#0F172A] truncate">
+                        {attachedBand.guestName || 'Guest'}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-[#0F766E] tabular-nums">
+                        <span>{getBandCodeForDoc(attachedBand)}</span>
+                        {resolvedAgent && (
+                          <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-slate-600 truncate">
+                            · <Briefcase className="w-3 h-3 text-[#0F766E] shrink-0" />
+                            <span className="truncate">{resolvedAgent.agentName}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearBand}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-[#CBD5E1] hover:bg-slate-50 text-[11px] font-bold text-[#0F172A] cursor-pointer shrink-0"
+                  >
+                    Next
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-[#CCFBF1] text-xs tabular-nums">
+                  <div>
+                    <span className="text-[#475569]">Balance: </span>
+                    <strong className="text-[#0F766E] text-sm">
+                      {bandPointsBalance.toLocaleString()} Pts
+                    </strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('redeem')}
+                    className="text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
+                  >
+                    {unredeemedItems.length} item{unredeemedItems.length === 1 ? '' : 's'} ready
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleOneClickScan}
+                    className="flex-1 px-3 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <ScanLine className="w-4 h-4" />
+                    <span>
+                      {scanner.status === 'tap_to_arm'
+                        ? 'Enable NFC'
+                        : scanner.status === 'scanning'
+                        ? 'NFC Live'
+                        : 'Scan Band'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleOpenQrCamera}
+                    title="Scan QR Pass"
+                    className="px-2.5 py-2 rounded-xl border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Camera className="w-4 h-4 text-slate-500" />
+                    <span>QR</span>
+                  </button>
+
+                  {canUseTopUp && (
+                    <button
+                      type="button"
+                      onClick={() => setShowWalkInModal(true)}
+                      className="px-2.5 py-2 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-bold text-[#0F766E] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Walk-In</span>
                     </button>
                   )}
                 </div>
 
-                {unredeemedItems.length === 0 ? (
-                  <div className="p-8 text-center space-y-1">
-                    <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                    <p className="text-sm font-bold text-slate-900">All items redeemed</p>
-                    <p className="text-xs text-slate-500">
-                      {canUsePos
-                        ? 'Need an extra activity or meal? Tap POS to add it live.'
-                        : 'Tap Next Guest above to scan the next wristband.'}
-                    </p>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleAttachByScanPayload(scanInput, true);
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    ref={scanInputRef}
+                    type="text"
+                    value={scanInput}
+                    onChange={(e) => {
+                      setScanInput(e.target.value);
+                      if (allowManualPick && e.target.value.trim().length > 0) {
+                        setShowQuickPick(true);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Tab' && scanInput.trim().length >= 3) {
+                        e.preventDefault();
+                        handleAttachByScanPayload(scanInput, true);
+                      }
+                    }}
+                    placeholder="Tap reader or enter #Code / guest..."
+                    className="w-full px-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-xl focus:outline-none focus:border-[#0F766E]"
+                  />
+                  {scanInput.trim() && (
+                    <button
+                      type="submit"
+                      className="px-3 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      Go
+                    </button>
+                  )}
+                </form>
+
+                {scanHint && <p className="text-[11px] text-[#0F766E] font-medium">{scanHint}</p>}
+
+                {allowManualPick && showQuickPick && filteredQuickBands.length > 0 && (
+                  <div className="max-h-36 overflow-y-auto pt-1.5 border-t border-slate-200/70 space-y-1">
+                    {filteredQuickBands.map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => {
+                          playNfcBeep('ok', true);
+                          setAttachedBandDocId(w.id);
+                          setVerifiedByPhysicalScan(true);
+                          setShowQuickPick(false);
+                          setScanInput('');
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0F766E] hover:bg-[#F0FDFA] text-xs text-slate-800 transition-colors cursor-pointer flex items-center justify-between gap-2 tabular-nums"
+                      >
+                        <span className="truncate">
+                          <span className="font-mono font-bold text-[#0F766E]">
+                            {getBandCodeForDoc(w)}
+                          </span>{' '}
+                          · {w.guestName || 'Guest'}
+                        </span>
+                        <span className="text-[11px] font-bold text-slate-500 shrink-0">
+                          {getBandCoinBalance(w).toLocaleString()} Pts
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* BOTTOM SECTION: ORDER BOX (DIRECTLY BELOW BAND SCANNER) */}
+          {canUsePos ? (
+            <form
+              onSubmit={handleCompletePosSale}
+              className="flex-1 flex flex-col min-h-0 overflow-hidden"
+            >
+              {/* Order Header */}
+              <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <ShoppingCart className="w-4 h-4 text-[#0F766E]" />
+                  <h2 className="text-sm font-bold text-[#0F172A]">
+                    Order ({posTotals.totalItems})
+                  </h2>
+                </div>
+                {cartLines.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCart({})}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-600 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Payment Tender Selector */}
+              <div className="px-4 pt-3 pb-2 shrink-0">
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'band_points', label: 'Band Points', icon: Coins },
+                      { id: 'cash', label: 'Cash', icon: Banknote },
+                      { id: 'qris', label: 'QRIS', icon: QrCode },
+                      { id: 'card', label: 'Card / EDC', icon: CreditCard },
+                    ] as Array<{
+                      id: PosPaymentTender;
+                      label: string;
+                      icon: React.ComponentType<{ className?: string }>;
+                    }>
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = paymentTender === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPaymentTender(opt.id)}
+                        className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                            : 'bg-white border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {attachedBand && isBandPoints && pointShortfall > 0 && posTotals.totalPoints > 0 && (
+                  <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900">
+                    <span className="tabular-nums">
+                      Need <strong>{pointShortfall.toLocaleString()} Pts</strong> more
+                    </span>
+                    {canUseTopUp && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTopUpPointsInput(String(pointShortfall));
+                          setActiveTab('topup');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-bold cursor-pointer shrink-0"
+                      >
+                        Top Up
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Scrollable Cart Lines */}
+              <div className="flex-1 overflow-y-auto px-4 py-2 min-h-[120px]">
+                {cartLines.length === 0 ? (
+                  <div className="h-full min-h-[110px] flex flex-col items-center justify-center text-center text-xs text-slate-400 gap-1.5">
+                    <ShoppingCart className="w-6 h-6 text-slate-300" />
+                    <p>Tap products to build an order.</p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-100">
-                    {unredeemedItems.map((item) => {
-                      const isBusy = redeemingItemId === item.id;
+                  <div className="divide-y divide-[#F1F5F9]">
+                    {cartLines.map(({ product, qty }) => {
+                      const unitPrice = Number(product.publishedPrice || 0);
+                      const unitPts = Number(product.pointPrice || idrToNfcCoins(unitPrice));
                       return (
                         <div
-                          key={item.id}
-                          className="px-5 py-3.5 flex items-center justify-between gap-3"
+                          key={product.id}
+                          className="py-2.5 flex items-center justify-between gap-2 text-xs"
                         >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div
-                              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${CATEGORY_ICON_BG[item.categoryKey]}`}
-                            >
-                              <ItemDomainIcon
-                                iconKey={item.iconKey}
-                                reiconName={item.reiconName}
-                                customIconSvg={item.customIconSvg}
-                                className="w-5 h-5"
-                              />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="text-sm font-bold text-slate-900 truncate">
-                                {item.label}
-                              </div>
-                              <div className="text-xs text-slate-500">
-                                {item.source === 'pos_addon' ? 'Add-On' : 'Package'} ·{' '}
-                                {CATEGORY_MODULE_BY_KEY[item.categoryKey]?.label || item.category}
-                              </div>
-                            </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-[#0F172A] truncate">{product.name}</p>
+                            <p className="text-[#64748B] tabular-nums">
+                              {isBandPoints
+                                ? `${unitPts.toLocaleString()} Pts`
+                                : formatIDR(unitPrice)}{' '}
+                              each
+                            </p>
                           </div>
 
-                          <button
-                            type="button"
-                            disabled={Boolean(redeemingItemId)}
-                            onClick={() => handleRedeemItem(item)}
-                            className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-                          >
-                            {isBusy ? (
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Check className="w-3.5 h-3.5" />
-                            )}
-                            <span>{isBusy ? 'Saving...' : 'Redeem'}</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1 bg-[#F1F5F9] rounded-lg p-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => adjustQty(product.id, -1)}
+                              className="w-6 h-6 rounded-md bg-white border border-slate-200 flex items-center justify-center text-slate-700 cursor-pointer"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="w-5 text-center font-bold tabular-nums">{qty}</span>
+                            <button
+                              type="button"
+                              onClick={() => adjustQty(product.id, 1)}
+                              className="w-6 h-6 rounded-md bg-[#0F766E] text-white flex items-center justify-center cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          <span className="font-bold text-[#0F766E] tabular-nums w-[72px] text-right shrink-0">
+                            {isBandPoints
+                              ? `${(unitPts * qty).toLocaleString()} Pts`
+                              : formatIDR(unitPrice * qty)}
+                          </span>
                         </div>
                       );
                     })}
@@ -2646,61 +2894,102 @@ export default function UnifiedCounterStation({
                 )}
               </div>
 
-              {/* Already Redeemed Items */}
-              {redeemedItems.length > 0 && (
-                <div className="bg-white border border-[#EBE9E2] rounded-2xl overflow-hidden">
-                  <div className="px-5 py-3 border-b border-slate-100 text-xs font-bold text-slate-500 uppercase tracking-wide">
-                    Redeemed ({redeemedItems.length})
+              {/* Sticky Order Footer */}
+              <div className="p-4 border-t border-[#E2E8F0] bg-[#FAFBF9] space-y-3 shrink-0 pb-20 lg:pb-4">
+                <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-[#E2E8F0] bg-white cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={instantRedeem}
+                    onChange={(e) => {
+                      setInstantRedeem(e.target.checked);
+                      setInstantRedeemManual(true);
+                    }}
+                    className="mt-0.5 w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[#0F172A] flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-[#0F766E]" />
+                      <span>Deliver &amp; Redeem Now</span>
+                    </div>
+                    <p className="text-[11px] text-[#64748B]">
+                      {instantRedeem
+                        ? 'Redeems immediately (F&B / Bar).'
+                        : 'Queues on band for field redemption.'}
+                    </p>
                   </div>
-                  <div className="divide-y divide-slate-100">
-                    {redeemedItems.map((item) => (
-                      <div
-                        key={item.id}
-                        className="px-5 py-3 flex items-center justify-between gap-3 text-slate-500"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-slate-600 line-through truncate">
-                            {item.label}
-                          </div>
-                          {item.redeemedAt && (
-                            <div className="text-[11px] text-slate-400 tabular-nums">
-                              {new Date(item.redeemedAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </div>
-                          )}
-                        </div>
-                        <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1 shrink-0">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Done
-                        </span>
-                      </div>
-                    ))}
+                </label>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#64748B]">Total</span>
+                  <div className="text-right tabular-nums">
+                    <div className="text-xl font-bold text-[#0F766E] leading-tight">
+                      {isBandPoints
+                        ? `${posTotals.totalPoints.toLocaleString()} Pts`
+                        : formatIDR(posTotals.totalIdr)}
+                    </div>
+                    <div className="text-[11px] text-[#64748B]">
+                      {isBandPoints
+                        ? formatIDR(posTotals.totalIdr)
+                        : POS_PAYMENT_TENDER_LABELS[paymentTender]}
+                    </div>
                   </div>
                 </div>
-              )}
+
+                <button
+                  type="submit"
+                  disabled={!canSubmitPos}
+                  className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {submittingPos ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Processing...</span>
+                    </>
+                  ) : !attachedBand ? (
+                    <>
+                      <ScanLine className="w-4 h-4" />
+                      <span>Scan Band Above to Checkout</span>
+                    </>
+                  ) : instantRedeem ? (
+                    <>
+                      <Zap className="w-4 h-4" />
+                      <span>Confirm &amp; Redeem Now</span>
+                    </>
+                  ) : (
+                    <>
+                      <Receipt className="w-4 h-4" />
+                      <span>Confirm &amp; Add to Band</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="flex-1 p-5 flex flex-col items-center justify-center text-center text-xs text-[#64748B] space-y-2">
+              <ScanLine className="w-7 h-7 text-[#0F766E]" />
+              <p className="font-semibold text-[#0F172A]">Redeem Station Ready</p>
+              <p>Scan a guest wristband above to load their redeemable items.</p>
             </div>
           )}
-        </div>
-      )}
+        </aside>
+      </div>
 
       {/* ================================================================= */}
-      {/* STICKY 3-ICON BOTTOM DOCK (STANDALONE /redeem PWA MODE)           */}
+      {/* FLOATING STICKY MENU FOOTER (POS | Top Up | Redeem)               */}
       {/* ================================================================= */}
-      {mobileBottomDock && menuTabs.length > 1 && (
+      {mobileBottomDock && dockTabs.length > 1 && (
         <nav
-          aria-label="Station Navigation"
-          className="fixed bottom-3 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-sm z-40 pb-[env(safe-area-inset-bottom)]"
+          aria-label="Station Quick Dock"
+          className="fixed bottom-3 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-sm z-40 pb-[env(safe-area-inset-bottom)] pointer-events-none"
         >
           <div
-            className={`bg-[#0F172A]/95 backdrop-blur-md text-white rounded-2xl shadow-xl shadow-slate-950/25 border border-white/10 p-1.5 grid gap-1 ${
-              menuTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+            className={`pointer-events-auto bg-[#0F172A]/95 backdrop-blur-md text-white rounded-2xl shadow-xl shadow-slate-950/25 border border-white/10 p-1.5 grid gap-1 ${
+              dockTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
             }`}
           >
-            {menuTabs.map((tab) => {
+            {dockTabs.map((tab) => {
               const Icon = tab.icon;
-              const isActive = activeView === tab.id;
+              const isActive = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}

@@ -22,7 +22,9 @@ import {
   Lock,
   LogOut,
   Mail,
+  Maximize2,
   Menu,
+  Minimize2,
   Share2,
   X,
 } from 'lucide-react';
@@ -52,7 +54,15 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import UnifiedCounterStation, { StationTab } from '../components/Admin/UnifiedCounterStation';
 
 function parseTabParam(param: string | null): StationTab | null {
-  if (param === 'pos' || param === 'topup' || param === 'redeem') return param;
+  if (
+    param === 'pos' ||
+    param === 'topup' ||
+    param === 'redeem' ||
+    param === 'transactions' ||
+    param === 'report'
+  ) {
+    return param;
+  }
   return null;
 }
 
@@ -70,12 +80,37 @@ export default function MobileBandReader() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [redirectingNotice, setRedirectingNotice] = useState<string | null>(null);
 
-  // Active 3-icon tab (POS | Top Up | Redeem)
+  // Active station tab (POS | Top Up | Redeem | Transaction | Report)
   const urlTab = parseTabParam(searchParams.get('tab'));
   const [activeTab, setActiveTab] = useState<StationTab>(urlTab || 'pos');
   const [managerCategoryFilter, setManagerCategoryFilter] = useState<'ALL' | CategoryModuleKey>('ALL');
   const [showAccountSheet, setShowAccountSheet] = useState(false);
   const [shareToast, setShareToast] = useState<string | null>(null);
+  const [isFullScreen, setIsFullScreen] = useState(false);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullScreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleFullScreen = useCallback(async () => {
+    const next = !isFullScreen;
+    setIsFullScreen(next);
+    try {
+      if (next && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Graceful fallback: CSS fixed inset-0 full-screen mode activates inside iframes
+    }
+  }, [isFullScreen]);
 
   // Live collections
   const [wristbands, setWristbands] = useState<StoredWristbandDoc[]>([]);
@@ -144,7 +179,7 @@ export default function MobileBandReader() {
   // Enforce role-safe tab
   useEffect(() => {
     if (!isStationAuthorized) return;
-    if (isRedeemOnly && activeTab !== 'redeem') {
+    if (isRedeemOnly && (activeTab === 'pos' || activeTab === 'topup')) {
       setActiveTab('redeem');
     } else if (!canUseTopUp && activeTab === 'topup') {
       setActiveTab('pos');
@@ -153,15 +188,15 @@ export default function MobileBandReader() {
 
   const handleSelectTab = useCallback(
     (tab: StationTab) => {
-      const safeTab: StationTab = isRedeemOnly
-        ? 'redeem'
-        : !canUseTopUp && tab === 'topup'
-        ? 'pos'
-        : tab;
+      const safeTab: StationTab =
+        isRedeemOnly && (tab === 'pos' || tab === 'topup')
+          ? 'redeem'
+          : !canUseTopUp && tab === 'topup'
+          ? 'pos'
+          : tab;
       setActiveTab(safeTab);
       const next = new URLSearchParams(searchParams);
-      if (isRedeemOnly) next.delete('tab');
-      else next.set('tab', safeTab);
+      next.set('tab', safeTab);
       setSearchParams(next, { replace: true });
     },
     [isRedeemOnly, canUseTopUp, searchParams, setSearchParams]
@@ -400,19 +435,35 @@ export default function MobileBandReader() {
     );
   }
 
+  const safeActiveTab: StationTab =
+    isRedeemOnly && (activeTab === 'pos' || activeTab === 'topup') ? 'redeem' : activeTab;
+
   return (
-    <div className="min-h-screen bg-[#F7F6F2] text-slate-900">
+    <div className="h-screen flex flex-col overflow-hidden bg-[#F8FAFC] text-slate-900">
       {/* Compact Brand Header */}
-      <header className="sticky top-0 z-30 bg-[#0F766E] text-white px-4 h-14 flex items-center justify-between gap-3 shadow-xs">
-        <div className="min-w-0">
+      <header className="shrink-0 z-30 bg-[#0F766E] text-white px-3.5 sm:px-4 h-12 flex items-center justify-between gap-3 shadow-xs">
+        <div className="min-w-0 flex items-center gap-2.5">
           <div className="text-sm font-bold leading-tight truncate">Caspla POS &amp; Redeem</div>
-          <div className="text-[11px] text-teal-100 leading-tight truncate">
-            {getRoleDisplayLabel(effectiveRole, user.email)}
+          <span className="hidden sm:inline text-[11px] text-teal-100/90 leading-tight truncate">
+            · {getRoleDisplayLabel(effectiveRole, user.email)}
             {profile?.displayName ? ` · ${profile.displayName}` : ''}
-          </div>
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleFullScreen}
+            title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+            aria-label={isFullScreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 transition-colors cursor-pointer"
+          >
+            {isFullScreen ? (
+              <Minimize2 className="w-4 h-4" />
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
+          </button>
           <button
             type="button"
             onClick={handleShareRedeemPwa}
@@ -433,22 +484,25 @@ export default function MobileBandReader() {
       </header>
 
       {shareToast && (
-        <div className="fixed top-16 right-4 z-50 bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-lg">
+        <div className="fixed top-14 right-4 z-50 bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-lg">
           {shareToast}
         </div>
       )}
 
-      {/* Unified POS | Top Up | Redeem Workspace */}
-      <main className="max-w-6xl mx-auto px-3.5 sm:px-6 py-4">
+      {/* Full-Screen 3-Column POS | Top Up | Redeem | Transaction | Report Workspace */}
+      <main className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
         <UnifiedCounterStation
           effectiveRole={effectiveRole}
           wristbands={wristbands}
           bookings={bookings}
           currentUserProfile={profile}
-          initialView={isRedeemOnly ? 'redeem' : activeTab}
-          controlledTab={isRedeemOnly ? 'redeem' : activeTab}
+          initialView={safeActiveTab}
+          controlledTab={safeActiveTab}
           onTabChange={handleSelectTab}
           mobileBottomDock
+          fullScreenShell
+          isFullScreen={isFullScreen}
+          onToggleFullScreen={handleToggleFullScreen}
           divisionFilter={managerCategoryFilter}
         />
       </main>

@@ -1,0 +1,344 @@
+import { jsPDF } from 'jspdf';
+
+export type StaffLedgerEntryType = 'POS_SALE' | 'TOP_UP' | 'REDEEM';
+
+export interface StaffLedgerEntry {
+  id: string;
+  timestamp: string;
+  dateYmd: string;
+  type: StaffLedgerEntryType;
+  refCode: string;
+  guestName: string;
+  bandCode: string;
+  summary: string;
+  category: string;
+  paymentMethod: string;
+  amountIdr: number;
+  pointsDelta: number;
+  operatorEmail: string;
+  stationLabel: string;
+  status: string;
+}
+
+export interface StaffReportSummary {
+  companyName: string;
+  staffLabel: string;
+  dateRangeLabel: string;
+  generatedAtLabel: string;
+  totalCashInIdr: number;
+  totalPosSalesIdr: number;
+  totalPosPointsUsed: number;
+  totalTopUpIdr: number;
+  totalTopUpPoints: number;
+  posOrderCount: number;
+  topUpCount: number;
+  redeemCount: number;
+  tenderBreakdown: Array<{ method: string; count: number; amountIdr: number }>;
+  categoryBreakdown: Array<{ category: string; count: number; amountIdr: number }>;
+}
+
+const fmtIdr = (v: number) => `Rp ${Math.round(Number(v || 0)).toLocaleString('id-ID')}`;
+
+function escapeXml(value: string | number | null | undefined): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function triggerDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * Exports a clean multi-worksheet Excel workbook (.xls SpreadsheetML)
+ * containing Summary, Payment Tenders, Category Breakdown, and Itemized Transactions.
+ */
+export function exportStaffReportToExcel(
+  summary: StaffReportSummary,
+  entries: StaffLedgerEntry[]
+) {
+  const safeDate = summary.dateRangeLabel.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32);
+
+  const summaryRows = [
+    ['Caspla Bali Group — Staff POS & Counter Shift Report', ''],
+    ['Generated At', summary.generatedAtLabel],
+    ['Staff / Scope', summary.staffLabel],
+    ['Period', summary.dateRangeLabel],
+    ['', ''],
+    ['Metric', 'Value'],
+    ['Total Cash / Non-Points Collected (IDR)', summary.totalCashInIdr],
+    ['POS Add-On Sales (IDR Value)', summary.totalPosSalesIdr],
+    ['POS Band Points Deducted (Pts)', summary.totalPosPointsUsed],
+    ['Counter Top-Up Deposits (IDR)', summary.totalTopUpIdr],
+    ['Counter Top-Up Points Issued (Pts)', summary.totalTopUpPoints],
+    ['POS Orders Count', summary.posOrderCount],
+    ['Top-Up Count', summary.topUpCount],
+    ['Item Redemptions Count', summary.redeemCount],
+    ['', ''],
+    ['Payment Tender Breakdown', 'Count', 'Amount (IDR)'],
+    ...summary.tenderBreakdown.map((t) => [t.method, t.count, t.amountIdr]),
+    ['', ''],
+    ['Category Breakdown', 'Count', 'Amount (IDR)'],
+    ...summary.categoryBreakdown.map((c) => [c.category, c.count, c.amountIdr]),
+  ];
+
+  const txHeader = [
+    'Date & Time',
+    'Type',
+    'Reference',
+    'Band Code',
+    'Guest Name',
+    'Details',
+    'Category',
+    'Payment Method',
+    'Amount (IDR)',
+    'Points',
+    'Staff',
+  ];
+
+  const txRows = entries.map((e) => [
+    e.timestamp ? new Date(e.timestamp).toLocaleString('en-GB') : e.dateYmd,
+    e.type === 'POS_SALE' ? 'POS Sale' : e.type === 'TOP_UP' ? 'Top Up' : 'Redeem',
+    e.refCode,
+    e.bandCode,
+    e.guestName,
+    e.summary,
+    e.category,
+    e.paymentMethod,
+    Math.round(e.amountIdr || 0),
+    Math.round(e.pointsDelta || 0),
+    e.operatorEmail,
+  ]);
+
+  const renderRowsXml = (rows: Array<Array<string | number>>, isHeaderFirst = false) =>
+    rows
+      .map((row, rIdx) => {
+        const styleAttr = isHeaderFirst && rIdx === 0 ? ' ss:StyleID="Header"' : '';
+        const cells = row
+          .map((cell) => {
+            const isNum = typeof cell === 'number' && Number.isFinite(cell);
+            return `<Cell${styleAttr}><Data ss:Type="${isNum ? 'Number' : 'String'}">${escapeXml(
+              cell
+            )}</Data></Cell>`;
+          })
+          .join('');
+        return `<Row>${cells}</Row>`;
+      })
+      .join('\n');
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <Styles>
+    <Style ss:ID="Default" ss:Name="Normal">
+      <Font ss:FontName="Calibri" ss:Size="10" ss:Color="#0F172A"/>
+    </Style>
+    <Style ss:ID="Header">
+      <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
+      <Interior ss:Color="#0F766E" ss:Pattern="Solid"/>
+    </Style>
+  </Styles>
+  <Worksheet ss:Name="Shift Summary">
+    <Table>
+      ${renderRowsXml(summaryRows, false)}
+    </Table>
+  </Worksheet>
+  <Worksheet ss:Name="Transactions">
+    <Table>
+      ${renderRowsXml([txHeader, ...txRows], true)}
+    </Table>
+  </Worksheet>
+</Workbook>`;
+
+  const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  triggerDownload(blob, `caspla-staff-report-${safeDate}.xls`);
+}
+
+/**
+ * Exports a clean A4 Staff POS Shift Report PDF using jsPDF.
+ */
+export function exportStaffReportToPdf(
+  summary: StaffReportSummary,
+  entries: StaffLedgerEntry[]
+) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 14;
+  let y = 16;
+
+  // Brand Header Band
+  doc.setFillColor(15, 118, 110); // Coastal Lagoon Teal #0F766E
+  doc.rect(0, 0, pageWidth, 26, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(summary.companyName || 'Caspla Bali Group', margin, 11);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text('Staff POS, Top Up & Redeem Shift Report', margin, 17.5);
+  doc.setFontSize(8.5);
+  doc.text(`Generated: ${summary.generatedAtLabel}`, pageWidth - margin, 11, { align: 'right' });
+  doc.text(`Period: ${summary.dateRangeLabel}`, pageWidth - margin, 17.5, { align: 'right' });
+
+  y = 34;
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(`Staff Scope: ${summary.staffLabel}`, margin, y);
+  y += 6;
+
+  // KPI Grid (4 boxes)
+  const boxW = (pageWidth - margin * 2 - 9) / 4;
+  const kpis = [
+    { label: 'Cash / Card / QRIS In', value: fmtIdr(summary.totalCashInIdr) },
+    { label: 'POS Sales Value', value: fmtIdr(summary.totalPosSalesIdr) },
+    { label: 'Top-Up Deposits', value: fmtIdr(summary.totalTopUpIdr) },
+    {
+      label: 'Operations Count',
+      value: `${summary.posOrderCount} POS · ${summary.topUpCount} TopUp · ${summary.redeemCount} Red`,
+    },
+  ];
+
+  kpis.forEach((k, idx) => {
+    const x = margin + idx * (boxW + 3);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, y, boxW, 18, 2, 2, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(k.label, x + 3, y + 6);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(idx === 3 ? 7.5 : 9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(k.value, x + 3, y + 13.5, { maxWidth: boxW - 6 });
+  });
+  y += 24;
+
+  // Payment Tender Breakdown
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Payment Tender Breakdown', margin, y);
+  y += 4;
+
+  doc.setFillColor(241, 245, 249);
+  doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Tender / Method', margin + 3, y + 4.4);
+  doc.text('Transactions', margin + 100, y + 4.4, { align: 'right' });
+  doc.text('Amount (IDR)', pageWidth - margin - 3, y + 4.4, { align: 'right' });
+  y += 7;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
+  if (summary.tenderBreakdown.length === 0) {
+    doc.text('No monetary transactions recorded in this period.', margin + 3, y + 4);
+    y += 7;
+  } else {
+    summary.tenderBreakdown.forEach((row) => {
+      doc.text(row.method, margin + 3, y + 4);
+      doc.text(String(row.count), margin + 100, y + 4, { align: 'right' });
+      doc.text(fmtIdr(row.amountIdr), pageWidth - margin - 3, y + 4, { align: 'right' });
+      doc.setDrawColor(241, 245, 249);
+      doc.line(margin, y + 6, pageWidth - margin, y + 6);
+      y += 6.5;
+    });
+  }
+
+  y += 6;
+
+  // Transaction Ledger Table
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Itemized Shift Log (${entries.length})`, margin, y);
+  y += 4;
+
+  const drawLedgerHeader = () => {
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Time', margin + 2, y + 4.4);
+    doc.text('Type', margin + 20, y + 4.4);
+    doc.text('Band / Guest', margin + 38, y + 4.4);
+    doc.text('Details', margin + 84, y + 4.4);
+    doc.text('Tender', margin + 138, y + 4.4);
+    doc.text('Amount', pageWidth - margin - 2, y + 4.4, { align: 'right' });
+    y += 7.5;
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+  };
+
+  drawLedgerHeader();
+
+  entries.slice(0, 220).forEach((entry, index) => {
+    if (y > pageHeight - 18) {
+      doc.addPage();
+      y = 16;
+      drawLedgerHeader();
+    }
+    if (index % 2 === 1) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(margin, y - 3.5, pageWidth - margin * 2, 6, 'F');
+    }
+    const timeStr = entry.timestamp
+      ? new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : entry.dateYmd;
+    const typeLabel =
+      entry.type === 'POS_SALE' ? 'POS' : entry.type === 'TOP_UP' ? 'Top Up' : 'Redeem';
+    const guestCell = `${entry.bandCode || '-'} ${entry.guestName || ''}`.trim().slice(0, 24);
+    const detailCell = (entry.summary || '-').slice(0, 34);
+    const tenderCell = (entry.paymentMethod || '-').slice(0, 14);
+    const amountCell =
+      entry.amountIdr > 0
+        ? fmtIdr(entry.amountIdr)
+        : entry.pointsDelta !== 0
+        ? `${entry.pointsDelta > 0 ? '+' : ''}${entry.pointsDelta} Pts`
+        : '—';
+
+    doc.setFontSize(7.5);
+    doc.text(timeStr, margin + 2, y);
+    doc.text(typeLabel, margin + 20, y);
+    doc.text(guestCell, margin + 38, y);
+    doc.text(detailCell, margin + 84, y);
+    doc.text(tenderCell, margin + 138, y);
+    doc.text(amountCell, pageWidth - margin - 2, y, { align: 'right' });
+    y += 6;
+  });
+
+  // Footer signature line
+  if (y > pageHeight - 24) {
+    doc.addPage();
+    y = 24;
+  } else {
+    y += 8;
+  }
+  doc.setDrawColor(203, 213, 225);
+  doc.line(margin, y + 8, margin + 55, y + 8);
+  doc.line(pageWidth - margin - 55, y + 8, pageWidth - margin, y + 8);
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Prepared by (Counter Staff)', margin, y + 13);
+  doc.text('Verified by (Supervisor / Finance)', pageWidth - margin - 55, y + 13);
+
+  const safeDate = summary.dateRangeLabel.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32);
+  doc.save(`caspla-staff-report-${safeDate}.pdf`);
+}

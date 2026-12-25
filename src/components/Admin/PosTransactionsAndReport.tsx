@@ -1,0 +1,776 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import {
+  Banknote,
+  Calendar,
+  Coins,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Receipt,
+  ScanLine,
+  Search,
+  Store,
+  User,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import { db } from '../../lib/firebase';
+import {
+  exportStaffReportToExcel,
+  exportStaffReportToPdf,
+  StaffLedgerEntry,
+  StaffLedgerEntryType,
+  StaffReportSummary,
+} from '../../lib/posStaffReportExport';
+import { todayLocalYmd } from '../../lib/erpBlueprintEngine';
+
+interface PosTransactionsAndReportProps {
+  mode: 'transactions' | 'report';
+  staffEmail: string;
+  staffDisplayName?: string;
+  companyName?: string;
+  canViewAllStaff?: boolean;
+  onSelectBandCode?: (bandCode: string) => void;
+}
+
+type DatePreset = 'today' | 'yesterday' | '7d' | 'month' | 'all' | 'custom';
+type TypeFilter = 'ALL' | StaffLedgerEntryType;
+
+const formatIDR = (val: number) => `Rp ${Math.round(Number(val || 0)).toLocaleString('id-ID')}`;
+
+function toLocalYmd(input: any): string {
+  if (!input) return todayLocalYmd();
+  if (typeof input === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}/.test(input)) return input.slice(0, 10);
+    const d = new Date(input);
+    if (!Number.isNaN(d.getTime())) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+    }
+  }
+  if (typeof input?.toDate === 'function') {
+    const d: Date = input.toDate();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+  }
+  return todayLocalYmd();
+}
+
+function toIsoStringSafe(input: any): string {
+  if (!input) return '';
+  if (typeof input === 'string') return input;
+  if (typeof input?.toDate === 'function') {
+    try {
+      return input.toDate().toISOString();
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function getOffsetYmd(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export default function PosTransactionsAndReport({
+  mode,
+  staffEmail,
+  staffDisplayName,
+  companyName = 'Caspla Bali Group',
+  canViewAllStaff = false,
+  onSelectBandCode,
+}: PosTransactionsAndReportProps) {
+  const [posOrders, setPosOrders] = useState<any[]>([]);
+  const [nfcTxs, setNfcTxs] = useState<any[]>([]);
+  const [rfidLogs, setRfidLogs] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [datePreset, setDatePreset] = useState<DatePreset>('today');
+  const [customFrom, setCustomFrom] = useState(todayLocalYmd());
+  const [customTo, setCustomTo] = useState(todayLocalYmd());
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [staffScope, setStaffScope] = useState<'mine' | 'all'>(canViewAllStaff ? 'all' : 'mine');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let loaded = 0;
+    const markLoaded = () => {
+      loaded += 1;
+      if (loaded >= 2) setLoading(false);
+    };
+
+    const unsubPos = onSnapshot(
+      query(collection(db, 'pos_orders'), limit(400)),
+      (snap) => {
+        setPosOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+        markLoaded();
+      },
+      () => markLoaded()
+    );
+
+    const unsubNfc = onSnapshot(
+      query(collection(db, 'nfc_transactions'), limit(400)),
+      (snap) => {
+        setNfcTxs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+        markLoaded();
+      },
+      () => markLoaded()
+    );
+
+    const unsubLogs = onSnapshot(
+      query(collection(db, 'rfid_logs'), limit(400)),
+      (snap) => {
+        setRfidLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+        markLoaded();
+      },
+      () => markLoaded()
+    );
+
+    return () => {
+      unsubPos();
+      unsubNfc();
+      unsubLogs();
+    };
+  }, []);
+
+  // Merge POS orders, Top-Ups, and Redemptions into a unified chronological ledger
+  const allEntries = useMemo<StaffLedgerEntry[]>(() => {
+    const list: StaffLedgerEntry[] = [];
+
+    posOrders.forEach((o) => {
+      const ts = toIsoStringSafe(o.createdAt || o.timestamp);
+      const itemsArr = Array.isArray(o.items) ? o.items : [];
+      const summary =
+        itemsArr.length > 0
+          ? itemsArr
+              .map((it: any) => `${it.qty || it.quantity || 1}× ${it.name || it.title || 'Item'}`)
+              .join(', ')
+          : o.summary || 'POS Order';
+      const firstCat =
+        itemsArr[0]?.categoryKey || itemsArr[0]?.category || o.stationLabel || 'POS';
+      const tender =
+        o.paymentMethod ||
+        (o.paymentTender === 'band_points'
+          ? 'Band Points'
+          : o.paymentTender === 'cash'
+          ? 'Cash (IDR)'
+          : o.paymentTender === 'qris'
+          ? 'QRIS'
+          : o.paymentTender === 'card'
+          ? 'Card / EDC'
+          : 'POS');
+      const totalIdr = Number(o.totalAmountIdr ?? o.totalAmount ?? o.total ?? 0);
+      const totalPts = Number(o.totalPoints ?? 0);
+
+      list.push({
+        id: `pos_${o.id}`,
+        timestamp: ts,
+        dateYmd: toLocalYmd(o.date || ts),
+        type: 'POS_SALE',
+        refCode: o.orderRef || o.refCode || `POS-${String(o.id).slice(-5).toUpperCase()}`,
+        guestName: o.guestName || o.customerName || 'Guest',
+        bandCode: o.bandCode || o.rfidUid || '',
+        summary,
+        category: String(firstCat).toUpperCase(),
+        paymentMethod: tender,
+        amountIdr: totalIdr,
+        pointsDelta: tender === 'Band Points' ? -Math.abs(totalPts) : 0,
+        operatorEmail: o.staffEmail || o.operatorEmail || o.createdBy || '',
+        stationLabel: o.stationLabel || 'Counter POS',
+        status: o.status || 'completed',
+      });
+    });
+
+    nfcTxs
+      .filter((t) => String(t.type || '').toUpperCase() === 'TOP_UP')
+      .forEach((t) => {
+        const ts = toIsoStringSafe(t.createdAt || t.serverCreatedAt || t.timestamp);
+        const pts = Number(t.pointsDelta ?? t.points ?? 0);
+        const idr = Number(t.amountIdr ?? t.amount ?? pts * 1000);
+        list.push({
+          id: `top_${t.id}`,
+          timestamp: ts,
+          dateYmd: toLocalYmd(ts),
+          type: 'TOP_UP',
+          refCode: t.refCode || `TOP-${String(t.id).slice(-5).toUpperCase()}`,
+          guestName: t.guestName || 'Guest',
+          bandCode: t.bandCode || t.uid || '',
+          summary: `Top Up +${pts.toLocaleString()} Pts${t.receiptNote ? ` (${t.receiptNote})` : ''}`,
+          category: 'TOP UP',
+          paymentMethod: t.paymentMethod || 'Cash (IDR)',
+          amountIdr: idr,
+          pointsDelta: Math.abs(pts),
+          operatorEmail: t.operatorEmail || t.staffEmail || '',
+          stationLabel: 'Counter Top-Up',
+          status: 'posted',
+        });
+      });
+
+    rfidLogs
+      .filter((l) => {
+        const cat = String(l.category || '').toLowerCase();
+        const act = String(l.action || '').toLowerCase();
+        return cat !== 'topup' && (act.includes('redeem') || l.source === 'package' || l.source === 'pos_addon');
+      })
+      .forEach((l) => {
+        const ts = toIsoStringSafe(l.timestamp || l.createdAt);
+        list.push({
+          id: `red_${l.id}`,
+          timestamp: ts,
+          dateYmd: toLocalYmd(ts),
+          type: 'REDEEM',
+          refCode: l.bandCode || `RED-${String(l.id).slice(-5).toUpperCase()}`,
+          guestName: l.guestName || 'Guest',
+          bandCode: l.bandCode || l.uid || '',
+          summary: String(l.action || 'Item Redeemed').replace(/^Redeemed\s*(\([^)]*\))?:\s*/i, ''),
+          category: String(l.category || 'REDEEM').toUpperCase(),
+          paymentMethod: l.source === 'pos_addon' ? 'Add-On Ticket' : 'Package Included',
+          amountIdr: Number(l.amount || 0),
+          pointsDelta: 0,
+          operatorEmail: l.operatorEmail || l.staffEmail || '',
+          stationLabel: l.location || 'Redeem Station',
+          status: l.status || 'success',
+        });
+      });
+
+    return list.sort((a, b) => (b.timestamp || b.dateYmd).localeCompare(a.timestamp || a.dateYmd));
+  }, [posOrders, nfcTxs, rfidLogs]);
+
+  const dateBounds = useMemo(() => {
+    const today = todayLocalYmd();
+    if (datePreset === 'today') return { from: today, to: today, label: `Today (${today})` };
+    if (datePreset === 'yesterday') {
+      const y = getOffsetYmd(1);
+      return { from: y, to: y, label: `Yesterday (${y})` };
+    }
+    if (datePreset === '7d') {
+      const f = getOffsetYmd(6);
+      return { from: f, to: today, label: `${f} to ${today}` };
+    }
+    if (datePreset === 'month') {
+      const f = `${today.slice(0, 7)}-01`;
+      return { from: f, to: today, label: `${f} to ${today}` };
+    }
+    if (datePreset === 'custom') {
+      return {
+        from: customFrom || today,
+        to: customTo || today,
+        label: `${customFrom || today} to ${customTo || today}`,
+      };
+    }
+    return { from: '', to: '', label: 'All Recorded Dates' };
+  }, [datePreset, customFrom, customTo]);
+
+  const filteredEntries = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const myEmail = staffEmail.trim().toLowerCase();
+
+    return allEntries.filter((e) => {
+      if (dateBounds.from && e.dateYmd < dateBounds.from) return false;
+      if (dateBounds.to && e.dateYmd > dateBounds.to) return false;
+      if (staffScope === 'mine' && myEmail) {
+        const op = (e.operatorEmail || '').trim().toLowerCase();
+        if (op && op !== myEmail) return false;
+      }
+      if (mode === 'transactions' && typeFilter !== 'ALL' && e.type !== typeFilter) return false;
+      if (q) {
+        return (
+          e.refCode.toLowerCase().includes(q) ||
+          e.guestName.toLowerCase().includes(q) ||
+          e.bandCode.toLowerCase().includes(q) ||
+          e.summary.toLowerCase().includes(q) ||
+          e.paymentMethod.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [allEntries, dateBounds, staffScope, staffEmail, mode, typeFilter, searchTerm]);
+
+  const reportSummary = useMemo<StaffReportSummary>(() => {
+    let totalCashInIdr = 0;
+    let totalPosSalesIdr = 0;
+    let totalPosPointsUsed = 0;
+    let totalTopUpIdr = 0;
+    let totalTopUpPoints = 0;
+    let posOrderCount = 0;
+    let topUpCount = 0;
+    let redeemCount = 0;
+
+    const tenderMap = new Map<string, { count: number; amountIdr: number }>();
+    const catMap = new Map<string, { count: number; amountIdr: number }>();
+
+    filteredEntries.forEach((e) => {
+      if (e.type === 'POS_SALE') {
+        posOrderCount += 1;
+        totalPosSalesIdr += e.amountIdr;
+        const isPts = e.paymentMethod.toLowerCase().includes('point');
+        if (isPts) {
+          totalPosPointsUsed += Math.abs(e.pointsDelta || Math.round(e.amountIdr / 1000));
+        } else {
+          totalCashInIdr += e.amountIdr;
+        }
+        const tCur = tenderMap.get(e.paymentMethod) || { count: 0, amountIdr: 0 };
+        tCur.count += 1;
+        tCur.amountIdr += e.amountIdr;
+        tenderMap.set(e.paymentMethod, tCur);
+
+        const cCur = catMap.get(e.category || 'POS') || { count: 0, amountIdr: 0 };
+        cCur.count += 1;
+        cCur.amountIdr += e.amountIdr;
+        catMap.set(e.category || 'POS', cCur);
+      } else if (e.type === 'TOP_UP') {
+        topUpCount += 1;
+        totalTopUpIdr += e.amountIdr;
+        totalCashInIdr += e.amountIdr;
+        totalTopUpPoints += Math.abs(e.pointsDelta);
+
+        const tCur = tenderMap.get(e.paymentMethod) || { count: 0, amountIdr: 0 };
+        tCur.count += 1;
+        tCur.amountIdr += e.amountIdr;
+        tenderMap.set(e.paymentMethod, tCur);
+
+        const cCur = catMap.get('TOP UP DEPOSIT') || { count: 0, amountIdr: 0 };
+        cCur.count += 1;
+        cCur.amountIdr += e.amountIdr;
+        catMap.set('TOP UP DEPOSIT', cCur);
+      } else {
+        redeemCount += 1;
+      }
+    });
+
+    return {
+      companyName,
+      staffLabel:
+        staffScope === 'all'
+          ? 'All Counter & Station Staff'
+          : `${staffDisplayName || staffEmail || 'Current Staff'} (${staffEmail})`,
+      dateRangeLabel: dateBounds.label,
+      generatedAtLabel: new Date().toLocaleString('en-GB'),
+      totalCashInIdr,
+      totalPosSalesIdr,
+      totalPosPointsUsed,
+      totalTopUpIdr,
+      totalTopUpPoints,
+      posOrderCount,
+      topUpCount,
+      redeemCount,
+      tenderBreakdown: Array.from(tenderMap.entries())
+        .map(([method, v]) => ({ method, ...v }))
+        .sort((a, b) => b.amountIdr - a.amountIdr),
+      categoryBreakdown: Array.from(catMap.entries())
+        .map(([category, v]) => ({ category, ...v }))
+        .sort((a, b) => b.amountIdr - a.amountIdr),
+    };
+  }, [filteredEntries, companyName, staffScope, staffDisplayName, staffEmail, dateBounds.label]);
+
+  const handleExportPdf = () => {
+    exportStaffReportToPdf(reportSummary, filteredEntries);
+    setExportNotice('PDF Staff Report downloaded.');
+    window.setTimeout(() => setExportNotice(null), 2600);
+  };
+
+  const handleExportExcel = () => {
+    exportStaffReportToExcel(reportSummary, filteredEntries);
+    setExportNotice('Excel Staff Report (.xls) downloaded.');
+    window.setTimeout(() => setExportNotice(null), 2600);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Top Toolbar */}
+      <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-[#0F172A] tracking-tight">
+              {mode === 'report' ? 'Staff Shift Report' : 'Station Transactions'}
+            </h2>
+            <p className="text-xs text-[#64748B]">
+              {mode === 'report'
+                ? `Cash handover, POS sales, top-ups & redemptions · ${dateBounds.label}`
+                : `${filteredEntries.length} recorded event${filteredEntries.length === 1 ? '' : 's'} · ${dateBounds.label}`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canViewAllStaff && (
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
+                <button
+                  type="button"
+                  onClick={() => setStaffScope('mine')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                    staffScope === 'mine'
+                      ? 'bg-white text-[#0F172A] shadow-2xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>My Shift</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStaffScope('all')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                    staffScope === 'all'
+                      ? 'bg-white text-[#0F172A] shadow-2xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>All Staff</span>
+                </button>
+              </div>
+            )}
+
+            {mode === 'report' && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  className="px-3.5 py-2 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0F172A] text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-[#0F766E]" />
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportPdf}
+                  className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Export PDF</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Date Filter & Search Row */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#F1F5F9]">
+          <div className="flex items-center gap-1 flex-wrap">
+            {(
+              [
+                { id: 'today', label: 'Today' },
+                { id: 'yesterday', label: 'Yesterday' },
+                { id: '7d', label: '7 Days' },
+                { id: 'month', label: 'This Month' },
+                { id: 'custom', label: 'Custom' },
+                { id: 'all', label: 'All' },
+              ] as Array<{ id: DatePreset; label: string }>
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setDatePreset(p.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  datePreset === p.id
+                    ? 'bg-[#0F766E] text-white'
+                    : 'bg-[#F1F5F9] text-[#475569] hover:bg-slate-200'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          {datePreset === 'custom' && (
+            <div className="flex items-center gap-1.5 text-xs">
+              <Calendar className="w-3.5 h-3.5 text-slate-400" />
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] text-xs font-medium"
+              />
+              <span className="text-slate-400">–</span>
+              <input
+                type="date"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] text-xs font-medium"
+              />
+            </div>
+          )}
+
+          {mode === 'transactions' && (
+            <div className="flex-1 min-w-[200px] flex items-center gap-2 ml-auto">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Search ref, guest, #BandCode, item..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#E2E8F0] rounded-xl bg-[#F8FAFC] focus:bg-white focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+              <div className="hidden sm:flex items-center gap-1">
+                {(
+                  [
+                    { id: 'ALL', label: 'All' },
+                    { id: 'POS_SALE', label: 'POS' },
+                    { id: 'TOP_UP', label: 'Top Up' },
+                    { id: 'REDEEM', label: 'Redeem' },
+                  ] as Array<{ id: TypeFilter; label: string }>
+                ).map((tf) => (
+                  <button
+                    key={tf.id}
+                    type="button"
+                    onClick={() => setTypeFilter(tf.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      typeFilter === tf.id
+                        ? 'bg-[#0F172A] text-white'
+                        : 'bg-[#F1F5F9] text-[#475569] hover:bg-slate-200'
+                    }`}
+                  >
+                    {tf.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {exportNotice && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
+            {exportNotice}
+          </div>
+        )}
+      </div>
+
+      {/* REPORT KPIs & BREAKDOWNS */}
+      {mode === 'report' && (
+        <>
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+                <span>Cash / QRIS / Card In</span>
+                <Banknote className="w-4 h-4 text-[#0F766E]" />
+              </div>
+              <div className="text-xl font-bold text-[#0F172A] mt-2 tabular-nums">
+                {formatIDR(reportSummary.totalCashInIdr)}
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5">
+                Actual money collected at desk
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+                <span>POS Add-On Sales</span>
+                <Store className="w-4 h-4 text-[#0F766E]" />
+              </div>
+              <div className="text-xl font-bold text-[#0F766E] mt-2 tabular-nums">
+                {formatIDR(reportSummary.totalPosSalesIdr)}
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                {reportSummary.posOrderCount} orders · {reportSummary.totalPosPointsUsed.toLocaleString()} Pts used
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+                <span>Top-Up Deposits</span>
+                <Wallet className="w-4 h-4 text-amber-600" />
+              </div>
+              <div className="text-xl font-bold text-[#0F172A] mt-2 tabular-nums">
+                {formatIDR(reportSummary.totalTopUpIdr)}
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                {reportSummary.topUpCount} top-ups · +{reportSummary.totalTopUpPoints.toLocaleString()} Pts
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+                <span>Items Redeemed</span>
+                <ScanLine className="w-4 h-4 text-emerald-600" />
+              </div>
+              <div className="text-xl font-bold text-[#0F172A] mt-2 tabular-nums">
+                {reportSummary.redeemCount.toLocaleString()}
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5">
+                Package &amp; add-on scans completed
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Payment Tender Handover Breakdown */}
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between">
+                <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+                  Payment Tender Summary
+                </h3>
+                <Coins className="w-4 h-4 text-[#0F766E]" />
+              </div>
+              {reportSummary.tenderBreakdown.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#64748B]">
+                  No monetary transactions in this period.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F1F5F9]">
+                  {reportSummary.tenderBreakdown.map((row) => (
+                    <div
+                      key={row.method}
+                      className="px-4 py-3 flex items-center justify-between gap-3 text-xs tabular-nums"
+                    >
+                      <div>
+                        <div className="font-bold text-[#0F172A]">{row.method}</div>
+                        <div className="text-[11px] text-[#64748B]">
+                          {row.count} transaction{row.count === 1 ? '' : 's'}
+                        </div>
+                      </div>
+                      <div className="font-bold text-[#0F766E]">{formatIDR(row.amountIdr)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Category Breakdown */}
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between">
+                <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+                  Sales &amp; Deposit Breakdown
+                </h3>
+                <FileText className="w-4 h-4 text-[#0F766E]" />
+              </div>
+              {reportSummary.categoryBreakdown.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#64748B]">
+                  No sales or top-ups in this period.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F1F5F9]">
+                  {reportSummary.categoryBreakdown.map((row) => (
+                    <div
+                      key={row.category}
+                      className="px-4 py-3 flex items-center justify-between gap-3 text-xs tabular-nums"
+                    >
+                      <div>
+                        <div className="font-bold text-[#0F172A]">{row.category}</div>
+                        <div className="text-[11px] text-[#64748B]">{row.count} entries</div>
+                      </div>
+                      <div className="font-bold text-[#0F172A]">{formatIDR(row.amountIdr)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* UNIFIED LEDGER TABLE */}
+      <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Receipt className="w-4 h-4 text-[#0F766E]" />
+            <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+              {mode === 'report' ? 'Shift Log Details' : 'Live Activity Feed'} ({filteredEntries.length})
+            </h3>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="p-10 text-center text-xs text-[#64748B]">Loading transactions...</div>
+        ) : filteredEntries.length === 0 ? (
+          <div className="p-10 text-center text-xs text-[#64748B]">
+            No transactions match the selected filter.
+          </div>
+        ) : (
+          <table className="w-full text-left text-xs tabular-nums">
+            <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              <tr>
+                <th className="py-2.5 px-4">Time &amp; Type</th>
+                <th className="py-2.5 px-3">Guest / Band</th>
+                <th className="py-2.5 px-3">Details</th>
+                <th className="py-2.5 px-3 hidden md:table-cell">Method</th>
+                <th className="py-2.5 px-4 text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1F5F9]">
+              {filteredEntries.slice(0, 120).map((entry) => {
+                const timeStr = entry.timestamp
+                  ? new Date(entry.timestamp).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : entry.dateYmd;
+                const typeColor =
+                  entry.type === 'POS_SALE'
+                    ? 'text-[#0F766E]'
+                    : entry.type === 'TOP_UP'
+                    ? 'text-amber-700'
+                    : 'text-emerald-700';
+                const typeLabel =
+                  entry.type === 'POS_SALE'
+                    ? 'POS Sale'
+                    : entry.type === 'TOP_UP'
+                    ? 'Top Up'
+                    : 'Redeem';
+
+                return (
+                  <tr key={entry.id} className="hover:bg-[#F8FAFC] transition-colors">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className={`font-bold ${typeColor}`}>{typeLabel}</div>
+                      <div className="text-[11px] text-[#64748B]">
+                        {entry.dateYmd.slice(5)} · {timeStr}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="font-semibold text-[#0F172A] truncate max-w-[160px]">
+                        {entry.guestName}
+                      </div>
+                      {entry.bandCode && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectBandCode?.(entry.bandCode)}
+                          className="font-mono text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
+                        >
+                          {entry.bandCode}
+                        </button>
+                      )}
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="text-[#0F172A] font-medium line-clamp-1 max-w-[260px]">
+                        {entry.summary}
+                      </div>
+                      <div className="text-[11px] text-[#64748B] font-mono">{entry.refCode}</div>
+                    </td>
+                    <td className="py-3 px-3 hidden md:table-cell text-[#475569] whitespace-nowrap">
+                      {entry.paymentMethod}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="font-bold text-[#0F172A]">
+                        {entry.amountIdr > 0 ? formatIDR(entry.amountIdr) : '—'}
+                      </div>
+                      {entry.pointsDelta !== 0 && (
+                        <div
+                          className={`text-[11px] font-semibold ${
+                            entry.pointsDelta > 0 ? 'text-emerald-700' : 'text-[#0F766E]'
+                          }`}
+                        >
+                          {entry.pointsDelta > 0 ? '+' : ''}
+                          {entry.pointsDelta.toLocaleString()} Pts
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
