@@ -2,20 +2,27 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   Banknote,
+  BarChart3,
   Calendar,
+  CheckCircle2,
   Coins,
+  Compass,
   Download,
   FileSpreadsheet,
   FileText,
   Receipt,
   ScanLine,
   Search,
+  Ship,
   Store,
   User,
   Users,
+  Utensils,
   Wallet,
+  Waves,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { CategoryModuleKey, CATEGORY_MODULE_BY_KEY } from '../../lib/categoryModules';
 import {
   exportStaffReportToExcel,
   exportStaffReportToPdf,
@@ -27,12 +34,14 @@ import { todayLocalYmd } from '../../lib/erpBlueprintEngine';
 import PosShiftZReport from './PosShiftZReport';
 
 interface PosTransactionsAndReportProps {
-  mode: 'transactions' | 'report';
+  mode: 'stats' | 'transactions' | 'report';
   staffEmail: string;
   staffDisplayName?: string;
   companyName?: string;
   stationDefaultLabel?: string;
   canViewAllStaff?: boolean;
+  categoryFilter?: CategoryModuleKey | null;
+  roleLabel?: string;
   onSelectBandCode?: (bandCode: string) => void;
 }
 
@@ -89,6 +98,8 @@ export default function PosTransactionsAndReport({
   companyName = 'Caspla Bali Group',
   stationDefaultLabel = 'Main Counter POS',
   canViewAllStaff = false,
+  categoryFilter = null,
+  roleLabel,
   onSelectBandCode,
 }: PosTransactionsAndReportProps) {
   const [posOrders, setPosOrders] = useState<any[]>([]);
@@ -103,7 +114,12 @@ export default function PosTransactionsAndReport({
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [staffScope, setStaffScope] = useState<'mine' | 'all'>(canViewAllStaff ? 'all' : 'mine');
+  const [divisionOnly, setDivisionOnly] = useState<boolean>(Boolean(categoryFilter));
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDivisionOnly(Boolean(categoryFilter));
+  }, [categoryFilter]);
 
   useEffect(() => {
     let loaded = 0;
@@ -277,14 +293,29 @@ export default function PosTransactionsAndReport({
   const filteredEntries = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const myEmail = staffEmail.trim().toLowerCase();
+    const activeCatUpper = divisionOnly && categoryFilter ? categoryFilter.toUpperCase() : null;
 
     return allEntries.filter((e) => {
       if (dateBounds.from && e.dateYmd < dateBounds.from) return false;
       if (dateBounds.to && e.dateYmd > dateBounds.to) return false;
-      if (staffScope === 'mine' && myEmail) {
+      if (staffScope === 'mine' && myEmail && mode !== 'stats') {
         const op = (e.operatorEmail || '').trim().toLowerCase();
         if (op && op !== myEmail) return false;
       }
+      if (activeCatUpper) {
+        const eCat = String(e.category || '').toUpperCase();
+        const eSum = String(e.summary || '').toLowerCase();
+        const eLoc = String(e.stationLabel || '').toLowerCase();
+        const matchesCat =
+          eCat === activeCatUpper ||
+          eCat.includes(activeCatUpper) ||
+          (activeCatUpper === 'BOAT' && (eSum.includes('boat') || eSum.includes('penida') || eLoc.includes('boat'))) ||
+          (activeCatUpper === 'FNB' && (eCat === 'MEAL' || eLoc.includes('f&b') || eSum.includes('lunch') || eSum.includes('buffet'))) ||
+          (activeCatUpper === 'WATERSPORT' && (eLoc.includes('watersport') || /banana|jetski|snorkel|donut|kayak|canoe|diving/.test(eSum))) ||
+          (activeCatUpper === 'TOUR' && (eCat === 'PACKAGE' || eLoc.includes('tour') || /tour|island|kelingking|diamond|broken|angel/.test(eSum)));
+        if (!matchesCat) return false;
+      }
+      if (mode === 'stats' && e.type !== 'REDEEM') return false;
       if (mode === 'transactions' && typeFilter !== 'ALL' && e.type !== typeFilter) return false;
       if (q) {
         return (
@@ -297,7 +328,82 @@ export default function PosTransactionsAndReport({
       }
       return true;
     });
-  }, [allEntries, dateBounds, staffScope, staffEmail, mode, typeFilter, searchTerm]);
+  }, [allEntries, dateBounds, staffScope, staffEmail, divisionOnly, categoryFilter, mode, typeFilter, searchTerm]);
+
+  const redeemStats = useMemo(() => {
+    const redeemEntries = filteredEntries.filter((e) => e.type === 'REDEEM');
+    let departBoatCount = 0;
+    let returnBoatCount = 0;
+    let watersportCount = 0;
+    let tourCount = 0;
+    let fnbCount = 0;
+    let addonRedeemCount = 0;
+    const uniqueBands = new Set<string>();
+    const itemCounts = new Map<string, { label: string; category: string; count: number }>();
+    const divCounts = new Map<string, number>();
+
+    redeemEntries.forEach((e) => {
+      if (e.bandCode) uniqueBands.add(e.bandCode);
+      const cat = String(e.category || 'OTHER').toUpperCase();
+      const lower = String(e.summary || '').toLowerCase();
+      if (e.paymentMethod === 'Add-On Ticket') addonRedeemCount += 1;
+
+      if (
+        cat === 'BOAT' ||
+        lower.includes('bali - nusa penida') ||
+        lower.includes('nusa penida - bali') ||
+        lower.includes('depart') ||
+        lower.includes('return boat')
+      ) {
+        if (lower.includes('return') || lower.includes('nusa penida - bali') || lower.includes('penida → bali')) {
+          returnBoatCount += 1;
+        } else {
+          departBoatCount += 1;
+        }
+        divCounts.set('BOAT', (divCounts.get('BOAT') || 0) + 1);
+      } else if (cat === 'WATERSPORT') {
+        watersportCount += 1;
+        divCounts.set('WATERSPORT', (divCounts.get('WATERSPORT') || 0) + 1);
+      } else if (cat === 'FNB' || cat === 'MEAL') {
+        fnbCount += 1;
+        divCounts.set('F&B', (divCounts.get('F&B') || 0) + 1);
+      } else if (cat === 'TOUR' || cat === 'PACKAGE') {
+        tourCount += 1;
+        divCounts.set('TOUR', (divCounts.get('TOUR') || 0) + 1);
+      } else {
+        divCounts.set(cat, (divCounts.get(cat) || 0) + 1);
+      }
+
+      const cleanLabel = e.summary.trim() || 'Redeemed Item';
+      const cur = itemCounts.get(cleanLabel) || { label: cleanLabel, category: cat, count: 0 };
+      cur.count += 1;
+      itemCounts.set(cleanLabel, cur);
+    });
+
+    const totalRedeems = redeemEntries.length;
+    const topItems = Array.from(itemCounts.values()).sort((a, b) => b.count - a.count);
+    const divisions = Array.from(divCounts.entries())
+      .map(([division, count]) => ({
+        division,
+        count,
+        pct: totalRedeems > 0 ? Math.round((count / totalRedeems) * 100) : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    return {
+      totalRedeems,
+      uniqueGuests: uniqueBands.size,
+      departBoatCount,
+      returnBoatCount,
+      boatTotal: departBoatCount + returnBoatCount,
+      watersportCount,
+      tourCount,
+      fnbCount,
+      addonRedeemCount,
+      topItems,
+      divisions,
+    };
+  }, [filteredEntries]);
 
   const reportSummary = useMemo<StaffReportSummary>(() => {
     let totalCashInIdr = 0;
@@ -434,17 +540,56 @@ export default function PosTransactionsAndReport({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-[#0F172A] tracking-tight">
-              {mode === 'report' ? 'Staff Shift Report' : 'Station Transactions'}
+              {mode === 'stats'
+                ? `Redeem Stats${roleLabel ? ` · ${roleLabel}` : ''}`
+                : mode === 'report'
+                ? 'Staff Shift Report'
+                : `History${roleLabel ? ` · ${roleLabel}` : ''}`}
             </h2>
             <p className="text-xs text-[#64748B]">
-              {mode === 'report'
+              {mode === 'stats'
+                ? `${redeemStats.totalRedeems.toLocaleString()} item${
+                    redeemStats.totalRedeems === 1 ? '' : 's'
+                  } redeemed · ${redeemStats.uniqueGuests.toLocaleString()} guest band${
+                    redeemStats.uniqueGuests === 1 ? '' : 's'
+                  } · ${dateBounds.label}`
+                : mode === 'report'
                 ? `Cash handover, POS sales, top-ups & redemptions · ${dateBounds.label}`
-                : `${filteredEntries.length} recorded event${filteredEntries.length === 1 ? '' : 's'} · ${dateBounds.label}`}
+                : `${filteredEntries.length} recorded event${
+                    filteredEntries.length === 1 ? '' : 's'
+                  } · ${dateBounds.label}`}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {canViewAllStaff && (
+            {categoryFilter && (
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
+                <button
+                  type="button"
+                  onClick={() => setDivisionOnly(true)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    divisionOnly
+                      ? 'bg-white text-[#0F766E] shadow-2xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {CATEGORY_MODULE_BY_KEY[categoryFilter]?.label || 'My Station'} Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDivisionOnly(false)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    !divisionOnly
+                      ? 'bg-white text-[#0F172A] shadow-2xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  All Divisions
+                </button>
+              </div>
+            )}
+
+            {canViewAllStaff && mode !== 'stats' && (
               <div className="inline-flex items-center p-0.5 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
                 <button
                   type="button"
@@ -589,6 +734,139 @@ export default function PosTransactionsAndReport({
         )}
       </div>
 
+      {/* REDEEM STATS KPIs & ITEM BREAKDOWNS */}
+      {mode === 'stats' && (
+        <>
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+                <span>Total Redeemed</span>
+                <CheckCircle2 className="w-4 h-4 text-[#0F766E]" />
+              </div>
+              <div className="text-2xl font-bold text-[#0F766E] mt-2 tabular-nums">
+                {redeemStats.totalRedeems.toLocaleString()}
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                {redeemStats.uniqueGuests.toLocaleString()} unique guest band
+                {redeemStats.uniqueGuests === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+                <span>Boat Boarding</span>
+                <Ship className="w-4 h-4 text-sky-600" />
+              </div>
+              <div className="text-2xl font-bold text-[#0F172A] mt-2 tabular-nums">
+                {redeemStats.boatTotal.toLocaleString()}
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                Depart {redeemStats.departBoatCount} · Return {redeemStats.returnBoatCount}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+                <span>Watersport &amp; Tour</span>
+                <Waves className="w-4 h-4 text-teal-600" />
+              </div>
+              <div className="text-2xl font-bold text-[#0F172A] mt-2 tabular-nums">
+                {(redeemStats.watersportCount + redeemStats.tourCount).toLocaleString()}
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                Watersport {redeemStats.watersportCount} · Tour {redeemStats.tourCount}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+                <span>F&amp;B Meals &amp; Add-Ons</span>
+                <Utensils className="w-4 h-4 text-amber-600" />
+              </div>
+              <div className="text-2xl font-bold text-[#0F172A] mt-2 tabular-nums">
+                {redeemStats.fnbCount.toLocaleString()}
+              </div>
+              <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                {redeemStats.addonRedeemCount} paid add-on redeem
+                {redeemStats.addonRedeemCount === 1 ? '' : 's'}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Ranked Item Breakdown */}
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between">
+                <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+                  Redeemed by Item
+                </h3>
+                <BarChart3 className="w-4 h-4 text-[#0F766E]" />
+              </div>
+              {redeemStats.topItems.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#64748B]">
+                  No redemptions recorded in this period.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F1F5F9]">
+                  {redeemStats.topItems.slice(0, 15).map((item) => {
+                    const maxCount = redeemStats.topItems[0]?.count || 1;
+                    const barPct = Math.max(8, Math.round((item.count / maxCount) * 100));
+                    return (
+                      <div key={item.label} className="px-4 py-3 space-y-1.5 text-xs tabular-nums">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="font-bold text-[#0F172A] truncate">{item.label}</span>
+                          <span className="font-bold text-[#0F766E] shrink-0">
+                            {item.count.toLocaleString()}×
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-[#F1F5F9] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#0F766E]"
+                            style={{ width: `${barPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Division Breakdown */}
+            <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between">
+                <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+                  Redeemed by Division
+                </h3>
+                <Compass className="w-4 h-4 text-[#0F766E]" />
+              </div>
+              {redeemStats.divisions.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#64748B]">
+                  No division activity in this period.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F1F5F9]">
+                  {redeemStats.divisions.map((div) => (
+                    <div
+                      key={div.division}
+                      className="px-4 py-3 flex items-center justify-between gap-3 text-xs tabular-nums"
+                    >
+                      <div>
+                        <div className="font-bold text-[#0F172A]">{div.division}</div>
+                        <div className="text-[11px] text-[#64748B]">{div.pct}% of scans</div>
+                      </div>
+                      <div className="text-sm font-bold text-[#0F766E]">
+                        {div.count.toLocaleString()}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
       {/* REPORT KPIs & BREAKDOWNS */}
       {mode === 'report' && (
         <>
@@ -718,7 +996,12 @@ export default function PosTransactionsAndReport({
           <div className="flex items-center gap-2">
             <Receipt className="w-4 h-4 text-[#0F766E]" />
             <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
-              {mode === 'report' ? 'Shift Log Details' : 'Live Activity Feed'} ({filteredEntries.length})
+              {mode === 'stats'
+                ? 'Recent Redemptions'
+                : mode === 'report'
+                ? 'Shift Log Details'
+                : 'Live Activity Feed'}{' '}
+              ({filteredEntries.length})
             </h3>
           </div>
         </div>

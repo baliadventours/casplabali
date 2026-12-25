@@ -251,15 +251,17 @@ export function resolveRoleDestination(params: {
   const { role, email, origin = 'login', requestedFrom } = params;
   const norm = normalizeRole(role, email);
 
-  // Strict Redeem-Only Division Staff: ALWAYS redirect exclusively to /redeem (no other route/module)
+  // Strict Station Staff Roles: ALWAYS redirect straight to their assigned role station
   if (isRedeemOnlyStaffRole(norm, email)) {
     return '/redeem';
+  }
+  if (norm === 'counter' || norm === 'fnb_staff') {
+    return '/redeem?tab=pos';
   }
 
   // If signing in from /redeem: keep station/POS roles on /redeem, redirect all others to their role workspace
   if (origin === 'redeem') {
     if (canUseRedeemPosPwa(norm, email)) {
-      if (norm === 'counter' || norm === 'fnb_staff') return '/redeem?tab=pos';
       return '/redeem';
     }
     if (norm === 'agent') return '/agent';
@@ -282,7 +284,6 @@ export function resolveRoleDestination(params: {
   }
 
   // Standard role-based landing route from /login
-  if (norm === 'counter' || norm === 'fnb_staff') return '/redeem?tab=pos';
   if (norm === 'agent') return '/agent';
   if (isStaffDashboardRole(norm, email)) {
     const defMenu = getDefaultMenuForRole(norm, email);

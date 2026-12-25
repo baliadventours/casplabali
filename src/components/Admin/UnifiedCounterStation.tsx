@@ -26,7 +26,6 @@ import {
   Coins,
   Compass,
   CreditCard,
-  Lock,
   Maximize2,
   Menu,
   Minimize2,
@@ -45,7 +44,6 @@ import {
   ShoppingCart,
   Store,
   Trash2,
-  Unlock,
   UserPlus,
   Utensils,
   Wallet,
@@ -108,16 +106,10 @@ import {
 import { useContinuousNfcScanner } from './useContinuousNfcScanner';
 import PosTransactionsAndReport from './PosTransactionsAndReport';
 
-export type StationTab = 'pos' | 'topup' | 'redeem' | 'transactions' | 'report';
+export type StationTab = 'pos' | 'topup' | 'redeem' | 'stats' | 'transactions' | 'report';
 export type StationInitialView = 'launcher' | StationTab;
 type TopUpPaymentMethod = 'Cash (IDR)' | 'QRIS' | 'Card / EDC' | 'Bank Transfer';
-type RedeemCheckpointLock =
-  | 'manual'
-  | 'depart_boat'
-  | 'return_boat'
-  | 'meal'
-  | 'watersport'
-  | 'tour';
+type BoatBoardingMode = 'depart' | 'return' | 'manual';
 
 interface ScanFlashOverlay {
   tone: 'success' | 'error' | 'warning';
@@ -132,18 +124,30 @@ interface ScanFlashOverlay {
   onSecondary?: () => void;
 }
 
-const REDEEM_CHECKPOINT_OPTIONS: Array<{
-  id: RedeemCheckpointLock;
+const BOAT_BOARDING_OPTIONS: Array<{
+  id: BoatBoardingMode;
   label: string;
   shortLabel: string;
-  icon: React.ComponentType<{ className?: string }>;
+  subtitle: string;
 }> = [
-  { id: 'manual', label: 'Manual (All Items)', shortLabel: 'Manual', icon: Unlock },
-  { id: 'depart_boat', label: 'Depart Boat', shortLabel: 'Depart Boat', icon: Ship },
-  { id: 'return_boat', label: 'Return Boat', shortLabel: 'Return Boat', icon: Ship },
-  { id: 'meal', label: 'Buffet / Lunch', shortLabel: 'Buffet / F&B', icon: Utensils },
-  { id: 'watersport', label: 'Watersport', shortLabel: 'Watersport', icon: Waves },
-  { id: 'tour', label: 'Island Tour', shortLabel: 'Island Tour', icon: Compass },
+  {
+    id: 'depart',
+    label: 'Depart Boarding',
+    shortLabel: 'Depart',
+    subtitle: 'Sanur → Nusa Penida · 1-tap auto-board',
+  },
+  {
+    id: 'return',
+    label: 'Return Boarding',
+    shortLabel: 'Return',
+    subtitle: 'Nusa Penida → Sanur · 1-tap auto-board',
+  },
+  {
+    id: 'manual',
+    label: 'Both Legs (Manual)',
+    shortLabel: 'Both (Manual)',
+    subtitle: 'Scan band to view & tap Depart / Return',
+  },
 ];
 
 export interface UnifiedCounterStationProps {
@@ -151,7 +155,7 @@ export interface UnifiedCounterStationProps {
   wristbands?: StoredWristbandDoc[];
   bookings?: Booking[];
   currentUserProfile?: UserProfile | null;
-  /** 'launcher' opens directly into the 3-column POS workspace unless launcher mode is explicitly chosen */
+  /** 'launcher' opens directly into the POS workspace unless launcher mode is explicitly chosen */
   initialView?: StationInitialView;
   /** Controlled active tab (used by standalone /redeem URL sync) */
   controlledTab?: StationTab;
@@ -161,10 +165,12 @@ export interface UnifiedCounterStationProps {
   onConsumeInitialBand?: () => void;
   /** Increment to reset back to initialView (e.g. clicking sidebar menu again) */
   resetToken?: number;
-  /** Keep floating sticky bottom 3-icon dock visible */
+  /** Keep floating sticky bottom dock visible */
   mobileBottomDock?: boolean;
   /** Edge-to-edge full-screen POS shell (used on /redeem and /station) */
   fullScreenShell?: boolean;
+  /** Hide the left desktop sidebar rail when Hamburger Menu handles Stats/History/Report */
+  hideSidebar?: boolean;
   /** Controlled fullscreen state when header sits outside component */
   isFullScreen?: boolean;
   onToggleFullScreen?: () => void;
@@ -234,41 +240,42 @@ export default function UnifiedCounterStation({
   resetToken = 0,
   mobileBottomDock = true,
   fullScreenShell = false,
+  hideSidebar = false,
   isFullScreen: controlledFullScreen,
   onToggleFullScreen,
   divisionFilter = 'ALL',
 }: UnifiedCounterStationProps) {
   const userEmail = currentUserProfile?.email || auth.currentUser?.email || '';
+  const isBoatRole = effectiveRole === 'boat_staff';
+  const isWatersportRole = effectiveRole === 'watersport_staff';
+  const isTourRole = effectiveRole === 'tour_staff';
   const isFnbRole = effectiveRole === 'fnb_staff';
   const isRedeemOnly = isRedeemOnlyStaffRole(effectiveRole, userEmail);
   const canUsePos = !isRedeemOnly;
   const canUseTopUp = !isRedeemOnly && !isFnbRole;
-  const canViewAllStaffReports = isManagerOrBoss(effectiveRole, userEmail);
+  const canViewAllStaffReports = isManagerOrBoss(currentUserProfile?.role, userEmail);
   const enforcePhysicalScanOnly = useMemo(
-    () => requiresPhysicalScanToRedeem(effectiveRole, userEmail),
-    [effectiveRole, userEmail]
+    () => requiresPhysicalScanToRedeem(effectiveRole, userEmail) && !canViewAllStaffReports,
+    [effectiveRole, userEmail, canViewAllStaffReports]
   );
   const lockedRoleModule = CATEGORY_MODULE_BY_ROLE[effectiveRole] || null;
   const deviceCaps = useMemo(() => detectDeviceNfcCapabilities(), []);
   const { bands: registeredBands } = useRegisteredBandInventory();
 
-  // Role-first Express Tap-to-Pay & Station-Locked Auto-Redeem State
+  // Role-first Express Tap-to-Pay & Boat Boarding Mode State
   const [expressTapToPay, setExpressTapToPay] = useState<boolean>(() => isFnbRole);
-  const [checkpointLock, setCheckpointLock] = useState<RedeemCheckpointLock>(() => {
+  const [boatBoardingMode, setBoatBoardingMode] = useState<BoatBoardingMode>(() => {
     try {
-      const saved = localStorage.getItem('caspla_redeem_lock_v1') as RedeemCheckpointLock | null;
-      if (
-        saved &&
-        ['manual', 'depart_boat', 'return_boat', 'meal', 'watersport', 'tour'].includes(saved)
-      ) {
+      const saved = localStorage.getItem('caspla_boat_boarding_leg_v1') as BoatBoardingMode | null;
+      if (saved && ['depart', 'return', 'manual'].includes(saved)) {
         return saved;
       }
     } catch {
       // ignore storage errors
     }
-    return 'manual';
+    return 'depart';
   });
-  const [checkpointCount, setCheckpointCount] = useState<number>(0);
+  const [boardedSessionCount, setBoardedSessionCount] = useState<number>(0);
   const [scanFlash, setScanFlash] = useState<ScanFlashOverlay | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const scanActionHookRef = useRef<((band: StoredWristbandDoc, fromPhysical: boolean) => void) | null>(
@@ -303,11 +310,11 @@ export default function UnifiedCounterStation({
     };
   }, []);
 
-  const handleSelectCheckpointLock = useCallback((nextLock: RedeemCheckpointLock) => {
-    setCheckpointLock(nextLock);
-    setCheckpointCount(0);
+  const handleSelectBoatBoardingMode = useCallback((nextMode: BoatBoardingMode) => {
+    setBoatBoardingMode(nextMode);
+    setBoardedSessionCount(0);
     try {
-      localStorage.setItem('caspla_redeem_lock_v1', nextLock);
+      localStorage.setItem('caspla_boat_boarding_leg_v1', nextMode);
     } catch {
       // ignore
     }
@@ -553,11 +560,12 @@ export default function UnifiedCounterStation({
   }, [initialBandId, isRedeemOnly, onConsumeInitialBand]);
 
   useEffect(() => {
-    if (lockedRoleModule) setSelectedCategory(lockedRoleModule.key);
-    if (effectiveRole === 'fnb_staff') {
-      setInstantRedeem(true);
-      setInstantRedeemManual(false);
-    }
+    setSelectedCategory(lockedRoleModule ? lockedRoleModule.key : 'all');
+    setExpressTapToPay(effectiveRole === 'fnb_staff');
+    setInstantRedeem(effectiveRole === 'fnb_staff');
+    setInstantRedeemManual(false);
+    setCart({});
+    setFeedback(null);
   }, [lockedRoleModule, effectiveRole]);
 
   const allowManualPick = !isRedeemOnly || !enforcePhysicalScanOnly;
@@ -2127,7 +2135,7 @@ export default function UnifiedCounterStation({
       }
 
       if (opts?.autoClearAfter) {
-        setCheckpointCount((c) => c + 1);
+        setBoardedSessionCount((c) => c + 1);
         setAttachedBandDocId('');
         setVerifiedByPhysicalScan(false);
         setScanInput('');
@@ -2136,7 +2144,7 @@ export default function UnifiedCounterStation({
       triggerScanFlash(
         {
           tone: 'success',
-          headline: 'OK · REDEEMED',
+          headline: isBoatRole ? 'BOARDED' : 'OK · REDEEMED',
           guestName: targetBand.guestName || 'Guest',
           bandCode,
           detail: item.label,
@@ -2147,7 +2155,7 @@ export default function UnifiedCounterStation({
 
       setFeedback({
         type: 'success',
-        title: `Redeemed: ${item.label}`,
+        title: `${isBoatRole ? 'Boarded' : 'Redeemed'}: ${item.label}`,
         detail: `${targetBand.guestName || 'Guest'} (${bandCode})${
           item.source === 'pos_addon' && allocatedRevenue > 0
             ? ` · Final Revenue ${formatIDR(allocatedRevenue)} posted`
@@ -2185,19 +2193,18 @@ export default function UnifiedCounterStation({
     await executeRedeemForBand(attachedBand, attachedBooking, resolvedPackage.allItems, item);
   };
 
-  const runCheckpointAutoRedeem = async (targetBand: StoredWristbandDoc) => {
-    if (checkpointLock === 'manual') return;
+  const runBoatAutoBoarding = async (targetBand: StoredWristbandDoc) => {
+    if (!isBoatRole || boatBoardingMode === 'manual') return;
     const targetBooking = targetBand.bookingId
       ? bookings.find((b) => b.id === targetBand.bookingId) || null
       : null;
     const { allItems } = resolveBandItems(targetBand, targetBooking);
     const bandCode = getBandCodeForDoc(targetBand);
-    const cpMeta = REDEEM_CHECKPOINT_OPTIONS.find((c) => c.id === checkpointLock);
-    const cpLabel = cpMeta?.label || checkpointLock;
+    const legLabel = boatBoardingMode === 'depart' ? 'Depart Boat' : 'Return Boat';
 
-    const matchesCheckpoint = (item: UnifiedRedeemItem): boolean => {
+    const matchesLeg = (item: UnifiedRedeemItem): boolean => {
       const lower = item.label.toLowerCase();
-      if (checkpointLock === 'depart_boat') {
+      if (boatBoardingMode === 'depart') {
         return (
           item.kind === 'depart_boat' ||
           (item.categoryKey === 'boat' &&
@@ -2206,43 +2213,20 @@ export default function UnifiedCounterStation({
               lower.includes('sanur')))
         );
       }
-      if (checkpointLock === 'return_boat') {
-        return (
-          item.kind === 'return_boat' ||
-          (item.categoryKey === 'boat' &&
-            (lower.includes('return') || lower.includes('nusa penida - bali')))
-        );
-      }
-      if (checkpointLock === 'meal') {
-        return (
-          item.categoryKey === 'fnb' ||
-          item.category === 'Meal' ||
-          /lunch|buffet|meal|dinner|breakfast|drink|food/.test(lower)
-        );
-      }
-      if (checkpointLock === 'watersport') {
-        return (
-          item.categoryKey === 'watersport' ||
-          /banana|jetski|snorkel|donut|kayak|canoe|watersport|diving/.test(lower)
-        );
-      }
-      if (checkpointLock === 'tour') {
-        return (
-          item.categoryKey === 'tour' ||
-          item.categoryKey === 'package' ||
-          /tour|island|kelingking|diamond|broken|angel/.test(lower)
-        );
-      }
-      return false;
+      return (
+        item.kind === 'return_boat' ||
+        (item.categoryKey === 'boat' &&
+          (lower.includes('return') || lower.includes('nusa penida - bali')))
+      );
     };
 
-    const matchingItems = allItems.filter(matchesCheckpoint);
+    const matchingItems = allItems.filter(matchesLeg);
     const firstPending = matchingItems.find((i) => !i.isRedeemed);
 
     if (firstPending) {
       await executeRedeemForBand(targetBand, targetBooking, allItems, firstPending, {
         autoClearAfter: true,
-        checkpointLabel: cpLabel,
+        checkpointLabel: legLabel,
       });
       return;
     }
@@ -2261,18 +2245,17 @@ export default function UnifiedCounterStation({
       triggerScanFlash(
         {
           tone: 'error',
-          headline: 'ALREADY USED',
+          headline: 'ALREADY BOARDED',
           guestName: targetBand.guestName || 'Guest',
           bandCode,
           detail: prev.label,
-          subDetail: prevTime ? `Previously redeemed at ${prevTime}` : 'Already redeemed earlier',
+          subDetail: prevTime ? `Previously boarded at ${prevTime}` : 'Already boarded earlier',
         },
         2400
       );
       return;
     }
 
-    // No matching ticket on this band
     playNfcBeep('err', true);
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate([120, 60, 120]);
@@ -2280,28 +2263,21 @@ export default function UnifiedCounterStation({
     triggerScanFlash(
       {
         tone: 'warning',
-        headline: 'NOT INCLUDED',
+        headline: 'NO BOAT TICKET',
         guestName: targetBand.guestName || 'Guest',
         bandCode,
-        detail: `No ${cpLabel} ticket on this band`,
-        subDetail: `Balance: ${formatIDR(getBandCoinBalance(targetBand) * NFC_COIN_VALUE_IDR)}`,
-        actionLabel: canUsePos ? 'Sell in POS' : undefined,
-        onAction: canUsePos
-          ? () => {
-              dismissScanFlash();
-              setActiveTab('pos');
-            }
-          : undefined,
+        detail: `No ${legLabel} ticket on this band`,
+        subDetail: 'Direct guest to Main Counter desk',
       },
-      3000
+      2800
     );
   };
 
-  // Wire live scan hook for Station-Locked Auto-Redeem & Express Tap-to-Pay
+  // Wire live scan hook for Boat Auto-Boarding & F&B/Counter Express Tap-to-Pay
   scanActionHookRef.current = (matchedBand, fromPhysical) => {
     if (!fromPhysical) return;
-    if (activeTab === 'redeem' && checkpointLock !== 'manual') {
-      void runCheckpointAutoRedeem(matchedBand);
+    if (activeTab === 'redeem' && isBoatRole && boatBoardingMode !== 'manual') {
+      void runBoatAutoBoarding(matchedBand);
       return;
     }
     if (
@@ -2364,8 +2340,65 @@ export default function UnifiedCounterStation({
   };
 
   // =========================================================================
-  // SIDEBAR MENU (5 ITEMS) + FLOATING STICKY FOOTER (3 CORE ACTIONS)
+  // ROLE-SPECIFIC STATION METADATA, SIDEBAR & FLOATING STICKY FOOTER
   // =========================================================================
+  const stationMeta = useMemo(() => {
+    if (isBoatRole) {
+      return {
+        title: 'Boat Boarding',
+        subtitle: 'Scan guest wristband to board Depart or Return fast boat.',
+        emptyTitle: 'No Boat Tickets Pending',
+        emptyHint: 'This guest has no remaining boat boarding tickets.',
+        actionVerb: 'Board',
+        icon: Ship,
+      };
+    }
+    if (isWatersportRole) {
+      return {
+        title: 'Watersport Scanner',
+        subtitle: 'Tap guest wristband to view and redeem Watersport activities only.',
+        emptyTitle: 'No Watersport Items Ready',
+        emptyHint: 'This wristband has no pending Watersport activities.',
+        actionVerb: 'Redeem',
+        icon: Waves,
+      };
+    }
+    if (isTourRole) {
+      return {
+        title: 'Tour Scanner',
+        subtitle: 'Tap guest wristband to view and redeem Tour items only.',
+        emptyTitle: 'No Tour Items Ready',
+        emptyHint: 'This wristband has no pending Tour items.',
+        actionVerb: 'Redeem',
+        icon: Compass,
+      };
+    }
+    if (isFnbRole) {
+      return {
+        title: 'F&B Restaurant POS',
+        subtitle: 'Sell F&B menu items or redeem included guest meals.',
+        emptyTitle: 'No F&B Meal Tickets Pending',
+        emptyHint: 'All included F&B meals redeemed. Switch to F&B POS to sell extra items.',
+        actionVerb: 'Serve',
+        icon: Utensils,
+      };
+    }
+    return {
+      title: 'Counter POS & Top-Up',
+      subtitle: 'Sell extra add-ons, top up guest band wallet, or inspect items.',
+      emptyTitle: 'All Items Redeemed',
+      emptyHint: 'Switch to Add-On POS to sell extra activities or meals.',
+      actionVerb: 'Redeem',
+      icon: Store,
+    };
+  }, [isBoatRole, isWatersportRole, isTourRole, isFnbRole]);
+
+  const homeTab: StationTab = isRedeemOnly ? 'redeem' : 'pos';
+  const isOverlayMenuTab =
+    activeTab === 'stats' || activeTab === 'transactions' || activeTab === 'report';
+  const showLeftSidebar = !hideSidebar && !isRedeemOnly;
+  const showRightOrderColumn = canUsePos && !isOverlayMenuTab;
+
   const sidebarItems = useMemo(() => {
     const list: Array<{
       id: StationTab;
@@ -2376,8 +2409,8 @@ export default function UnifiedCounterStation({
     if (canUsePos) {
       list.push({
         id: 'pos',
-        label: 'POS',
-        icon: Store,
+        label: isFnbRole ? 'F&B POS' : 'Add-On POS',
+        icon: isFnbRole ? Utensils : Store,
         badge: posTotals.totalItems > 0 ? String(posTotals.totalItems) : null,
       });
     }
@@ -2391,24 +2424,30 @@ export default function UnifiedCounterStation({
     }
     list.push({
       id: 'redeem',
-      label: 'Redeem',
+      label: isBoatRole ? 'Boarding' : isFnbRole ? 'F&B Redeem' : 'Redeem',
       icon: ScanLine,
       badge: unredeemedItems.length > 0 ? String(unredeemedItems.length) : null,
     });
     list.push({
+      id: 'stats',
+      label: 'Redeem Stats',
+      icon: BarChart3,
+      badge: null,
+    });
+    list.push({
       id: 'transactions',
-      label: 'Transaction',
+      label: 'History',
       icon: ReceiptText,
       badge: null,
     });
     list.push({
       id: 'report',
       label: 'Report',
-      icon: BarChart3,
+      icon: Receipt,
       badge: null,
     });
     return list;
-  }, [canUsePos, canUseTopUp, posTotals.totalItems, unredeemedItems.length]);
+  }, [canUsePos, canUseTopUp, isFnbRole, isBoatRole, posTotals.totalItems, unredeemedItems.length]);
 
   const dockTabs = useMemo(
     () =>
@@ -2440,9 +2479,174 @@ export default function UnifiedCounterStation({
     ? 'flex flex-col flex-1 min-h-0 h-full w-full bg-[#F8FAFC] overflow-hidden'
     : 'flex flex-col bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl overflow-hidden h-[calc(100vh-120px)] min-h-[640px]';
 
+  // Reusable Band Scanner Box (positioned above Order Box for POS/Counter, or top of simple role scanner)
+  const renderBandScannerBox = (showWalletDetails = true) => (
+    <div className="space-y-2.5">
+      {attachedBand ? (
+        <div className="rounded-xl bg-[#F0FDFA] border border-[#99F6E4] p-3 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                <Radio className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#0F172A] truncate">
+                  {attachedBand.guestName || 'Guest'}
+                </div>
+                <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-[#0F766E] tabular-nums">
+                  <span>{getBandCodeForDoc(attachedBand)}</span>
+                  {resolvedAgent && (
+                    <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-slate-600 truncate">
+                      · <Briefcase className="w-3 h-3 text-[#0F766E] shrink-0" />
+                      <span className="truncate">{resolvedAgent.agentName}</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleClearBand}
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-[#CBD5E1] hover:bg-slate-50 text-[11px] font-bold text-[#0F172A] cursor-pointer shrink-0"
+            >
+              Next Guest
+            </button>
+          </div>
+
+          {showWalletDetails && (
+            <div className="flex items-center justify-between pt-2 border-t border-[#CCFBF1] text-xs tabular-nums">
+              <div>
+                <span className="text-[#475569]">Wallet: </span>
+                <strong className="text-[#0F766E] text-sm">
+                  {formatIDR(bandPointsBalance * NFC_COIN_VALUE_IDR)}
+                </strong>
+                <span className="text-[11px] text-[#64748B] ml-1">
+                  ({bandPointsBalance.toLocaleString()} Pts)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('redeem')}
+                className="text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
+              >
+                {unredeemedItems.length} item{unredeemedItems.length === 1 ? '' : 's'} ready
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleOneClickScan}
+              className="flex-1 px-3 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ScanLine className="w-4 h-4" />
+              <span>
+                {scanner.status === 'tap_to_arm'
+                  ? 'Enable NFC'
+                  : scanner.status === 'scanning'
+                  ? 'NFC Live'
+                  : 'Scan Band'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenQrCamera}
+              title="Scan QR Pass"
+              className="px-2.5 py-2 rounded-xl border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+            >
+              <Camera className="w-4 h-4 text-slate-500" />
+              <span>QR</span>
+            </button>
+
+            {canUseTopUp && (
+              <button
+                type="button"
+                onClick={() => setShowWalkInModal(true)}
+                className="px-2.5 py-2 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-bold text-[#0F766E] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Walk-In</span>
+              </button>
+            )}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAttachByScanPayload(scanInput, true);
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              ref={scanInputRef}
+              type="text"
+              value={scanInput}
+              onChange={(e) => {
+                setScanInput(e.target.value);
+                if (allowManualPick && e.target.value.trim().length > 0) {
+                  setShowQuickPick(true);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Tab' && scanInput.trim().length >= 3) {
+                  e.preventDefault();
+                  handleAttachByScanPayload(scanInput, true);
+                }
+              }}
+              placeholder="Tap reader or enter #Code / guest..."
+              className="w-full px-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-xl focus:outline-none focus:border-[#0F766E]"
+            />
+            {scanInput.trim() && (
+              <button
+                type="submit"
+                className="px-3 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
+              >
+                Go
+              </button>
+            )}
+          </form>
+
+          {scanHint && <p className="text-[11px] text-[#0F766E] font-medium">{scanHint}</p>}
+
+          {allowManualPick && showQuickPick && filteredQuickBands.length > 0 && (
+            <div className="max-h-36 overflow-y-auto pt-1.5 border-t border-slate-200/70 space-y-1">
+              {filteredQuickBands.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  onClick={() => {
+                    playNfcBeep('ok', true);
+                    setAttachedBandDocId(w.id);
+                    setVerifiedByPhysicalScan(true);
+                    setShowQuickPick(false);
+                    setScanInput('');
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0F766E] hover:bg-[#F0FDFA] text-xs text-slate-800 transition-colors cursor-pointer flex items-center justify-between gap-2 tabular-nums"
+                >
+                  <span className="truncate">
+                    <span className="font-mono font-bold text-[#0F766E]">
+                      {getBandCodeForDoc(w)}
+                    </span>{' '}
+                    · {w.guestName || 'Guest'}
+                  </span>
+                  <span className="text-[11px] font-bold text-slate-500 shrink-0">
+                    {formatIDR(getBandCoinBalance(w) * NFC_COIN_VALUE_IDR)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   // =========================================================================
-  // 3-COLUMN MODERN POS DESIGN SYSTEM
-  // Col 1: Collapsible Sidebar | Col 2: Main Workspace | Col 3: Band Scanner ABOVE Order Box
+  // ROLE-FOCUSED WORKSPACE SHELL
   // =========================================================================
   return (
     <div className={rootShellClass}>
@@ -2485,16 +2689,17 @@ export default function UnifiedCounterStation({
         </div>
       )}
 
-      {/* 3-COLUMN MAIN BODY */}
+      {/* ROLE WORKSPACE MAIN BODY */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* =============================================================== */}
-        {/* COLUMN 1: COLLAPSIBLE SIDEBAR (POS | Top Up | Redeem | Tx | Rep)*/}
+        {/* OPTIONAL COLLAPSIBLE SIDEBAR (Only shown in Admin embedded mode)*/}
         {/* =============================================================== */}
-        <aside
-          className={`hidden md:flex flex-col shrink-0 bg-white border-r border-[#E2E8F0] transition-all duration-200 select-none ${
-            sidebarCollapsed ? 'w-[68px]' : 'w-[204px]'
-          }`}
-        >
+        {showLeftSidebar && (
+          <aside
+            className={`hidden md:flex flex-col shrink-0 bg-white border-r border-[#E2E8F0] transition-all duration-200 select-none ${
+              sidebarCollapsed ? 'w-[68px]' : 'w-[204px]'
+            }`}
+          >
           <div
             className={`h-12 px-3 border-b border-[#F1F5F9] flex items-center ${
               sidebarCollapsed ? 'justify-center' : 'justify-between'
@@ -2588,10 +2793,11 @@ export default function UnifiedCounterStation({
               )}
             </button>
           </div>
-        </aside>
+          </aside>
+        )}
 
-        {/* Mobile Drawer Sidebar (< md) */}
-        {mobileSidebarOpen && (
+        {/* Mobile Drawer Sidebar (< md, only when sidebar is enabled) */}
+        {showLeftSidebar && mobileSidebarOpen && (
           <div
             className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs md:hidden flex"
             onClick={() => setMobileSidebarOpen(false)}
@@ -2647,35 +2853,37 @@ export default function UnifiedCounterStation({
         )}
 
         {/* =============================================================== */}
-        {/* COLUMN 2: CENTER MAIN WORKSPACE                                 */}
+        {/* MAIN WORKSPACE                                                  */}
         {/* =============================================================== */}
         <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-[#F8FAFC]">
-          {/* Mobile Compact Section Bar (when fullScreenShell header is outside) */}
-          <div className="md:hidden px-3 pt-2.5 pb-1 flex items-center justify-between gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setMobileSidebarOpen(true)}
-              className="px-3 py-1.5 rounded-xl bg-white border border-[#E2E8F0] text-xs font-bold text-[#0F172A] inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Menu className="w-3.5 h-3.5 text-[#0F766E]" />
-              <span>
-                {sidebarItems.find((i) => i.id === activeTab)?.label || 'Menu'}
-              </span>
-            </button>
+          {/* Mobile Compact Section Bar (only when embedded sidebar mode is enabled) */}
+          {showLeftSidebar && (
+            <div className="md:hidden px-3 pt-2.5 pb-1 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-white border border-[#E2E8F0] text-xs font-bold text-[#0F172A] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Menu className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span>
+                  {sidebarItems.find((i) => i.id === activeTab)?.label || 'Menu'}
+                </span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleToggleFullScreen}
-              aria-label="Toggle Full Screen"
-              className="p-2 rounded-xl bg-white border border-[#E2E8F0] text-[#475569] cursor-pointer"
-            >
-              {isFullScreenActive ? (
-                <Minimize2 className="w-4 h-4" />
-              ) : (
-                <Maximize2 className="w-4 h-4" />
-              )}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={handleToggleFullScreen}
+                aria-label="Toggle Full Screen"
+                className="p-2 rounded-xl bg-white border border-[#E2E8F0] text-[#475569] cursor-pointer"
+              >
+                {isFullScreenActive ? (
+                  <Minimize2 className="w-4 h-4" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+          )}
 
           {/* Feedback Banner */}
           {feedback && (
@@ -3080,48 +3288,70 @@ export default function UnifiedCounterStation({
               </form>
             )}
 
-            {/* VIEW C: 1-TAP STATION-LOCKED & MANUAL REDEEM */}
+            {/* VIEW C: SIMPLE ROLE-FOCUSED SCANNER & REDEEM (Boat / Watersport / Tour / F&B / Counter) */}
             {activeTab === 'redeem' && (
               <div className="max-w-2xl mx-auto space-y-4">
-                {/* Station-Locked Checkpoint Bar */}
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
-                      {checkpointLock === 'manual' ? (
-                        <Unlock className="w-3.5 h-3.5 text-[#64748B]" />
-                      ) : (
-                        <Lock className="w-3.5 h-3.5 text-[#0F766E]" />
+                {/* Inline Band Scanner at top for simple role scanners (no POS Order Box column) */}
+                {!showRightOrderColumn && (
+                  <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 shadow-2xs space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center shrink-0">
+                          <stationMeta.icon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h2 className="text-sm font-bold text-[#0F172A] truncate">
+                            {stationMeta.title}
+                          </h2>
+                          <p className="text-[11px] text-[#64748B] truncate">
+                            {stationMeta.subtitle}
+                          </p>
+                        </div>
+                      </div>
+                      {isBoatRole && boatBoardingMode !== 'manual' && (
+                        <span className="text-[11px] font-bold text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] px-2.5 py-1 rounded-lg tabular-nums shrink-0">
+                          {boardedSessionCount} boarded
+                        </span>
                       )}
-                      <span>Station Checkpoint Lock</span>
                     </div>
-                    {checkpointLock !== 'manual' && (
-                      <span className="text-[11px] font-bold text-[#0F766E] tabular-nums">
-                        1-Tap Auto-Redeem ON · {checkpointCount} scanned
+
+                    {renderBandScannerBox(false)}
+                  </div>
+                )}
+
+                {/* BOAT ROLE ONLY: Clean 3-button Depart / Return / Both Boarding Leg Selector */}
+                {isBoatRole && (
+                  <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-[#0F172A] inline-flex items-center gap-1.5">
+                        <Ship className="w-3.5 h-3.5 text-[#0F766E]" />
+                        <span>Boarding Mode</span>
                       </span>
-                    )}
+                      <span className="text-[11px] text-[#64748B]">
+                        {BOAT_BOARDING_OPTIONS.find((o) => o.id === boatBoardingMode)?.subtitle}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {BOAT_BOARDING_OPTIONS.map((opt) => {
+                        const active = boatBoardingMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleSelectBoatBoardingMode(opt.id)}
+                            className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                                : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569] hover:border-[#0F766E]/40 hover:text-[#0F172A]'
+                            }`}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                    {REDEEM_CHECKPOINT_OPTIONS.map((opt) => {
-                      const Icon = opt.icon;
-                      const isLocked = checkpointLock === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => handleSelectCheckpointLock(opt.id)}
-                          className={`px-2.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                            isLocked
-                              ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                              : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569] hover:border-[#0F766E]/40 hover:text-[#0F172A]'
-                          }`}
-                        >
-                          <Icon className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{opt.shortLabel}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                )}
 
                 {!attachedBand ? (
                   <div className="bg-white border border-[#E2E8F0] rounded-3xl p-8 sm:p-10 text-center space-y-5">
@@ -3134,36 +3364,46 @@ export default function UnifiedCounterStation({
                       <span className="text-sm font-bold">
                         {scanner.status === 'tap_to_arm'
                           ? 'Enable NFC'
-                          : checkpointLock !== 'manual'
-                          ? '1-Tap Ready'
+                          : isBoatRole && boatBoardingMode !== 'manual'
+                          ? 'Tap to Board'
                           : 'Tap to Scan'}
                       </span>
                     </button>
                     <div className="space-y-1">
                       <h2 className="text-lg font-bold text-[#0F172A]">
-                        {checkpointLock !== 'manual'
-                          ? `Locked: ${
-                              REDEEM_CHECKPOINT_OPTIONS.find((o) => o.id === checkpointLock)?.label
-                            }`
-                          : 'Ready to Redeem'}
+                        {isBoatRole
+                          ? boatBoardingMode === 'depart'
+                            ? 'Ready · Depart Boarding'
+                            : boatBoardingMode === 'return'
+                            ? 'Ready · Return Boarding'
+                            : 'Ready · Boat Boarding'
+                          : `Ready · ${stationMeta.title}`}
                       </h2>
                       <p className="text-xs text-[#64748B] max-w-md mx-auto">
-                        {checkpointLock !== 'manual'
-                          ? 'Tap any guest wristband — auto-redeems this checkpoint instantly with a full-screen GREEN / RED flash and resets for the next guest.'
-                          : 'Hold guest wristband to your NFC phone or USB reader — all items appear immediately for 1-tap redemption.'}
+                        {isBoatRole && boatBoardingMode !== 'manual'
+                          ? 'Hold guest wristband to your reader — automatically boards this leg with a full-screen GREEN / RED flash.'
+                          : stationMeta.subtitle}
                       </p>
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-4">
                     <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                      <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-                        <div>
+                      <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
                           <h2 className="text-sm font-bold text-[#0F172A]">
-                            Ready to Redeem ({unredeemedItems.length})
+                            {isBoatRole
+                              ? `Boat Boarding (${unredeemedItems.length})`
+                              : isWatersportRole
+                              ? `Watersport Items (${unredeemedItems.length})`
+                              : isTourRole
+                              ? `Tour Items (${unredeemedItems.length})`
+                              : isFnbRole
+                              ? `F&B Meal Tickets (${unredeemedItems.length})`
+                              : `Ready to Redeem (${unredeemedItems.length})`}
                           </h2>
                           {resolvedPackage.packageTitle && (
-                            <p className="text-xs text-slate-500 mt-0.5">
+                            <p className="text-xs text-slate-500 mt-0.5 truncate">
                               {resolvedPackage.packageTitle}
                             </p>
                           )}
@@ -3172,22 +3412,27 @@ export default function UnifiedCounterStation({
                           <button
                             type="button"
                             onClick={() => setActiveTab('pos')}
-                            className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
+                            className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer shrink-0"
                           >
-                            + Buy Add-On
+                            + {isFnbRole ? 'F&B POS' : 'Buy Add-On'}
                           </button>
                         )}
                       </div>
 
                       {unredeemedItems.length === 0 ? (
-                        <div className="p-8 text-center space-y-1">
+                        <div className="p-8 text-center space-y-2">
                           <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                          <p className="text-sm font-bold text-slate-900">All items redeemed</p>
-                          <p className="text-xs text-slate-500">
-                            {canUsePos
-                              ? 'Need an extra activity or meal? Switch to POS to add it live.'
-                              : 'Tap Next Guest on the right to scan the next wristband.'}
+                          <p className="text-sm font-bold text-slate-900">
+                            {stationMeta.emptyTitle}
                           </p>
+                          <p className="text-xs text-slate-500">{stationMeta.emptyHint}</p>
+                          <button
+                            type="button"
+                            onClick={handleClearBand}
+                            className="mt-2 px-4 py-2 rounded-xl bg-[#F1F5F9] hover:bg-slate-200 text-[#0F172A] text-xs font-bold cursor-pointer"
+                          >
+                            Scan Next Guest
+                          </button>
                         </div>
                       ) : (
                         <div className="divide-y divide-slate-100">
@@ -3225,14 +3470,14 @@ export default function UnifiedCounterStation({
                                   type="button"
                                   disabled={Boolean(redeemingItemId)}
                                   onClick={() => handleRedeemItem(item)}
-                                  className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                                  className="px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
                                 >
                                   {isBusy ? (
                                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                                   ) : (
                                     <Check className="w-3.5 h-3.5" />
                                   )}
-                                  <span>{isBusy ? 'Saving...' : 'Redeem'}</span>
+                                  <span>{isBusy ? 'Saving...' : stationMeta.actionVerb}</span>
                                 </button>
                               </div>
                             );
@@ -3244,7 +3489,7 @@ export default function UnifiedCounterStation({
                     {redeemedItems.length > 0 && (
                       <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
                         <div className="px-5 py-3 border-b border-slate-100 text-xs font-bold text-slate-500 uppercase tracking-wide">
-                          Redeemed ({redeemedItems.length})
+                          {isBoatRole ? 'Boarded' : 'Redeemed'} ({redeemedItems.length})
                         </div>
                         <div className="divide-y divide-slate-100">
                           {redeemedItems.map((item) => (
@@ -3279,188 +3524,50 @@ export default function UnifiedCounterStation({
               </div>
             )}
 
-            {/* VIEW D & E: TRANSACTIONS & STAFF SHIFT REPORT (PDF / EXCEL) */}
-            {(activeTab === 'transactions' || activeTab === 'report') && (
-              <PosTransactionsAndReport
-                mode={activeTab}
-                staffEmail={userEmail}
-                staffDisplayName={currentUserProfile?.displayName || undefined}
-                stationDefaultLabel={activeCounterLabel}
-                canViewAllStaff={canViewAllStaffReports}
-                onSelectBandCode={(code) => handleAttachByScanPayload(code, true)}
-              />
+            {/* VIEW D, E, F: REDEEM STATS, HISTORY & REPORT (FULL-WIDTH WITH BACK BUTTON) */}
+            {isOverlayMenuTab && (
+              <div className="max-w-5xl mx-auto space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(homeTab)}
+                    className="px-3.5 py-2 rounded-xl bg-white border border-[#E2E8F0] hover:bg-slate-50 text-xs font-bold text-[#0F172A] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5 text-[#0F766E]" />
+                    <span>Back to {stationMeta.title}</span>
+                  </button>
+                </div>
+
+                <PosTransactionsAndReport
+                  mode={activeTab as 'stats' | 'transactions' | 'report'}
+                  staffEmail={userEmail}
+                  staffDisplayName={currentUserProfile?.displayName || undefined}
+                  stationDefaultLabel={stationMeta.title}
+                  canViewAllStaff={canViewAllStaffReports}
+                  categoryFilter={activeCounterFilter}
+                  roleLabel={stationMeta.title}
+                  onSelectBandCode={(code) => {
+                    handleAttachByScanPayload(code, true);
+                    setActiveTab(homeTab);
+                  }}
+                />
+              </div>
             )}
           </div>
         </div>
 
         {/* =============================================================== */}
-        {/* COLUMN 3: BAND SCANNER DIRECTLY ABOVE THE ORDER BOX             */}
+        {/* RIGHT COLUMN: BAND SCANNER DIRECTLY ABOVE THE ORDER BOX         */}
+        {/* (Shown only for F&B Restaurant POS and Counter POS/Top-Up)      */}
         {/* =============================================================== */}
-        <aside className="w-full lg:w-[370px] xl:w-[400px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E2E8F0] flex flex-col min-h-0">
-          {/* TOP SECTION: BAND SCANNER (POSITIONED DIRECTLY ABOVE ORDER BOX) */}
-          <div className="p-3.5 border-b border-[#E2E8F0] bg-[#FAFBF9] shrink-0 space-y-2.5">
-            {attachedBand ? (
-              <div className="rounded-xl bg-[#F0FDFA] border border-[#99F6E4] p-3 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
-                      <Radio className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#0F172A] truncate">
-                        {attachedBand.guestName || 'Guest'}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-[#0F766E] tabular-nums">
-                        <span>{getBandCodeForDoc(attachedBand)}</span>
-                        {resolvedAgent && (
-                          <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-slate-600 truncate">
-                            · <Briefcase className="w-3 h-3 text-[#0F766E] shrink-0" />
-                            <span className="truncate">{resolvedAgent.agentName}</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleClearBand}
-                    className="px-2.5 py-1.5 rounded-lg bg-white border border-[#CBD5E1] hover:bg-slate-50 text-[11px] font-bold text-[#0F172A] cursor-pointer shrink-0"
-                  >
-                    Next
-                  </button>
-                </div>
+        {showRightOrderColumn && (
+          <aside className="w-full lg:w-[370px] xl:w-[400px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E2E8F0] flex flex-col min-h-0">
+            {/* TOP SECTION: BAND SCANNER (POSITIONED DIRECTLY ABOVE ORDER BOX) */}
+            <div className="p-3.5 border-b border-[#E2E8F0] bg-[#FAFBF9] shrink-0">
+              {renderBandScannerBox(true)}
+            </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-[#CCFBF1] text-xs tabular-nums">
-                  <div>
-                    <span className="text-[#475569]">Wallet: </span>
-                    <strong className="text-[#0F766E] text-sm">
-                      {formatIDR(bandPointsBalance * NFC_COIN_VALUE_IDR)}
-                    </strong>
-                    <span className="text-[11px] text-[#64748B] ml-1">
-                      ({bandPointsBalance.toLocaleString()} Pts)
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('redeem')}
-                    className="text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
-                  >
-                    {unredeemedItems.length} item{unredeemedItems.length === 1 ? '' : 's'} ready
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleOneClickScan}
-                    className="flex-1 px-3 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <ScanLine className="w-4 h-4" />
-                    <span>
-                      {scanner.status === 'tap_to_arm'
-                        ? 'Enable NFC'
-                        : scanner.status === 'scanning'
-                        ? 'NFC Live'
-                        : 'Scan Band'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleOpenQrCamera}
-                    title="Scan QR Pass"
-                    className="px-2.5 py-2 rounded-xl border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                  >
-                    <Camera className="w-4 h-4 text-slate-500" />
-                    <span>QR</span>
-                  </button>
-
-                  {canUseTopUp && (
-                    <button
-                      type="button"
-                      onClick={() => setShowWalkInModal(true)}
-                      className="px-2.5 py-2 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-bold text-[#0F766E] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Walk-In</span>
-                    </button>
-                  )}
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleAttachByScanPayload(scanInput, true);
-                  }}
-                  className="flex items-center gap-1.5"
-                >
-                  <input
-                    ref={scanInputRef}
-                    type="text"
-                    value={scanInput}
-                    onChange={(e) => {
-                      setScanInput(e.target.value);
-                      if (allowManualPick && e.target.value.trim().length > 0) {
-                        setShowQuickPick(true);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Tab' && scanInput.trim().length >= 3) {
-                        e.preventDefault();
-                        handleAttachByScanPayload(scanInput, true);
-                      }
-                    }}
-                    placeholder="Tap reader or enter #Code / guest..."
-                    className="w-full px-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-xl focus:outline-none focus:border-[#0F766E]"
-                  />
-                  {scanInput.trim() && (
-                    <button
-                      type="submit"
-                      className="px-3 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
-                    >
-                      Go
-                    </button>
-                  )}
-                </form>
-
-                {scanHint && <p className="text-[11px] text-[#0F766E] font-medium">{scanHint}</p>}
-
-                {allowManualPick && showQuickPick && filteredQuickBands.length > 0 && (
-                  <div className="max-h-36 overflow-y-auto pt-1.5 border-t border-slate-200/70 space-y-1">
-                    {filteredQuickBands.map((w) => (
-                      <button
-                        key={w.id}
-                        type="button"
-                        onClick={() => {
-                          playNfcBeep('ok', true);
-                          setAttachedBandDocId(w.id);
-                          setVerifiedByPhysicalScan(true);
-                          setShowQuickPick(false);
-                          setScanInput('');
-                        }}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0F766E] hover:bg-[#F0FDFA] text-xs text-slate-800 transition-colors cursor-pointer flex items-center justify-between gap-2 tabular-nums"
-                      >
-                        <span className="truncate">
-                          <span className="font-mono font-bold text-[#0F766E]">
-                            {getBandCodeForDoc(w)}
-                          </span>{' '}
-                          · {w.guestName || 'Guest'}
-                        </span>
-                        <span className="text-[11px] font-bold text-slate-500 shrink-0">
-                          {getBandCoinBalance(w).toLocaleString()} Pts
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* BOTTOM SECTION: ORDER BOX (DIRECTLY BELOW BAND SCANNER) */}
-          {canUsePos ? (
+            {/* BOTTOM SECTION: ORDER BOX (DIRECTLY BELOW BAND SCANNER) */}
             <form
               onSubmit={handleCompletePosSale}
               className="flex-1 flex flex-col min-h-0 overflow-hidden"
@@ -3735,20 +3842,14 @@ export default function UnifiedCounterStation({
                 </button>
               </div>
             </form>
-          ) : (
-            <div className="flex-1 p-5 flex flex-col items-center justify-center text-center text-xs text-[#64748B] space-y-2">
-              <ScanLine className="w-7 h-7 text-[#0F766E]" />
-              <p className="font-semibold text-[#0F172A]">Redeem Station Ready</p>
-              <p>Scan a guest wristband above to load their redeemable items.</p>
-            </div>
-          )}
-        </aside>
+          </aside>
+        )}
       </div>
 
       {/* ================================================================= */}
       {/* FLOATING STICKY MENU FOOTER (POS | Top Up | Redeem)               */}
       {/* ================================================================= */}
-      {mobileBottomDock && dockTabs.length > 1 && (
+      {mobileBottomDock && !isOverlayMenuTab && dockTabs.length > 1 && (
         <nav
           aria-label="Station Quick Dock"
           className="fixed bottom-3 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-sm z-40 pb-[env(safe-area-inset-bottom)] pointer-events-none"
