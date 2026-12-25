@@ -44,6 +44,7 @@ export const APP_COLLECTIONS = [
 
   // CRM, Agents, OTA & Messaging
   'agents',
+  'agent_payment_submissions',
   'crm_contacts',
   'crm_deals',
   'crm_automations',

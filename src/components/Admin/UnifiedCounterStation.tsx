@@ -385,16 +385,25 @@ export default function UnifiedCounterStation({
     }
   }, [lockedRoleModule, effectiveRole]);
 
+  const allowManualPick = !isRedeemOnly || !enforcePhysicalScanOnly;
+
   const activeWristbands = useMemo(
-    () => wristbands.filter((w) => w.status === 'active'),
+    () =>
+      wristbands
+        .filter((w) => w.status === 'active')
+        .sort((a: any, b: any) =>
+          String(b?.updatedAt || b?.createdAt || '').localeCompare(
+            String(a?.updatedAt || a?.createdAt || '')
+          )
+        ),
     [wristbands]
   );
 
   const attachedBand = useMemo(() => {
     if (!attachedBandDocId) return null;
-    if (enforcePhysicalScanOnly && !verifiedByPhysicalScan) return null;
+    if (isRedeemOnly && enforcePhysicalScanOnly && !verifiedByPhysicalScan) return null;
     return wristbands.find((w) => w.id === attachedBandDocId) || null;
-  }, [attachedBandDocId, wristbands, enforcePhysicalScanOnly, verifiedByPhysicalScan]);
+  }, [attachedBandDocId, wristbands, isRedeemOnly, enforcePhysicalScanOnly, verifiedByPhysicalScan]);
 
   const attachedBooking = useMemo(() => {
     if (!attachedBand?.bookingId) return null;
@@ -431,7 +440,119 @@ export default function UnifiedCounterStation({
     };
   }, []);
 
-  // Unified scan matcher (works for NFC chip UID, NDEF booking ID, QR URL, #BandCode, or guest name)
+  const extractScanToken = useCallback((rawPayload: string): string => {
+    const trimmed = rawPayload.trim();
+    if (!trimmed) return '';
+    if (
+      /^https?:\/\//i.test(trimmed) ||
+      trimmed.includes('band=') ||
+      trimmed.includes('bbid=') ||
+      trimmed.includes('bid=') ||
+      trimmed.includes('uid=')
+    ) {
+      try {
+        const parsedUrl = new URL(
+          trimmed.startsWith('http') ? trimmed : `https://caspla.local/?${trimmed}`
+        );
+        return (
+          parsedUrl.searchParams.get('band') ||
+          parsedUrl.searchParams.get('bbid') ||
+          parsedUrl.searchParams.get('uid') ||
+          parsedUrl.searchParams.get('bid') ||
+          trimmed
+        ).trim();
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  }, []);
+
+  const findBandInList = useCallback(
+    (list: StoredWristbandDoc[], searchToken: string): StoredWristbandDoc | undefined => {
+      const parsedPhysical = parsePhysicalBandId(searchToken);
+      const upperRaw = searchToken.toUpperCase();
+      const cleanInput = upperRaw.replace(/^#/, '');
+
+      // 1. Hardware chip UID / decimal UID / reversed hex / bandId match
+      let found = list.find((w) => {
+        const rawW = w as any;
+        const physicalCandidates = [
+          w.uid,
+          w.chipUid,
+          w.chipColonHex,
+          rawW.rfidUid,
+          rawW.physicalUid,
+        ].filter(Boolean) as string[];
+        return physicalCandidates.some(
+          (cand) =>
+            cand.trim().toUpperCase() === upperRaw ||
+            physicalIdsMatch(cand, searchToken) ||
+            (parsedPhysical.canonical ? physicalIdsMatch(cand, parsedPhysical.canonical) : false)
+        );
+      });
+      if (found) return found;
+
+      // 2. Band Code (#FAO9F4-A1), Band Booking ID, Doc ID, Band Number, GT Code, Booking ID
+      found = list.find((w) => {
+        const rawW = w as any;
+        const code = getBandCodeForDoc(w).toUpperCase().replace(/^#/, '');
+        const bbid = getBandBookingIdForDoc(w).toUpperCase();
+        const bandNum = String(w.bandNumber || '').trim().toUpperCase().replace(/^#/, '');
+        const casplaSerial = String(w.casplaSerial || '').trim().toUpperCase();
+        const gtCode = String(w.gtCode || '').trim().toUpperCase();
+        const bookingId = String(w.bookingId || '').trim().toUpperCase();
+        const bookingCode = String(rawW.bookingCode || '').trim().toUpperCase().replace(/^#/, '');
+        return (
+          w.id.toUpperCase() === cleanInput ||
+          w.id.toUpperCase() === `RFID_${cleanInput}` ||
+          code === cleanInput ||
+          bbid === cleanInput ||
+          (bandNum.length >= 2 && bandNum === cleanInput) ||
+          (casplaSerial.length >= 3 && casplaSerial === cleanInput) ||
+          (gtCode.length >= 3 && gtCode === cleanInput) ||
+          (bookingId.length >= 4 && bookingId === cleanInput) ||
+          (bookingCode.length >= 4 && bookingCode === cleanInput)
+        );
+      });
+      if (found) return found;
+
+      // 3. Cross-reference registered physical Band Stock (maps bandNumber <-> chipUid <-> lastBandBookingId)
+      const reg = registeredBands.find((b) => {
+        const bNum = String(b.bandNumber || '').trim().toUpperCase().replace(/^#/, '');
+        return (
+          physicalIdsMatch(b.bandId, searchToken) ||
+          physicalIdsMatch(b.chipUid, searchToken) ||
+          (parsedPhysical.chipUid
+            ? b.chipUid.toUpperCase() === parsedPhysical.chipUid.toUpperCase()
+            : false) ||
+          (bNum.length >= 2 && bNum === cleanInput)
+        );
+      });
+      if (reg) {
+        if (reg.lastBandBookingId) {
+          found = list.find(
+            (w) =>
+              w.id === `rfid_${reg.lastBandBookingId}` ||
+              getBandBookingIdForDoc(w) === reg.lastBandBookingId
+          );
+          if (found) return found;
+        }
+        found = list.find(
+          (w) =>
+            physicalIdsMatch(w.uid, reg.bandId) ||
+            physicalIdsMatch(w.uid, reg.chipUid) ||
+            (w.chipUid ? physicalIdsMatch(w.chipUid, reg.chipUid) : false)
+        );
+        if (found) return found;
+      }
+
+      return undefined;
+    },
+    [registeredBands]
+  );
+
+  // Unified scan matcher (works for NFC chip UID, NDEF booking ID, QR URL, #BandCode, or Band Number)
   const handleAttachByScanPayload = useCallback(
     (rawPayload: string, fromPhysical = true) => {
       const trimmed = rawPayload.trim();
@@ -446,62 +567,14 @@ export default function UnifiedCounterStation({
         return;
       }
 
-      let searchToken = trimmed;
-      if (/^https?:\/\//i.test(trimmed) || trimmed.includes('band=') || trimmed.includes('bid=')) {
-        try {
-          const parsedUrl = new URL(
-            trimmed.startsWith('http') ? trimmed : `https://caspla.local/?${trimmed}`
-          );
-          searchToken =
-            parsedUrl.searchParams.get('band') ||
-            parsedUrl.searchParams.get('bbid') ||
-            parsedUrl.searchParams.get('uid') ||
-            parsedUrl.searchParams.get('bid') ||
-            trimmed;
-        } catch {
-          searchToken = trimmed;
-        }
-      }
+      const searchToken = extractScanToken(trimmed);
+      if (!searchToken) return;
 
-      const parsedPhysical = parsePhysicalBandId(searchToken);
-      const upperRaw = searchToken.toUpperCase();
-      const cleanInput = upperRaw.replace(/^#/, '');
-
-      let matched = wristbands.find((w) => {
-        if (!w.uid) return false;
-        return (
-          w.uid.trim().toUpperCase() === upperRaw ||
-          physicalIdsMatch(w.uid, searchToken) ||
-          (w.chipUid ? physicalIdsMatch(w.chipUid, searchToken) : false) ||
-          (parsedPhysical.canonical ? physicalIdsMatch(w.uid, parsedPhysical.canonical) : false)
-        );
-      });
-
+      // Always prioritize ACTIVE wristbands first so reused physical bands never match old returned records
+      let matched = findBandInList(activeWristbands, searchToken);
       if (!matched) {
-        matched = wristbands.find((w) => {
-          const code = getBandCodeForDoc(w).toUpperCase().replace(/^#/, '');
-          const bbid = getBandBookingIdForDoc(w).toUpperCase();
-          return (
-            w.id.toUpperCase() === cleanInput ||
-            code === cleanInput ||
-            bbid === cleanInput
-          );
-        });
-      }
-
-      if (!matched && parsedPhysical.chipUid) {
-        const reg = registeredBands.find(
-          (b) =>
-            physicalIdsMatch(b.bandId, searchToken) ||
-            b.chipUid.toUpperCase() === parsedPhysical.chipUid.toUpperCase()
-        );
-        if (reg?.lastBandBookingId) {
-          matched = wristbands.find(
-            (w) =>
-              w.id === `rfid_${reg.lastBandBookingId}` ||
-              getBandBookingIdForDoc(w) === reg.lastBandBookingId
-          );
-        }
+        const returnedBands = wristbands.filter((w) => w.status !== 'active');
+        matched = findBandInList(returnedBands, searchToken);
       }
 
       if (!matched) {
@@ -530,13 +603,45 @@ export default function UnifiedCounterStation({
       setScanInput('');
       setShowQuickPick(false);
 
-      // If user scanned while sitting on the 3-icon launcher, keep them aware or jump straight if redeem-only
+      // If user scanned while sitting on the 3-icon launcher, jump straight if redeem-only
       if (activeView === 'launcher' && isRedeemOnly) {
         setInternalView('redeem');
       }
     },
-    [wristbands, registeredBands, showWalkInModal, activeView, isRedeemOnly]
+    [
+      activeWristbands,
+      wristbands,
+      extractScanToken,
+      findBandInList,
+      showWalkInModal,
+      activeView,
+      isRedeemOnly,
+    ]
   );
+
+  // Auto-link immediately when a USB RFID reader types into the focused scan input (even without Enter)
+  useEffect(() => {
+    const raw = scanInput.trim();
+    if (!raw || raw.length < 4 || showWalkInModal) return;
+
+    const timer = window.setTimeout(() => {
+      const searchToken = extractScanToken(raw);
+      if (!searchToken || searchToken.length < 4) return;
+      const exactActive = findBandInList(activeWristbands, searchToken);
+      if (exactActive) {
+        handleAttachByScanPayload(raw, true);
+      }
+    }, 110);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    scanInput,
+    showWalkInModal,
+    activeWristbands,
+    extractScanToken,
+    findBandInList,
+    handleAttachByScanPayload,
+  ]);
 
   // ALWAYS-ON NFC + USB HID scanner across the entire unified station
   const scanner = useContinuousNfcScanner({
@@ -574,12 +679,16 @@ export default function UnifiedCounterStation({
       return;
     }
 
-    // 3. On desktop / iOS: focus inline scanner input + open quick active band picker
-    if (!enforcePhysicalScanOnly) {
+    // 3. On desktop / iOS: focus inline scanner input + open quick active band picker for counter/admin
+    if (allowManualPick) {
       setShowQuickPick((prev) => !prev);
     }
     setTimeout(() => scanInputRef.current?.focus(), 40);
-    setScanHint('Tap USB RFID reader, type #Code, or pick an active band below.');
+    setScanHint(
+      allowManualPick
+        ? 'Reader ready — tap wristband on USB reader, type #Code, or pick an active band below.'
+        : 'Reader ready — tap guest wristband on your USB/NFC reader.'
+    );
   };
 
   const handleOpenQrCamera = async () => {
@@ -1801,7 +1910,7 @@ export default function UnifiedCounterStation({
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  handleAttachByScanPayload(scanInput, !enforcePhysicalScanOnly);
+                  handleAttachByScanPayload(scanInput, true);
                 }}
                 className="flex-1 min-w-[180px] flex items-center gap-1.5"
               >
@@ -1811,8 +1920,14 @@ export default function UnifiedCounterStation({
                   value={scanInput}
                   onChange={(e) => {
                     setScanInput(e.target.value);
-                    if (!enforcePhysicalScanOnly && e.target.value.trim().length > 0) {
+                    if (allowManualPick && e.target.value.trim().length > 0) {
                       setShowQuickPick(true);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Tab' && scanInput.trim().length >= 3) {
+                      e.preventDefault();
+                      handleAttachByScanPayload(scanInput, true);
                     }
                   }}
                   placeholder="Tap reader or enter #Code / guest..."
@@ -1842,8 +1957,8 @@ export default function UnifiedCounterStation({
 
             {scanHint && <p className="text-xs text-[#0F766E] font-medium">{scanHint}</p>}
 
-            {/* Quick inline active band selector (only when not restricted to physical-only scan) */}
-            {!enforcePhysicalScanOnly && showQuickPick && filteredQuickBands.length > 0 && (
+            {/* Quick inline active band selector (available to Counter/Admin; hidden for redeem-only field roles) */}
+            {allowManualPick && showQuickPick && filteredQuickBands.length > 0 && (
               <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
                 {filteredQuickBands.map((w) => (
                   <button

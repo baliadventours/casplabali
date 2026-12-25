@@ -1256,6 +1256,73 @@ export async function rawBatchUpsertDocuments(
 // RBAC-Enforced Document Operations (Client-Facing API)
 // =============================================================================
 
+function isAgentActor(actor: D1ActorContext): boolean {
+  return actor.authenticated && (actor.role === 'agent' || actor.role === 'supplier');
+}
+
+async function resolveAgentScope(db: D1LikeDatabase, actor: D1ActorContext) {
+  const agentIds = new Set<string>();
+  const agentNames = new Set<string>();
+  const cleanEmail = (actor.email || '').trim().toLowerCase();
+  if (actor.uid) agentIds.add(actor.uid);
+
+  let agentDoc: Record<string, any> | null = null;
+  if (actor.uid) {
+    agentDoc = await rawGetDocument(db, 'agents', actor.uid);
+  }
+  if (!agentDoc && cleanEmail) {
+    const byEmail = await rawListCollection(db, {
+      collection: 'agents',
+      email: cleanEmail,
+      limit: 10,
+    });
+    agentDoc = byEmail[0] || null;
+  }
+
+  if (agentDoc) {
+    if (agentDoc.id) agentIds.add(String(agentDoc.id));
+    if (agentDoc.code) agentIds.add(String(agentDoc.code));
+    if (agentDoc.name) agentNames.add(String(agentDoc.name).trim().toLowerCase());
+    if (agentDoc.companyName) agentNames.add(String(agentDoc.companyName).trim().toLowerCase());
+    if (agentDoc.agencyName) agentNames.add(String(agentDoc.agencyName).trim().toLowerCase());
+  }
+  if (actor.displayName) {
+    agentNames.add(actor.displayName.trim().toLowerCase());
+  }
+
+  return { agentDoc, agentIds, agentNames, cleanEmail };
+}
+
+function recordMatchesAgent(
+  d: Record<string, any>,
+  scope: { agentIds: Set<string>; agentNames: Set<string>; cleanEmail: string },
+  uid: string | null,
+  ownedBookingIds?: Set<string>
+): boolean {
+  const docEmail = String(d.email || d.agentEmail || d.partyEmail || '').trim().toLowerCase();
+  const bookedByEmail = String(d.bookedBy?.email || '').trim().toLowerCase();
+  const docAgentId = String(d.agentId || d.supplierId || '').trim();
+  const docAgentName = String(d.agentName || d.supplierName || d.agentAgencyName || '').trim().toLowerCase();
+  const docBookingId = String(d.bookingId || '').trim();
+
+  if (uid && (d.id === uid || d.uid === uid || d.userId === uid || d.submittedByUid === uid || d.bookedBy?.uid === uid)) {
+    return true;
+  }
+  if (scope.cleanEmail && (docEmail === scope.cleanEmail || bookedByEmail === scope.cleanEmail)) {
+    return true;
+  }
+  if (docAgentId && scope.agentIds.has(docAgentId)) {
+    return true;
+  }
+  if (docAgentName && scope.agentNames.has(docAgentName)) {
+    return true;
+  }
+  if (ownedBookingIds && docBookingId && ownedBookingIds.has(docBookingId)) {
+    return true;
+  }
+  return false;
+}
+
 export async function d1ListCollection(
   db: D1LikeDatabase,
   actor: D1ActorContext,
@@ -1281,6 +1348,8 @@ export async function d1ListCollection(
   }
 
   const isPublic = PUBLIC_READ_COLLECTIONS.has(args.collection);
+  const agentMode = isAgentActor(actor);
+
   if (!isPublic && !actor.isStaff) {
     const customerScoped = new Set([
       'bookings',
@@ -1289,7 +1358,19 @@ export async function d1ListCollection(
       'saved_itineraries',
       'users',
     ]);
-    if (!actor.authenticated || !customerScoped.has(args.collection)) {
+    const agentScoped = new Set([
+      'agents',
+      'bookings',
+      'payouts',
+      'accounting_docs',
+      'nfc_transactions',
+      'rfid_wristbands',
+      'agent_payment_submissions',
+      'users',
+      'supportTickets',
+    ]);
+    const allowedSet = agentMode ? agentScoped : customerScoped;
+    if (!actor.authenticated || !allowedSet.has(args.collection)) {
       throw new D1AppError(
         403,
         'permission-denied',
@@ -1304,14 +1385,44 @@ export async function d1ListCollection(
   });
 
   if (!isPublic && !actor.isStaff) {
-    rows = rows.filter((d) => {
-      return (
-        (actor.uid && (d.userId === actor.uid || d.id === actor.uid || d.uid === actor.uid)) ||
-        (actor.email &&
-          (String(d.email || '').toLowerCase() === actor.email ||
-            String(d.customerData?.email || '').toLowerCase() === actor.email))
-      );
-    });
+    if (agentMode) {
+      const scope = await resolveAgentScope(db, actor);
+      if (args.collection === 'users') {
+        rows = rows.filter((d) => d.id === actor.uid || d.uid === actor.uid);
+      } else if (args.collection === 'agents') {
+        rows = rows.filter(
+          (d) =>
+            (actor.uid && d.id === actor.uid) ||
+            (scope.cleanEmail && String(d.email || '').trim().toLowerCase() === scope.cleanEmail) ||
+            scope.agentIds.has(String(d.id || ''))
+        );
+      } else {
+        let ownedBookingIds: Set<string> | undefined;
+        if (
+          args.collection === 'accounting_docs' ||
+          args.collection === 'nfc_transactions' ||
+          args.collection === 'rfid_wristbands'
+        ) {
+          const allBookings = await rawListCollection(db, { collection: 'bookings', limit: 1500 });
+          ownedBookingIds = new Set(
+            allBookings
+              .filter((b) => recordMatchesAgent(b, scope, actor.uid))
+              .map((b) => String(b.id || ''))
+              .filter(Boolean)
+          );
+        }
+        rows = rows.filter((d) => recordMatchesAgent(d, scope, actor.uid, ownedBookingIds));
+      }
+    } else {
+      rows = rows.filter((d) => {
+        return (
+          (actor.uid && (d.userId === actor.uid || d.id === actor.uid || d.uid === actor.uid)) ||
+          (actor.email &&
+            (String(d.email || '').toLowerCase() === actor.email ||
+              String(d.customerData?.email || '').toLowerCase() === actor.email))
+        );
+      });
+    }
   }
 
   return rows;
@@ -1338,6 +1449,27 @@ export async function d1GetDocument(
   if (!docData) return null;
 
   if (!PUBLIC_READ_COLLECTIONS.has(collection) && !actor.isStaff) {
+    if (isAgentActor(actor)) {
+      const scope = await resolveAgentScope(db, actor);
+      const isAgentAllowedDoc =
+        collection === 'users'
+          ? docId === actor.uid || docData.uid === actor.uid
+          : collection === 'agents'
+          ? docId === actor.uid ||
+            scope.agentIds.has(docId) ||
+            (scope.cleanEmail && String(docData.email || '').trim().toLowerCase() === scope.cleanEmail)
+          : recordMatchesAgent(docData, scope, actor.uid);
+
+      if (!isAgentAllowedDoc) {
+        throw new D1AppError(
+          403,
+          'permission-denied',
+          `Unauthorized: Cannot read ${collection}/${docId}.`
+        );
+      }
+      return docData;
+    }
+
     const isOwner =
       actor.authenticated &&
       ((actor.uid && (docData.userId === actor.uid || docId === actor.uid || docData.uid === actor.uid)) ||
@@ -1374,8 +1506,57 @@ export async function d1UpsertDocument(
   const isPublicCreate = !existingData && PUBLIC_CREATE_COLLECTIONS.has(args.collection);
   const isSelfProfile =
     args.collection === 'users' && actor.authenticated && actor.uid === args.docId;
+  const agentMode = isAgentActor(actor);
 
-  if (!actor.isStaff && !isPublicCreate && !isSelfProfile) {
+  let isAllowedAgentWrite = false;
+  if (agentMode && !actor.isStaff) {
+    const scope = await resolveAgentScope(db, actor);
+    if (args.collection === 'agent_payment_submissions' && !existingData) {
+      isAllowedAgentWrite = true;
+    } else if (args.collection === 'accounting_docs' && !existingData) {
+      isAllowedAgentWrite = true;
+    } else if (args.collection === 'agents' && existingData) {
+      const ownsAgent =
+        args.docId === actor.uid ||
+        scope.agentIds.has(args.docId) ||
+        (scope.cleanEmail &&
+          String(existingData.email || '').trim().toLowerCase() === scope.cleanEmail);
+      const safeAgentFields = new Set([
+        'bankName',
+        'bankAccountNumber',
+        'bankAccountHolder',
+        'payoutDetails',
+        'contactPerson',
+        'phone',
+        'whatsapp',
+        'updatedAt',
+      ]);
+      const touched = Object.keys(args.data || {});
+      if (ownsAgent && touched.length > 0 && touched.every((k) => safeAgentFields.has(k))) {
+        isAllowedAgentWrite = true;
+      }
+    } else if (args.collection === 'bookings' && existingData) {
+      const ownsBooking = recordMatchesAgent(existingData, scope, actor.uid);
+      const safeBookingAgentFields = new Set([
+        'logs',
+        'invoiceId',
+        'invoiceNumber',
+        'invoiceStatus',
+        'invoiceDate',
+        'invoiceDueDate',
+        'paymentTermType',
+        'lastPaymentSubmissionId',
+        'lastPaymentSubmittedAt',
+        'updatedAt',
+      ]);
+      const touched = Object.keys(args.data || {});
+      if (ownsBooking && touched.length > 0 && touched.every((k) => safeBookingAgentFields.has(k))) {
+        isAllowedAgentWrite = true;
+      }
+    }
+  }
+
+  if (!actor.isStaff && !isPublicCreate && !isSelfProfile && !isAllowedAgentWrite) {
     throw new D1AppError(
       403,
       'permission-denied',

@@ -21,9 +21,11 @@ import { initGA, trackGAPageview } from './lib/googleAnalytics';
 import { logSimplePageView } from './lib/simpleAnalytics';
 
 // Critical pages imported directly for instant load
-import Home from './pages/Home';
+import Auth from './pages/Auth';
 
 // Lazy load non-critical pages for performance
+const Home = lazy(() => import('./pages/Home'));
+const AgentPortal = lazy(() => import('./pages/AgentPortal'));
 const Tours = lazy(() => import('./pages/Tours'));
 const TourDetail = lazy(() => import('./pages/TourDetail'));
 const Activities = lazy(() => import('./pages/Activities'));
@@ -44,7 +46,6 @@ const About = lazy(() => import('./pages/About'));
 const Destinations = lazy(() => import('./pages/Destinations'));
 const BlogArchive = lazy(() => import('./pages/BlogArchive'));
 const BlogPostDetail = lazy(() => import('./pages/BlogPostDetail'));
-const Auth = lazy(() => import('./pages/Auth'));
 const PriceList = lazy(() => import('./pages/PriceList'));
 const DashboardLayout = lazy(() => import('./pages/Dashboard/DashboardLayout'));
 const Overview = lazy(() => import('./pages/Dashboard/Overview'));
@@ -73,7 +74,7 @@ function AppContent() {
   const isStation = location.pathname.startsWith('/station');
   const isReader = location.pathname.startsWith('/reader');
   const isRedeem = location.pathname.startsWith('/redeem');
-  const isAuth = location.pathname === '/login';
+  const isAuth = location.pathname === '/' || location.pathname === '/login';
   const isDashboard = location.pathname.startsWith('/customer');
   const isCheckout = location.pathname.startsWith('/checkout');
   const isTourDetail = location.pathname.startsWith('/tour/');
@@ -176,7 +177,8 @@ function AppContent() {
               <Route path="tickets" element={<Tickets />} />
               <Route path="google-analytics" element={<GoogleAnalytics />} />
             </Route>
-            <Route path="/" element={<Home />} />
+            <Route path="/" element={<Auth />} />
+            <Route path="/home" element={<Home />} />
             <Route path="/tours" element={<Tours />} />
             <Route path="/activities" element={<Activities />} />
             <Route path="/meals" element={<Meals />} />
@@ -195,8 +197,8 @@ function AppContent() {
             <Route path="/tour/:slug" element={<TourDetail />} />
             <Route path="/checkout/:tourId" element={<Checkout />} />
             <Route path="/admin/*" element={<Admin />} />
-            <Route path="/supplier/*" element={<Admin />} />
-            <Route path="/agent/*" element={<Admin />} />
+            <Route path="/supplier/*" element={<AgentPortal />} />
+            <Route path="/agent/*" element={<AgentPortal />} />
             <Route path="/kiosk" element={<GuestKioskPage />} />
             <Route path="/kiosk/*" element={<GuestKioskPage />} />
             <Route path="/pos" element={<POSPlugin standalone />} />
@@ -208,16 +210,18 @@ function AppContent() {
             <Route path="/track-booking" element={<BookingTracker />} />
             <Route path="/booking-success/:id" element={<BookingSuccess />} />
             <Route path="/booking-confirmation/:id" element={<BookingSuccess />} />
-            <Route path="*" element={<Home />} />
+            <Route path="*" element={<Auth />} />
           </Routes>
         </Suspense>
       </main>
       {!hideFooter && <div className="no-print"><Footer /></div>}
       {!hideMobileNav && <div className="no-print"><MobileNav /></div>}
       {!isNfc && !isKiosk && <OfflineIndicator />}
-      <Suspense fallback={null}>
-        <Chatbot />
-      </Suspense>
+      {!hideMainLayout && (
+        <Suspense fallback={null}>
+          <Chatbot />
+        </Suspense>
+      )}
     </div>
   );
 }

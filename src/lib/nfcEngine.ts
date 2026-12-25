@@ -721,7 +721,7 @@ export function attachHidKeyboardScanner(options: {
 }): () => void {
   if (typeof window === 'undefined') return () => {};
   const minLen = options.minLength ?? 4;
-  const maxInterval = options.maxIntervalMs ?? 80;
+  const maxInterval = options.maxIntervalMs ?? 150;
   let buffer = '';
   let lastKeyTime = 0;
 
@@ -738,8 +738,8 @@ export function attachHidKeyboardScanner(options: {
     }
 
     const now = Date.now();
-    if (ev.key === 'Enter') {
-      if (buffer.length >= minLen && now - lastKeyTime <= maxInterval * 3) {
+    if (ev.key === 'Enter' || ev.key === 'Tab') {
+      if (buffer.length >= minLen && now - lastKeyTime <= maxInterval * 4) {
         const finalCode = buffer.trim();
         buffer = '';
         if (finalCode) {

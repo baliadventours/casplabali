@@ -7,6 +7,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -29,6 +30,7 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
+  XCircle,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import {
@@ -192,8 +194,10 @@ export default function AgentDetailDrawer({
   const [bulkDiscountPct, setBulkDiscountPct] = useState('15');
   const [savingContracts, setSavingContracts] = useState(false);
 
-  // Accounting Invoices listener (for Bookings -> Invoices sub-view)
+  // Accounting Invoices & Agent Payment Confirmations listeners
   const [accountingInvoices, setAccountingInvoices] = useState<any[]>([]);
+  const [agentPaymentSubs, setAgentPaymentSubs] = useState<any[]>([]);
+  const [submissionBusyId, setSubmissionBusyId] = useState<string | null>(null);
   const [invoiceBusyId, setInvoiceBusyId] = useState<string | null>(null);
   const [invoiceModalBooking, setInvoiceModalBooking] = useState<Booking | null>(null);
 
@@ -298,10 +302,19 @@ export default function AgentDetailDrawer({
       () => {}
     );
 
+    const unsubPaySubs = onSnapshot(
+      query(collection(db, 'agent_payment_submissions'), limit(200)),
+      (snap) => {
+        setAgentPaymentSubs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+      },
+      () => {}
+    );
+
     return () => {
       unsubCat();
       unsubTours();
       unsubDocs();
+      unsubPaySubs();
     };
   }, [isOpen]);
 
@@ -815,6 +828,89 @@ export default function AgentDetailDrawer({
       onToast('error', err?.message || 'Failed to record invoice payment.');
     } finally {
       setInvoiceBusyId(null);
+    }
+  };
+
+  // Match payment confirmations submitted by this agent in Agent Portal
+  const matchedPaymentSubmissions = useMemo(() => {
+    if (!agent) return [];
+    const code = (agent.code || '').trim().toLowerCase();
+    const email = (agent.email || '').trim().toLowerCase();
+    return agentPaymentSubs
+      .filter((s) => {
+        if (s.agentId && s.agentId === agent.id) return true;
+        if (code && String(s.agentCode || '').trim().toLowerCase() === code) return true;
+        if (email && String(s.agentEmail || '').trim().toLowerCase() === email) return true;
+        return false;
+      })
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }, [agentPaymentSubs, agent]);
+
+  const pendingPaymentSubCount = useMemo(
+    () => matchedPaymentSubmissions.filter((s) => s.status === 'pending').length,
+    [matchedPaymentSubmissions]
+  );
+
+  const handleVerifyPaymentSubmission = async (sub: any) => {
+    if (!canProcessPayments) {
+      onToast('error', 'Only Accounting, Manager, or Super Admin can verify payments.');
+      return;
+    }
+    setSubmissionBusyId(sub.id);
+    try {
+      const targetIds: string[] = Array.isArray(sub.bookingIds) ? sub.bookingIds : [];
+      let remaining = Math.max(0, Number(sub.amountIDR || 0));
+      let recordedCount = 0;
+
+      for (const bId of targetIds) {
+        if (remaining <= 0) break;
+        const b = matchedBookings.find((x) => x.id === bId);
+        if (!b) continue;
+        const { balanceDue } = resolveInvoiceAmounts(b);
+        const applyAmt = balanceDue > 0 ? Math.min(remaining, balanceDue) : remaining;
+        if (applyAmt <= 0) continue;
+        await recordBookingInvoicePayment(b, {
+          amountIDR: applyAmt,
+          paymentMethod: sub.paymentMethod || 'Bank Transfer',
+          reference: sub.referenceNumber || `AGT-${agent?.code || 'PAY'}`,
+        });
+        remaining -= applyAmt;
+        recordedCount += 1;
+      }
+
+      await updateDoc(doc(db, 'agent_payment_submissions', sub.id), {
+        status: 'verified',
+        verifiedAt: new Date().toISOString(),
+        recordedBookingsCount: recordedCount,
+        updatedAt: serverTimestamp(),
+      });
+      onToast(
+        'success',
+        recordedCount > 0
+          ? `Payment verified & receipt issued for ${recordedCount} invoice${recordedCount > 1 ? 's' : ''}.`
+          : 'Payment confirmation marked verified.'
+      );
+    } catch (err: any) {
+      onToast('error', err?.message || 'Failed to verify payment confirmation.');
+    } finally {
+      setSubmissionBusyId(null);
+    }
+  };
+
+  const handleRejectPaymentSubmission = async (sub: any) => {
+    if (!canProcessPayments) return;
+    setSubmissionBusyId(sub.id);
+    try {
+      await updateDoc(doc(db, 'agent_payment_submissions', sub.id), {
+        status: 'rejected',
+        rejectedAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      });
+      onToast('success', 'Payment confirmation marked rejected.');
+    } catch (err: any) {
+      onToast('error', err?.message || 'Failed to update confirmation.');
+    } finally {
+      setSubmissionBusyId(null);
     }
   };
 
@@ -1380,6 +1476,11 @@ export default function AgentDetailDrawer({
               >
                 <Receipt className="h-3.5 w-3.5" />
                 <span>Invoices &amp; AR ({invoiceRows.length})</span>
+                {pendingPaymentSubCount > 0 && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                    {pendingPaymentSubCount} proof
+                  </span>
+                )}
               </button>
             </div>
 
@@ -1488,23 +1589,121 @@ export default function AgentDetailDrawer({
                 </tbody>
               </table>
             )
-          ) : filteredInvoiceRows.length === 0 ? (
-            <div className="p-10 text-center text-xs text-slate-500">
-              No {invoiceFilter === 'all' ? '' : invoiceFilter} invoices found for {agent.name}.
-            </div>
           ) : (
-            <table className="w-full text-left text-xs tabular-nums">
-              <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="py-3 px-6">Invoice #</th>
-                  <th className="py-3 px-3">Booking / Guest</th>
-                  <th className="py-3 px-3">Due Date</th>
-                  <th className="py-3 px-3 text-right">Billed Total</th>
-                  <th className="py-3 px-3 text-right">Balance Due</th>
-                  <th className="py-3 px-3">Status</th>
-                  <th className="py-3 px-6 text-right">Action</th>
-                </tr>
-              </thead>
+            <div>
+              {matchedPaymentSubmissions.length > 0 && (
+                <div className="px-6 py-4 border-b border-slate-200 bg-amber-50/40 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">
+                        Agent Payment Confirmations ({matchedPaymentSubmissions.length})
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        Submitted from the Agent Partner Portal. Verifying automatically records receipts &amp; updates invoice balances.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {matchedPaymentSubmissions.slice(0, 8).map((sub) => {
+                      const isPending = sub.status === 'pending';
+                      const isBusy = submissionBusyId === sub.id;
+                      const invNums: string[] = Array.isArray(sub.invoiceNumbers) ? sub.invoiceNumbers : [];
+                      return (
+                        <div
+                          key={sub.id}
+                          className="rounded-xl border border-slate-200 bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-bold text-slate-950 tabular-nums">
+                                {formatIdr(Number(sub.amountIDR || 0))}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className="font-semibold text-slate-700">{sub.paymentMethod || 'Bank Transfer'}</span>
+                              <span className="text-slate-400">·</span>
+                              <span className="font-mono text-slate-600">{sub.referenceNumber || 'No ref'}</span>
+                              <span
+                                className={cn(
+                                  'text-[11px] font-bold uppercase tracking-wide',
+                                  sub.status === 'verified'
+                                    ? 'text-emerald-700'
+                                    : sub.status === 'rejected'
+                                      ? 'text-rose-700'
+                                      : 'text-amber-700'
+                                )}
+                              >
+                                {sub.status || 'pending'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Date: {sub.paymentDate || String(sub.createdAt || '').slice(0, 10)}
+                              {sub.senderName ? ` · Sender: ${sub.senderName}` : ''}
+                              {invNums.length > 0 ? ` · Invoices: ${invNums.join(', ')}` : ''}
+                            </p>
+                            {sub.notes && (
+                              <p className="text-[11px] text-slate-600 italic">{sub.notes}</p>
+                            )}
+                            {sub.receiptUrl && (
+                              <a
+                                href={sub.receiptUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-block text-[11px] font-semibold text-[#0F766E] hover:underline"
+                              >
+                                View Payment Proof
+                              </a>
+                            )}
+                          </div>
+                          {canProcessPayments && isPending && (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleVerifyPaymentSubmission(sub)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                )}
+                                <span>Verify &amp; Record</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleRejectPaymentSubmission(sub)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 text-slate-600 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                                <span>Reject</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {filteredInvoiceRows.length === 0 ? (
+                <div className="p-10 text-center text-xs text-slate-500">
+                  No {invoiceFilter === 'all' ? '' : invoiceFilter} invoices found for {agent.name}.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs tabular-nums">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="py-3 px-6">Invoice #</th>
+                      <th className="py-3 px-3">Booking / Guest</th>
+                      <th className="py-3 px-3">Due Date</th>
+                      <th className="py-3 px-3 text-right">Billed Total</th>
+                      <th className="py-3 px-3 text-right">Balance Due</th>
+                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-6 text-right">Action</th>
+                    </tr>
+                  </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredInvoiceRows.map((inv) => {
                   const isBusy = invoiceBusyId === inv.booking.id;
@@ -1593,6 +1792,8 @@ export default function AgentDetailDrawer({
                 })}
               </tbody>
             </table>
+              )}
+            </div>
           )}
         </div>
       )}

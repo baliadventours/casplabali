@@ -113,6 +113,10 @@ service cloud.firestore {
       return isSignedIn() && userRole() == 'supplier';
     }
 
+    function isAgent() {
+      return isSignedIn() && userRole() in ['agent', 'supplier'];
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -258,7 +262,12 @@ service cloud.firestore {
         (resource.data.customerData.email != null) ||
         (isSignedIn() && (
           resource.data.userId == request.auth.uid ||
-          resource.data.supplierId == request.auth.uid
+          resource.data.supplierId == request.auth.uid ||
+          resource.data.agentId == request.auth.uid ||
+          (isAgent() && request.auth.token.email != null && (
+            resource.data.agentEmail == request.auth.token.email ||
+            resource.data.agentEmail == request.auth.token.email.lower()
+          ))
         ));
 
       // Public online booking or staff creation; Reservation cannot self-mark a new booking Paid / Partially Paid
@@ -583,7 +592,34 @@ service cloud.firestore {
 
     match /agents/{agentId} {
       allow read: if true;
-      allow create, update: if isReservationOrAbove() || isAccountingOrAbove();
+      allow create: if isReservationOrAbove() || isAccountingOrAbove();
+      allow update: if isReservationOrAbove() || isAccountingOrAbove() || (
+        isAgent() && (
+          agentId == request.auth.uid ||
+          (request.auth.token.email != null && ('email' in existing()) && existing().email.lower() == request.auth.token.email.lower())
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'contactPerson', 'phone', 'whatsapp', 'bankName', 'bankAccountNumber', 'bankAccountHolder', 'updatedAt'
+        ])
+      );
+      allow delete: if isManagerOrBoss();
+    }
+
+    match /agent_payment_submissions/{subId} {
+      allow read: if isStaff() || (
+        isAgent() && (
+          resource.data.agentId == request.auth.uid ||
+          resource.data.submittedByUid == request.auth.uid ||
+          (request.auth.token.email != null && ('agentEmail' in resource.data) && resource.data.agentEmail.lower() == request.auth.token.email.lower())
+        )
+      );
+      allow create: if isStaff() || (
+        isAgent() &&
+        incoming().submittedByUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().amountIDR is number && incoming().amountIDR > 0
+      );
+      allow update: if isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
@@ -862,9 +898,15 @@ service cloud.firestore {
     }
 
     match /accounting_docs/{docId} {
-      allow read: if isStaff();
-      // Reservation may auto-create draft/AR SALES_INVOICE on credit booking creation; only Accounting/Manager/Boss can create receipts or update/settle invoices
-      allow create: if (isAccountingOrAbove() || (isReservationOrAbove() && incoming().docType == 'SALES_INVOICE')) && isValidId(docId)
+      allow read: if isStaff() || (
+        isAgent() && (
+          resource.data.agentId == request.auth.uid ||
+          resource.data.customerId == request.auth.uid ||
+          (request.auth.token.email != null && ('customerEmail' in resource.data) && resource.data.customerEmail.lower() == request.auth.token.email.lower())
+        )
+      );
+      // Reservation or Agent may auto-create draft/AR SALES_INVOICE on booking creation; only Accounting/Manager/Boss can create receipts or update/settle invoices
+      allow create: if (isAccountingOrAbove() || ((isReservationOrAbove() || isAgent()) && incoming().docType == 'SALES_INVOICE')) && isValidId(docId)
         && (
           (incoming().keys().hasAny(['totalIDR']) && incoming().totalIDR is number && incoming().totalIDR >= 0) ||
           (incoming().keys().hasAny(['total']) && incoming().total is number && incoming().total >= 0)
