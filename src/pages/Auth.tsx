@@ -23,8 +23,6 @@ import {
   LogOut,
   CheckCircle2,
   AlertCircle,
-  Briefcase,
-  ShieldCheck,
   QrCode,
   Search,
 } from 'lucide-react';
@@ -40,7 +38,21 @@ import {
 } from '../lib/authRedirect';
 
 type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset';
-type PortalIntent = 'agent' | 'staff';
+
+const SLIDESHOW_IMAGES = [
+  {
+    src: '/assets/aistudio/caspla-beach-club_e424053a.webp',
+    alt: 'Caspla Beach Club Nusa Penida',
+  },
+  {
+    src: '/assets/aistudio/images_90c8f071.jpeg',
+    alt: 'Caspla Bali 5 Cruise Fastboat',
+  },
+  {
+    src: '/assets/aistudio/images__1__7511db7a.jpeg',
+    alt: 'Caspla Bali Fastboat Crossing',
+  },
+];
 
 function extractRequestedFrom(state: unknown): string | null {
   if (!state || typeof state !== 'object') return null;
@@ -62,14 +74,12 @@ export default function Auth() {
   const [searchParams, setSearchParams] = useSearchParams();
   const resetToken = searchParams.get('token') || '';
   const initialModeParam = searchParams.get('mode');
-  const initialPortalParam = searchParams.get('portal');
+  const isAgentPortalLogin = searchParams.get('portal') === 'agent';
 
-  const [portalIntent, setPortalIntent] = useState<PortalIntent>(
-    initialPortalParam === 'staff' ? 'staff' : 'agent'
-  );
   const [mode, setMode] = useState<AuthMode>(
     initialModeParam === 'reset' && resetToken ? 'reset' : 'signin'
   );
+  const [slideIndex, setSlideIndex] = useState(0);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -82,6 +92,14 @@ export default function Auth() {
   const navigate = useNavigate();
   const location = useLocation();
   const requestedFrom = useMemo(() => extractRequestedFrom(location.state), [location.state]);
+
+  // Auto-advance hero slideshow every 4.5 seconds
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setSlideIndex((prev) => (prev + 1) % SLIDESHOW_IMAGES.length);
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (searchParams.get('mode') === 'reset' && searchParams.get('token')) {
@@ -105,6 +123,20 @@ export default function Auth() {
     setError(null);
     setResetSent(false);
     if (newMode !== 'reset' && (searchParams.has('mode') || searchParams.has('token'))) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('mode');
+      next.delete('token');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  const handleToggleAgentLogin = (toAgent: boolean) => {
+    setError(null);
+    setResetSent(false);
+    setMode('signin');
+    if (toAgent) {
+      setSearchParams({ portal: 'agent' }, { replace: true });
+    } else {
       setSearchParams({}, { replace: true });
     }
   };
@@ -237,86 +269,41 @@ export default function Auth() {
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
       {/* Main Full-Viewport Split Grid */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-screen">
-        {/* Left Brand & Partner Gateway Panel (Desktop) */}
-        <aside className="hidden lg:flex lg:col-span-5 xl:col-span-5 bg-[#0F172A] text-white flex-col justify-between p-10 xl:p-14 relative overflow-hidden">
-          <div className="relative z-10 space-y-12">
-            {/* Brand Mark */}
-            <div className="flex items-center gap-3">
-              {settings?.logoURL ? (
-                <img
-                  src={settings.logoURL}
-                  alt={brandParts.full}
-                  referrerPolicy="no-referrer"
-                  className="h-11 w-auto object-contain bg-white rounded-xl px-2.5 py-1.5"
-                />
-              ) : (
-                <div className="text-xl font-bold tracking-tight text-white">
-                  {brandParts.first}{' '}
-                  <span className="text-[#14B8A6]">{brandParts.rest}</span>
-                </div>
-              )}
-            </div>
+        {/* Left Full-Bleed Image Slideshow (Zero Text) */}
+        <aside className="hidden lg:block lg:col-span-6 xl:col-span-6 relative overflow-hidden bg-[#0F172A]">
+          {SLIDESHOW_IMAGES.map((slide, idx) => (
+            <img
+              key={slide.src}
+              src={slide.src}
+              alt={slide.alt}
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ease-in-out ${
+                idx === slideIndex ? 'opacity-100 scale-100' : 'opacity-0 scale-[1.02]'
+              }`}
+            />
+          ))}
 
-            {/* Editorial Headline */}
-            <div className="space-y-4 max-w-md">
-              <p className="text-xs font-semibold text-[#5EEAD4] tracking-wide">
-                Partner &amp; Operations Portal
-              </p>
-              <h1 className="text-3xl xl:text-4xl font-bold tracking-tight leading-tight text-white [text-wrap:balance]">
-                One workspace for Travel Agents and Island Operations.
-              </h1>
-              <p className="text-sm text-slate-300 leading-relaxed">
-                Book directly at your contracted net rate or commission terms, track guest wristband redemptions, download invoices, and submit payment confirmations in real time.
-              </p>
-            </div>
-
-            {/* Concise 3-item Operational Overview */}
-            <div className="space-y-5 pt-4 border-t border-white/10 max-w-md">
-              <div className="space-y-1">
-                <div className="text-sm font-semibold text-white">
-                  01. Contract Rate &amp; Commission Booking
-                </div>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Automatic net-rate or percentage commission calculation across Fastboat, Tours, Watersports, and Packages.
-                </p>
-              </div>
-              <div className="space-y-1">
-                <div className="text-sm font-semibold text-white">
-                  02. Live Invoices &amp; Payment Confirmation
-                </div>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Review open balances, download printable invoices, submit bank transfers, and track commission payouts.
-                </p>
-              </div>
-              <div className="space-y-1">
-                <div className="text-sm font-semibold text-white">
-                  03. Unified Operations &amp; NFC Wristband Station
-                </div>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Staff accounts automatically route to Reservations, Ticketing, Accounting, or the POS &amp; Redeem station.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Quiet Footer Links */}
-          <div className="relative z-10 pt-8 border-t border-white/10 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-400">
-            <span>{brandParts.full} · Nusa Penida &amp; Sanur</span>
-            <div className="flex items-center gap-4">
-              <Link to="/kiosk" className="hover:text-white transition-colors">
-                Guest Kiosk
-              </Link>
-              <Link to="/track-booking" className="hover:text-white transition-colors">
-                Track Booking
-              </Link>
-            </div>
+          {/* Minimal Slide Indicators */}
+          <div className="absolute bottom-6 inset-x-0 flex items-center justify-center gap-2 z-10">
+            {SLIDESHOW_IMAGES.map((slide, idx) => (
+              <button
+                key={slide.src}
+                type="button"
+                aria-label={`Slide ${idx + 1}`}
+                onClick={() => setSlideIndex(idx)}
+                className={`h-2 rounded-full transition-all cursor-pointer ${
+                  idx === slideIndex
+                    ? 'w-7 bg-white shadow-xs'
+                    : 'w-2 bg-white/55 hover:bg-white/80'
+                }`}
+              />
+            ))}
           </div>
         </aside>
 
         {/* Right Sign-In Column */}
-        <section className="lg:col-span-7 xl:col-span-7 flex flex-col items-center justify-center px-4 sm:px-8 py-10">
-          {/* Mobile Brand Header */}
-          <div className="lg:hidden mb-6 text-center">
+        <section className="lg:col-span-6 xl:col-span-6 flex flex-col items-center justify-center px-4 sm:px-8 py-10">
+          {/* Brand Logo */}
+          <div className="mb-6 text-center">
             {settings?.logoURL ? (
               <img
                 src={settings.logoURL}
@@ -332,7 +319,7 @@ export default function Auth() {
             )}
           </div>
 
-          <div className="w-full max-w-[440px] bg-white rounded-2xl border border-[#E2E8F0] shadow-xs p-6 sm:p-8">
+          <div className="w-full max-w-[420px] bg-white rounded-2xl border border-[#E2E8F0] shadow-xs p-6 sm:p-8">
             {!authContextLoading && activeUser ? (
               <div className="space-y-5 text-center">
                 <div className="w-12 h-12 rounded-2xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center mx-auto">
@@ -344,7 +331,8 @@ export default function Auth() {
                     {activeProfile?.displayName || activeUser.displayName || activeUser.email}
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    {activeUser.email} · <span className="font-semibold text-[#0F766E]">{activeRoleLabel}</span>
+                    {activeUser.email} ·{' '}
+                    <span className="font-semibold text-[#0F766E]">{activeRoleLabel}</span>
                   </p>
                 </div>
 
@@ -397,69 +385,31 @@ export default function Auth() {
             ) : (
               <AnimatePresence mode="wait">
                 <motion.div
-                  key={mode}
+                  key={`${mode}-${isAgentPortalLogin ? 'agent' : 'main'}`}
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ duration: 0.16 }}
                 >
-                  {/* Segmented Role Context Selector */}
-                  {mode === 'signin' && (
-                    <div
-                      role="tablist"
-                      aria-label="Account type"
-                      className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-xl mb-6"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={portalIntent === 'agent'}
-                        onClick={() => setPortalIntent('agent')}
-                        className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                          portalIntent === 'agent'
-                            ? 'bg-white text-[#0F172A] shadow-xs'
-                            : 'text-[#64748B] hover:text-[#0F172A]'
-                        }`}
-                      >
-                        <Briefcase className="w-3.5 h-3.5 text-[#0F766E]" />
-                        <span>Travel Agent</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={portalIntent === 'staff'}
-                        onClick={() => setPortalIntent('staff')}
-                        className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                          portalIntent === 'staff'
-                            ? 'bg-white text-[#0F172A] shadow-xs'
-                            : 'text-[#64748B] hover:text-[#0F172A]'
-                        }`}
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E]" />
-                        <span>Staff &amp; Ops</span>
-                      </button>
-                    </div>
-                  )}
-
                   <div className="mb-6">
                     <h2 className="text-2xl font-bold text-[#0F172A] mb-1 tracking-tight">
                       {mode === 'signin'
-                        ? portalIntent === 'agent'
-                          ? 'Agent Partner Sign In'
-                          : 'Staff & Operations Sign In'
+                        ? isAgentPortalLogin
+                          ? 'Travel Agent Sign In'
+                          : 'Sign In'
                         : mode === 'signup'
-                        ? 'Create Partner Account'
+                        ? 'Create Agent Account'
                         : mode === 'reset'
                         ? 'Set a New Password'
                         : 'Reset Password'}
                     </h2>
                     <p className="text-[#64748B] text-sm">
                       {mode === 'signin'
-                        ? portalIntent === 'agent'
-                          ? 'Manage bookings, contract rates, invoices, and commissions.'
-                          : 'Sign in with your Caspla staff credentials.'
+                        ? isAgentPortalLogin
+                          ? 'Access bookings, contract rates, invoices, and commissions.'
+                          : 'Sign in with your account credentials.'
                         : mode === 'signup'
-                        ? 'Register with your approved partner email address.'
+                        ? 'Activate your approved travel agent email address.'
                         : mode === 'reset'
                         ? 'Enter your new password below to restore access.'
                         : 'Enter your account email to receive a reset link.'}
@@ -526,7 +476,7 @@ export default function Auth() {
                               onChange={(e) => setEmail(e.target.value)}
                               className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
                               placeholder={
-                                portalIntent === 'agent'
+                                isAgentPortalLogin
                                   ? 'reservations@youragency.com'
                                   : 'staff@casplabali.com'
                               }
@@ -647,9 +597,11 @@ export default function Auth() {
                   )}
 
                   <div className="mt-5 text-center space-y-2">
-                    {mode !== 'reset' && (
+                    {isAgentPortalLogin && mode !== 'reset' && mode !== 'forgot' && (
                       <p className="text-[#64748B] text-xs">
-                        {mode === 'signin' ? 'Need to activate your partner email?' : 'Already have an account?'}{' '}
+                        {mode === 'signin'
+                          ? 'Need to activate your partner email?'
+                          : 'Already have an account?'}{' '}
                         <button
                           type="button"
                           onClick={() => handleModeChange(mode === 'signin' ? 'signup' : 'signin')}
@@ -659,6 +611,7 @@ export default function Auth() {
                         </button>
                       </p>
                     )}
+
                     {(mode === 'forgot' || mode === 'reset') && (
                       <button
                         type="button"
@@ -701,6 +654,35 @@ export default function Auth() {
               </div>
             </div>
           </div>
+
+          {/* Travel Agent Login Link Below Form */}
+          {!activeUser && (
+            <div className="mt-5 text-center text-sm text-[#475569]">
+              {isAgentPortalLogin ? (
+                <>
+                  Staff or Operations?{' '}
+                  <button
+                    type="button"
+                    onClick={() => handleToggleAgentLogin(false)}
+                    className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                  >
+                    Sign In Here
+                  </button>
+                </>
+              ) : (
+                <>
+                  Travel Agent?{' '}
+                  <button
+                    type="button"
+                    onClick={() => handleToggleAgentLogin(true)}
+                    className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                  >
+                    Login Here
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </section>
       </div>
     </div>
