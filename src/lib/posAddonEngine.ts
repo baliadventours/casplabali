@@ -339,10 +339,14 @@ export async function executePointsOnlyAddonCheckout(params: {
     const data = snap.data() as any;
     const liveCoins = getBandCoinBalance({ id: snap.id, ...data });
 
-    if (isBandPoints && liveCoins < totalPoints) {
-      throw new Error(
-        `Insufficient Band Points: needs ${totalPoints.toLocaleString()} Pts, band has ${liveCoins.toLocaleString()} Pts. Top up points first or switch to Cash / QRIS / Card.`
+    if (isBandPoints && (liveCoins < totalPoints || totalPoints <= 0)) {
+      const err: any = new Error(
+        `INSUFFICIENT_POINTS: Needs ${totalPoints.toLocaleString()} Pts, band has ${liveCoins.toLocaleString()} Pts. Transaction cancelled automatically.`
       );
+      err.code = 'INSUFFICIENT_POINTS';
+      err.requiredPoints = totalPoints;
+      err.availablePoints = liveCoins;
+      throw err;
     }
 
     const nextCoins = isBandPoints ? Math.max(0, liveCoins - totalPoints) : liveCoins;
@@ -479,7 +483,8 @@ export async function executePointsOnlyAddonCheckout(params: {
 
   const createdEntitlementIds = createdEntitlements.map((e) => e.entId);
 
-  // 2. Write POS Order record (starts unearned; if instantRedeem is true, Step 5 immediately matures each unit)
+  // 2. Write POS Order record (immediately reflects completed status when instantRedeem is true)
+  const hasAgentComm = Boolean(agent) && totalCommissionIDR > 0;
   await setDoc(orderDocRef, {
     orderRef: refCode,
     customerName: resolvedGuest,
@@ -508,19 +513,26 @@ export async function executePointsOnlyAddonCheckout(params: {
     entitlementIds: createdEntitlementIds,
     totalItems: totalUnits,
     totalUnits,
-    redeemedUnits: 0,
+    redeemedUnits: instantRedeem ? totalUnits : 0,
     totalAmount: totalAmountIdr,
     totalPoints: pointsCharged,
-    recognizedRevenueIDR: 0,
-    revenueStatus: 'unearned',
-    status: 'pending_redeem',
+    recognizedRevenueIDR: instantRedeem ? totalAmountIdr : 0,
+    revenueStatus: instantRedeem ? 'redeemed' : 'unearned',
+    status: instantRedeem ? 'completed' : 'pending_redeem',
+    ...(instantRedeem
+      ? { lastRedeemedAt: nowIso, lastRedeemedBy: operatorEmail }
+      : {}),
     ...(agent
       ? {
           agentId: agent.agentId,
           agentName: agent.agentName,
           totalCommissionIDR,
-          recognizedCommissionIDR: 0,
-          commissionStatus: totalCommissionIDR > 0 ? 'pending_redeem' : 'none',
+          recognizedCommissionIDR: instantRedeem ? totalCommissionIDR : 0,
+          commissionStatus: !hasAgentComm
+            ? 'none'
+            : instantRedeem
+            ? 'payable'
+            : 'pending_redeem',
         }
       : {
           agentId: null,
@@ -535,52 +547,51 @@ export async function executePointsOnlyAddonCheckout(params: {
     serverCreatedAt: serverTimestamp(),
   });
 
-  // 3. Log rfid_logs & nfc_transactions audit entries
+  // 3, 4 & 5. Fire secondary audit logs, deferred liability journals & instant-redeem recognition
+  // in parallel background so POS checkout responds immediately (<500ms) after atomic band + order commit.
   const tenderLogSummary = isBandPoints ? `-${totalPoints} Pts` : paymentMethodLabel;
-  await addDoc(collection(db, 'rfid_logs'), {
-    uid: attachedBand.uid,
-    bandDocId: attachedBand.id,
-    bandBookingId,
-    bandCode,
-    bookingId: attachedBand.bookingId || refCode,
-    guestName: resolvedGuest,
-    action: instantRedeem
-      ? `POS Instant Redeem: ${summaryTitle} (${tenderLogSummary})`
-      : `POS Add-On: ${summaryTitle} (${tenderLogSummary} · Added to Band)`,
-    location: stationLabel || 'Counter POS',
-    timestamp: nowIso,
-    amount: isBandPoints ? -totalPoints : 0,
-    amountIdr: totalAmountIdr,
-    status: 'success',
-    category: primaryItem.categoryKey,
-    operatorEmail,
-  }).catch(() => {});
+  const backgroundTasks: Array<Promise<unknown>> = [
+    addDoc(collection(db, 'rfid_logs'), {
+      uid: attachedBand.uid,
+      bandDocId: attachedBand.id,
+      bandBookingId,
+      bandCode,
+      bookingId: attachedBand.bookingId || refCode,
+      guestName: resolvedGuest,
+      action: instantRedeem
+        ? `POS Instant Redeem: ${summaryTitle} (${tenderLogSummary})`
+        : `POS Add-On: ${summaryTitle} (${tenderLogSummary} · Added to Band)`,
+      location: stationLabel || 'Counter POS',
+      timestamp: nowIso,
+      amount: isBandPoints ? -totalPoints : 0,
+      amountIdr: totalAmountIdr,
+      status: 'success',
+      category: primaryItem.categoryKey,
+      operatorEmail,
+    }).catch(() => {}),
+    addDoc(collection(db, 'nfc_transactions'), {
+      refCode,
+      type: 'PURCHASE_ADDON',
+      uid: attachedBand.uid,
+      bandDocId: attachedBand.id,
+      bandCode,
+      bookingId: attachedBand.bookingId || '',
+      guestName: resolvedGuest,
+      pointsDelta: isBandPoints ? -totalPoints : 0,
+      amountIdr: totalAmountIdr,
+      balanceAfter: remainingPointsAfter,
+      paymentMethod: paymentMethodLabel,
+      paymentTender,
+      instantRedeemed: Boolean(instantRedeem),
+      agentId: agent?.agentId || null,
+      agentName: agent?.agentName || null,
+      pendingCommissionIDR: totalCommissionIDR,
+      operatorEmail,
+      createdAt: nowIso,
+      serverCreatedAt: serverTimestamp(),
+    }).catch(() => {}),
+  ];
 
-  await addDoc(collection(db, 'nfc_transactions'), {
-    refCode,
-    type: 'PURCHASE_ADDON',
-    uid: attachedBand.uid,
-    bandDocId: attachedBand.id,
-    bandCode,
-    bookingId: attachedBand.bookingId || '',
-    guestName: resolvedGuest,
-    pointsDelta: isBandPoints ? -totalPoints : 0,
-    amountIdr: totalAmountIdr,
-    balanceAfter: remainingPointsAfter,
-    paymentMethod: paymentMethodLabel,
-    paymentTender,
-    instantRedeemed: Boolean(instantRedeem),
-    agentId: agent?.agentId || null,
-    agentName: agent?.agentName || null,
-    pendingCommissionIDR: totalCommissionIDR,
-    operatorEmail,
-    createdAt: nowIso,
-    serverCreatedAt: serverTimestamp(),
-  }).catch(() => {});
-
-  // 4. Stage 2 Deferred Liability Accounting Journals
-  // Band Points: Dr NFC Point Deposit (2-00-02) -> Cr Unearned Revenue (2-00-01 / 2-00-05)
-  // Direct Cash/QRIS/Card: Dr Cash/Bank (1-00-01 / 1-00-02) -> Cr Unearned Revenue (2-00-01 / 2-00-05)
   if (totalAmountIdr > 0) {
     const erpDebitAccount = isBandPoints
       ? { id: '2-00-02', name: 'Liabilitas Point Gelang NFC' }
@@ -594,8 +605,8 @@ export async function executePointsOnlyAddonCheckout(params: {
       ? `Potong point ${bandCode} (-${totalPoints} Pts) · ${refCode}`
       : `Pembayaran langsung ${paymentMethodLabel} (${bandCode}) · ${refCode}`;
 
-    try {
-      await postDoubleEntryJournal({
+    backgroundTasks.push(
+      postDoubleEntryJournal({
         journalId: `jrn_pos_unearned_${refCode}`,
         journalDate: todayStr,
         sourceType: 'POS_SALE',
@@ -619,13 +630,8 @@ export async function executePointsOnlyAddonCheckout(params: {
             memo: `Unearned POS Add-On · ${summaryTitle}`,
           },
         ],
-      });
-    } catch {
-      // Non-blocking ERP journal sync
-    }
-
-    try {
-      await setDoc(doc(db, 'accounting_journals', `jv_pos_unearned_${refCode}`), {
+      }).catch(() => {}),
+      setDoc(doc(db, 'accounting_journals', `jv_pos_unearned_${refCode}`), {
         entryNo: `JV-${refCode}`,
         date: todayStr,
         reference: refCode,
@@ -654,38 +660,39 @@ export async function executePointsOnlyAddonCheckout(params: {
         ],
         createdBy: operatorEmail,
         createdAt: serverTimestamp(),
-      });
-    } catch {
-      // Non-blocking Enterprise journal sync
-    }
+      }).catch(() => {})
+    );
   }
 
-  // 5. If Instant Redeem is enabled (e.g. Restaurant/Bar counter delivery):
-  // Immediately execute Stage 3 Final Division Revenue + Agent Commission Payable recognition per unit
   if (instantRedeem) {
-    for (const ent of createdEntitlements) {
-      await recognizeItemRedemptionFinalRevenue({
-        bandDocId: attachedBand.id,
-        bandUid: attachedBand.uid || bandCode,
-        bandCode,
-        guestName: resolvedGuest,
-        bookingId: attachedBand.bookingId || refCode,
-        entitlementId: ent.entId,
-        itemName: ent.itemName,
-        categoryKey: ent.categoryKey,
-        divisionCode: ent.divisionCode,
-        allocatedRevenueIDR: ent.allocatedRevenueIDR,
-        source: 'pos_addon',
-        posOrderId: orderId,
-        posOrderRef: refCode,
-        agentId: agent?.agentId,
-        agentName: agent?.agentName,
-        commissionPct: ent.commissionPct,
-        allocatedCommissionIDR: ent.allocatedCommissionIDR,
-        staffEmail: operatorEmail,
-      }).catch(() => {});
-    }
+    createdEntitlements.forEach((ent) => {
+      backgroundTasks.push(
+        recognizeItemRedemptionFinalRevenue({
+          bandDocId: attachedBand.id,
+          bandUid: attachedBand.uid || bandCode,
+          bandCode,
+          guestName: resolvedGuest,
+          bookingId: attachedBand.bookingId || refCode,
+          entitlementId: ent.entId,
+          itemName: ent.itemName,
+          categoryKey: ent.categoryKey,
+          divisionCode: ent.divisionCode,
+          allocatedRevenueIDR: ent.allocatedRevenueIDR,
+          source: 'pos_addon',
+          posOrderId: orderId,
+          posOrderRef: refCode,
+          agentId: agent?.agentId,
+          agentName: agent?.agentName,
+          commissionPct: ent.commissionPct,
+          allocatedCommissionIDR: ent.allocatedCommissionIDR,
+          staffEmail: operatorEmail,
+          skipOrderProgressUpdate: true,
+        }).catch(() => {})
+      );
+    });
   }
+
+  void Promise.allSettled(backgroundTasks);
 
   return {
     orderId,
@@ -743,6 +750,7 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
   commissionPct?: number;
   allocatedCommissionIDR?: number;
   staffEmail: string;
+  skipOrderProgressUpdate?: boolean;
 }): Promise<{ alreadyProcessed: boolean; recognizedIDR: number; commissionIDR: number }> {
   const safeEntKey = `${params.bandDocId}_${params.entitlementId}`
     .replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -781,13 +789,14 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
     return { alreadyProcessed: true, recognizedIDR: 0, commissionIDR: 0 };
   }
 
-  // 2. Mirror Final Division Revenue into Enterprise Accounting (accounting_journals)
+  // 2, 3 & 4. Run Enterprise journal, parent pos_orders update & Agent Commission writes in parallel
   const revMeta = DIVISION_REVENUE_LABEL[divCode] || DIVISION_REVENUE_LABEL['04'];
   const revAccountCode = getDivisionRevenueAccount(divCode);
+  const parallelWrites: Array<Promise<unknown>> = [];
 
   if (revAmount > 0) {
-    try {
-      await setDoc(doc(db, 'accounting_journals', `jv_redeem_${safeEntKey}`), {
+    parallelWrites.push(
+      setDoc(doc(db, 'accounting_journals', `jv_redeem_${safeEntKey}`), {
         entryNo: `JV-RDM-${safeEntKey.slice(-6).toUpperCase()}`,
         date: todayStr,
         reference: params.posOrderRef || params.bookingId || params.bandCode,
@@ -816,17 +825,14 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
         ],
         createdBy: params.staffEmail,
         createdAt: serverTimestamp(),
-      });
-    } catch {
-      // Non-blocking enterprise journal sync
-    }
+      }).catch(() => {})
+    );
   }
 
-  // 3. If POS Add-On: update parent pos_orders recognizedRevenueIDR / redeemedUnits / status
-  if (params.source === 'pos_addon' && params.posOrderId) {
-    try {
-      const orderRef = doc(db, 'pos_orders', params.posOrderId);
-      await runTransaction(db, async (tx) => {
+  if (params.source === 'pos_addon' && params.posOrderId && !params.skipOrderProgressUpdate) {
+    const orderRef = doc(db, 'pos_orders', params.posOrderId);
+    parallelWrites.push(
+      runTransaction(db, async (tx) => {
         const snap = await tx.get(orderRef);
         if (!snap.exists()) return;
         const data = snap.data() as any;
@@ -855,53 +861,47 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
           lastRedeemedAt: nowIso,
           lastRedeemedBy: params.staffEmail,
         });
-      });
-    } catch {
-      // Non-blocking pos_orders progress sync
-    }
+      }).catch(() => {})
+    );
   }
 
-  // 4. If POS Add-On has an attached Travel Agent -> Mature Payable Commission + Commission Journal
   if (params.source === 'pos_addon' && params.agentId && commAmount > 0) {
     const payoutDocId = `pos_comm_${safeEntKey}`;
-    try {
-      const payoutRef = doc(db, 'payouts', payoutDocId);
-      const existingPayout = await getDoc(payoutRef);
-      if (!existingPayout.exists()) {
-        await setDoc(payoutRef, {
-          type: 'agent_commission',
-          source: 'pos_addon',
-          agentId: params.agentId,
-          agentName: params.agentName || 'Travel Agent',
-          bookingId: params.bookingId || params.posOrderRef || '',
-          posOrderId: params.posOrderId || '',
-          posOrderRef: params.posOrderRef || '',
-          bandCode: params.bandCode,
-          guestName: params.guestName,
-          itemName: params.itemName,
-          itemLabel: params.itemName,
-          divisionCode: divCode,
-          grossAmount: revAmount,
-          commissionPct: Number(params.commissionPct || 0),
-          amount: commAmount,
-          amountIDR: commAmount,
-          currency: 'IDR',
-          status: 'pending',
-          paymentMethod: 'Bank Transfer',
-          referenceNote: `POS Add-On ${params.posOrderRef || params.bandCode}: ${params.itemName}`,
-          notes: `On-Site POS Add-On (${params.posOrderRef || params.bandCode}): ${params.itemName} · ${Number(params.commissionPct || 0)}% Comm (Redeemed)`,
-          redeemedAt: nowIso,
-          redeemedBy: params.staffEmail,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch {
-      // Non-blocking payout record creation
-    }
-
-    try {
-      await postDoubleEntryJournal({
+    const payoutRef = doc(db, 'payouts', payoutDocId);
+    parallelWrites.push(
+      (async () => {
+        const existingPayout = await getDoc(payoutRef);
+        if (!existingPayout.exists()) {
+          await setDoc(payoutRef, {
+            type: 'agent_commission',
+            source: 'pos_addon',
+            agentId: params.agentId,
+            agentName: params.agentName || 'Travel Agent',
+            bookingId: params.bookingId || params.posOrderRef || '',
+            posOrderId: params.posOrderId || '',
+            posOrderRef: params.posOrderRef || '',
+            bandCode: params.bandCode,
+            guestName: params.guestName,
+            itemName: params.itemName,
+            itemLabel: params.itemName,
+            divisionCode: divCode,
+            grossAmount: revAmount,
+            commissionPct: Number(params.commissionPct || 0),
+            amount: commAmount,
+            amountIDR: commAmount,
+            currency: 'IDR',
+            status: 'pending',
+            paymentMethod: 'Bank Transfer',
+            referenceNote: `POS Add-On ${params.posOrderRef || params.bandCode}: ${params.itemName}`,
+            notes: `On-Site POS Add-On (${params.posOrderRef || params.bandCode}): ${params.itemName} · ${Number(params.commissionPct || 0)}% Comm (Redeemed)`,
+            redeemedAt: nowIso,
+            redeemedBy: params.staffEmail,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      })().catch(() => {}),
+      postDoubleEntryJournal({
         journalId: `jrn_pos_comm_${safeEntKey}`,
         journalDate: todayStr,
         sourceType: 'NFC_TAP',
@@ -925,13 +925,8 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
             memo: `Utang Komisi POS Add-On ${params.posOrderRef || params.bandCode}`,
           },
         ],
-      });
-    } catch {
-      // Non-blocking ERP commission journal
-    }
-
-    try {
-      await setDoc(doc(db, 'accounting_journals', `jv_pos_comm_${safeEntKey}`), {
+      }).catch(() => {}),
+      setDoc(doc(db, 'accounting_journals', `jv_pos_comm_${safeEntKey}`), {
         entryNo: `JV-COM-${safeEntKey.slice(-6).toUpperCase()}`,
         date: todayStr,
         reference: params.posOrderRef || params.bandCode,
@@ -960,11 +955,11 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
         ],
         createdBy: params.staffEmail,
         createdAt: serverTimestamp(),
-      });
-    } catch {
-      // Non-blocking enterprise commission journal
-    }
+      }).catch(() => {})
+    );
   }
+
+  await Promise.allSettled(parallelWrites);
 
   return { alreadyProcessed: false, recognizedIDR: revAmount, commissionIDR: commAmount };
 }

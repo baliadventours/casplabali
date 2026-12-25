@@ -546,7 +546,13 @@ async function resolveDataWithExisting(
   hasDotPaths = false
 ) {
   let existingData: Record<string, any> = {};
-  const needsExisting = hasDotPaths || JSON.stringify(incoming).includes(SENTINEL_KEY);
+  const serializedIncoming = JSON.stringify(incoming);
+  const needsExisting =
+    hasDotPaths ||
+    (serializedIncoming.includes(SENTINEL_KEY) &&
+      (serializedIncoming.includes('"increment"') ||
+        serializedIncoming.includes('"arrayUnion"') ||
+        serializedIncoming.includes('"arrayRemove"')));
 
   if (needsExisting) {
     try {
@@ -766,9 +772,7 @@ export function writeBatch(_db: any) {
       return this;
     },
     async commit() {
-      for (const op of ops) {
-        await op();
-      }
+      await Promise.all(ops.map((op) => op()));
     },
   };
 }

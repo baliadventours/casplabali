@@ -207,7 +207,7 @@ export default function MobileBandReader() {
     if (!isStationAuthorized) return;
 
     const unsubBands = onSnapshot(
-      query(collection(db, 'rfid_wristbands'), orderBy('updatedAt', 'desc'), limit(1200)),
+      query(collection(db, 'rfid_wristbands'), orderBy('updatedAt', 'desc'), limit(350)),
       (snap) => {
         setWristbands(
           snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as StoredWristbandDoc))
@@ -215,7 +215,7 @@ export default function MobileBandReader() {
       },
       () => {
         onSnapshot(
-          query(collection(db, 'rfid_wristbands'), limit(1200)),
+          query(collection(db, 'rfid_wristbands'), limit(350)),
           (snap) => {
             setWristbands(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as StoredWristbandDoc))
@@ -227,13 +227,13 @@ export default function MobileBandReader() {
     );
 
     const unsubBookings = onSnapshot(
-      query(collection(db, 'bookings'), orderBy('createdAt', 'desc'), limit(600)),
+      query(collection(db, 'bookings'), orderBy('createdAt', 'desc'), limit(250)),
       (snap) => {
         setBookings(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Booking)));
       },
       () => {
         onSnapshot(
-          query(collection(db, 'bookings'), limit(600)),
+          query(collection(db, 'bookings'), limit(250)),
           (snap) => {
             setBookings(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Booking)));
           },

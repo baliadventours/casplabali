@@ -282,97 +282,108 @@ export default function UnifiedCounterStation({
   // Live collections (use passed props when available, fallback to own subscriptions)
   const [ownWristbands, setOwnWristbands] = useState<StoredWristbandDoc[]>([]);
   const [ownBookings, setOwnBookings] = useState<Booking[]>([]);
-  const [products, setProducts] = useState<CategoryProductDoc[]>([]);
+  const [products, setProducts] = useState<CategoryProductDoc[]>(() => {
+    try {
+      const cached = localStorage.getItem('caspla_pos_products_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore cache read errors
+    }
+    return [];
+  });
   const [agents, setAgents] = useState<AgentDirectoryEntry[]>([]);
-  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingProducts, setLoadingProducts] = useState(() => products.length === 0);
 
+  const hasExternalWristbands = wristbandsProp !== undefined;
+  const hasExternalBookings = bookingsProp !== undefined;
   const wristbands = wristbandsProp ?? ownWristbands;
   const bookings = bookingsProp ?? ownBookings;
 
   useEffect(() => {
-    const unsubs: Array<() => void> = [];
+    if (hasExternalWristbands) return;
+    return onSnapshot(
+      query(collection(db, 'rfid_wristbands'), limit(350)),
+      (snap) => {
+        setOwnWristbands(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as StoredWristbandDoc))
+        );
+      },
+      () => {}
+    );
+  }, [hasExternalWristbands]);
 
-    if (!wristbandsProp) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'rfid_wristbands'), limit(800)),
-          (snap) => {
-            setOwnWristbands(
-              snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as StoredWristbandDoc))
-            );
-          },
-          () => {}
-        )
-      );
-    }
+  useEffect(() => {
+    if (hasExternalBookings) return;
+    return onSnapshot(
+      query(collection(db, 'bookings'), limit(250)),
+      (snap) => {
+        setOwnBookings(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Booking)));
+      },
+      () => {}
+    );
+  }, [hasExternalBookings]);
 
-    if (!bookingsProp) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'bookings'), limit(500)),
-          (snap) => {
-            setOwnBookings(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Booking)));
-          },
-          () => {}
-        )
-      );
-    }
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'category_products'), limit(300)),
-        (snap) => {
-          const list: CategoryProductDoc[] = snap.docs
-            .map((d) => {
-              const raw = d.data() as any;
-              const normCat: CategoryModuleKey =
-                raw.categoryKey === 'package'
-                  ? 'tour'
-                  : raw.categoryKey === 'watersport' ||
-                    raw.categoryKey === 'boat' ||
-                    raw.categoryKey === 'fnb'
-                  ? raw.categoryKey
-                  : 'tour';
-              return { id: d.id, ...raw, categoryKey: normCat } as CategoryProductDoc;
-            })
-            .filter((p) => p.isActive !== false);
-          setProducts(list);
-          setLoadingProducts(false);
-        },
-        () => setLoadingProducts(false)
-      )
+  useEffect(() => {
+    const unsubProducts = onSnapshot(
+      query(collection(db, 'category_products'), limit(300)),
+      (snap) => {
+        const list: CategoryProductDoc[] = snap.docs
+          .map((d) => {
+            const raw = d.data() as any;
+            const normCat: CategoryModuleKey =
+              raw.categoryKey === 'package'
+                ? 'tour'
+                : raw.categoryKey === 'watersport' ||
+                  raw.categoryKey === 'boat' ||
+                  raw.categoryKey === 'fnb'
+                ? raw.categoryKey
+                : 'tour';
+            return { id: d.id, ...raw, categoryKey: normCat } as CategoryProductDoc;
+          })
+          .filter((p) => p.isActive !== false);
+        setProducts(list);
+        setLoadingProducts(false);
+        try {
+          localStorage.setItem('caspla_pos_products_v1', JSON.stringify(list));
+        } catch {
+          // ignore storage quota errors
+        }
+      },
+      () => setLoadingProducts(false)
     );
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'agents'), limit(200)),
-        (snap) => {
-          setAgents(
-            snap.docs.map((d) => {
-              const raw = d.data() as any;
-              return {
-                id: d.id,
-                name: raw.name || raw.agencyName || raw.displayName || 'Travel Agent',
-                contractMode: raw.contractMode === 'net_rate' ? 'net_rate' : 'commission',
-                commissionRatePct: Number(raw.commissionRatePct ?? raw.commissionRate ?? 15),
-                commissionRate: Number(raw.commissionRate ?? raw.commissionRatePct ?? 15),
-                onSiteCommissionRatePct:
-                  raw.onSiteCommissionRatePct !== undefined
-                    ? Number(raw.onSiteCommissionRatePct)
-                    : Number(raw.commissionRatePct ?? raw.commissionRate ?? 15),
-                productContracts: raw.productContracts,
-              } as AgentDirectoryEntry;
-            })
-          );
-        },
-        () => {}
-      )
+    const unsubAgents = onSnapshot(
+      query(collection(db, 'agents'), limit(200)),
+      (snap) => {
+        setAgents(
+          snap.docs.map((d) => {
+            const raw = d.data() as any;
+            return {
+              id: d.id,
+              name: raw.name || raw.agencyName || raw.displayName || 'Travel Agent',
+              contractMode: raw.contractMode === 'net_rate' ? 'net_rate' : 'commission',
+              commissionRatePct: Number(raw.commissionRatePct ?? raw.commissionRate ?? 15),
+              commissionRate: Number(raw.commissionRate ?? raw.commissionRatePct ?? 15),
+              onSiteCommissionRatePct:
+                raw.onSiteCommissionRatePct !== undefined
+                  ? Number(raw.onSiteCommissionRatePct)
+                  : Number(raw.commissionRatePct ?? raw.commissionRate ?? 15),
+              productContracts: raw.productContracts,
+            } as AgentDirectoryEntry;
+          })
+        );
+      },
+      () => {}
     );
 
     return () => {
-      unsubs.forEach((u) => u());
+      unsubProducts();
+      unsubAgents();
     };
-  }, [wristbandsProp, bookingsProp]);
+  }, []);
 
   // =========================================================================
   // SHARED ONE-CLICK BAND SCAN STATE (PERSISTS ACROSS POS | TOP UP | REDEEM)
@@ -1158,13 +1169,41 @@ export default function UnifiedCounterStation({
   const isBandPoints = paymentTender === 'band_points';
   const bandPointsBalance = attachedBand ? getBandCoinBalance(attachedBand) : 0;
   const pointShortfall = Math.max(0, posTotals.totalPoints - bandPointsBalance);
+  const hasInsufficientPoints = Boolean(
+    attachedBand && isBandPoints && posTotals.totalPoints > 0 && pointShortfall > 0
+  );
+  const remainingBandPoints =
+    attachedBand && isBandPoints
+      ? Math.max(0, bandPointsBalance - posTotals.totalPoints)
+      : Number.POSITIVE_INFINITY;
   const canSubmitPos =
     !submittingPos &&
     cartLines.length > 0 &&
     Boolean(attachedBand) &&
-    (!isBandPoints || bandPointsBalance >= posTotals.totalPoints);
+    (!isBandPoints || (posTotals.totalPoints > 0 && bandPointsBalance >= posTotals.totalPoints));
 
   const adjustQty = (productId: string, delta: number) => {
+    if (delta > 0 && attachedBand && isBandPoints) {
+      const prod = products.find((p) => p.id === productId);
+      if (prod) {
+        const unitIdr = Number(prod.publishedPrice || 0);
+        const unitPts = Number(prod.pointPrice || idrToNfcCoins(unitIdr));
+        if (posTotals.totalPoints + unitPts > bandPointsBalance) {
+          const shortBy = posTotals.totalPoints + unitPts - bandPointsBalance;
+          playNfcBeep('err', true);
+          setFeedback({
+            type: 'error',
+            title: 'Insufficient Points — Cannot Add Item',
+            detail: `${prod.name} requires ${unitPts.toLocaleString()} Pts, but ${
+              attachedBand.guestName || 'Guest'
+            } only has ${Math.max(0, bandPointsBalance - posTotals.totalPoints).toLocaleString()} Pts left. Top up +${shortBy.toLocaleString()} Pts or switch to Cash / QRIS / Card.`,
+            ctaLabel: canUseTopUp ? `Top Up +${shortBy} Pts` : undefined,
+            ctaTab: canUseTopUp ? 'topup' : undefined,
+          });
+          return;
+        }
+      }
+    }
     setCart((prev) => {
       const nextQty = Math.max(0, (prev[productId] || 0) + delta);
       const next = { ...prev };
@@ -1187,10 +1226,13 @@ export default function UnifiedCounterStation({
       return;
     }
     if (isBandPoints && pointShortfall > 0) {
+      playNfcBeep('err', true);
+      setCart({});
+      setInstantRedeemManual(false);
       setFeedback({
         type: 'error',
-        title: `Short by ${pointShortfall.toLocaleString()} Pts`,
-        detail: 'Top up points or switch payment method to Cash / QRIS / Card.',
+        title: 'Transaction Cancelled Automatically — Insufficient Points',
+        detail: `Required ${posTotals.totalPoints.toLocaleString()} Pts, but band only has ${bandPointsBalance.toLocaleString()} Pts (short by ${pointShortfall.toLocaleString()} Pts). Order was cancelled.`,
         ctaLabel: canUseTopUp ? `Top Up +${pointShortfall} Pts` : undefined,
         ctaTab: canUseTopUp ? 'topup' : undefined,
       });
@@ -1246,11 +1288,31 @@ export default function UnifiedCounterStation({
       });
     } catch (err: any) {
       playNfcBeep('err', true);
-      setFeedback({
-        type: 'error',
-        title: 'Checkout failed',
-        detail: err?.message || 'Could not complete order.',
-      });
+      const isInsufficient =
+        err?.code === 'INSUFFICIENT_POINTS' ||
+        String(err?.message || '').includes('INSUFFICIENT_POINTS') ||
+        String(err?.message || '').toLowerCase().includes('insufficient band points');
+
+      if (isInsufficient) {
+        const reqPts = Number(err?.requiredPoints || posTotals.totalPoints || 0);
+        const availPts = Number(err?.availablePoints ?? bandPointsBalance ?? 0);
+        const deficit = Math.max(0, reqPts - availPts);
+        setCart({});
+        setInstantRedeemManual(false);
+        setFeedback({
+          type: 'error',
+          title: 'Transaction Cancelled Automatically — Insufficient Points',
+          detail: `Order needed ${reqPts.toLocaleString()} Pts, band only has ${availPts.toLocaleString()} Pts. Transaction was aborted cleanly.`,
+          ctaLabel: canUseTopUp && deficit > 0 ? `Top Up +${deficit} Pts` : undefined,
+          ctaTab: canUseTopUp && deficit > 0 ? 'topup' : undefined,
+        });
+      } else {
+        setFeedback({
+          type: 'error',
+          title: 'Checkout failed',
+          detail: err?.message || 'Could not complete order.',
+        });
+      }
     } finally {
       setSubmittingPos(false);
     }
@@ -1358,38 +1420,43 @@ export default function UnifiedCounterStation({
         operatorEmail: staffEmail,
       });
 
-      await addDoc(collection(db, 'rfid_logs'), {
-        uid: attachedBand.uid || '',
-        bandDocId: attachedBand.id,
-        bandBookingId,
-        bandCode,
-        bookingId: attachedBand.bookingId || refCode,
-        guestName: attachedBand.guestName || 'Guest',
-        action: `Counter Top-Up: +${parsedTopUpPoints.toLocaleString()} Pts via ${topUpPaymentMethod}`,
-        location: 'Counter Top-Up',
-        timestamp: nowIso,
-        amount: topUpAmountIdr,
-        points: parsedTopUpPoints,
-        status: 'success',
-        category: 'topup',
-        operatorEmail: staffEmail,
-      }).catch(() => {});
+      // Fire secondary logs & accounting journals in parallel background so Top-Up UI completes immediately
+      const debitCode = topUpPaymentMethod === 'Cash (IDR)' ? '1-00-01' : '1-00-02';
+      const debitName =
+        topUpPaymentMethod === 'Cash (IDR)'
+          ? 'Kas Operasional (Cash on Hand)'
+          : 'Bank BCA Operasional / QRIS / EDC';
 
-      await addDoc(collection(db, 'accounting_entries'), {
-        date: todayStr,
-        createdAt: nowIso,
-        type: 'LIABILITY',
-        category: 'NFC Wristband Deposit (Prepaid)',
-        description: `Band Top-Up Deposit +${parsedTopUpPoints.toLocaleString()} Pts (${bandCode} - ${attachedBand.guestName || 'Guest'}) via ${topUpPaymentMethod}`,
-        amount: topUpAmountIdr,
-        paymentMethod: topUpPaymentMethod,
-        bookingId: attachedBand.bookingId || '',
-        reference: refCode,
-        status: 'POSTED',
-      }).catch(() => {});
-
-      try {
-        await executeAtomicNfcTap({
+      void Promise.allSettled([
+        addDoc(collection(db, 'rfid_logs'), {
+          uid: attachedBand.uid || '',
+          bandDocId: attachedBand.id,
+          bandBookingId,
+          bandCode,
+          bookingId: attachedBand.bookingId || refCode,
+          guestName: attachedBand.guestName || 'Guest',
+          action: `Counter Top-Up: +${parsedTopUpPoints.toLocaleString()} Pts via ${topUpPaymentMethod}`,
+          location: 'Counter Top-Up',
+          timestamp: nowIso,
+          amount: topUpAmountIdr,
+          points: parsedTopUpPoints,
+          status: 'success',
+          category: 'topup',
+          operatorEmail: staffEmail,
+        }),
+        addDoc(collection(db, 'accounting_entries'), {
+          date: todayStr,
+          createdAt: nowIso,
+          type: 'LIABILITY',
+          category: 'NFC Wristband Deposit (Prepaid)',
+          description: `Band Top-Up Deposit +${parsedTopUpPoints.toLocaleString()} Pts (${bandCode} - ${attachedBand.guestName || 'Guest'}) via ${topUpPaymentMethod}`,
+          amount: topUpAmountIdr,
+          paymentMethod: topUpPaymentMethod,
+          bookingId: attachedBand.bookingId || '',
+          reference: refCode,
+          status: 'POSTED',
+        }),
+        executeAtomicNfcTap({
           idempotencyKey: `topup_${attachedBand.id}_${refCode}`,
           nfcUid: attachedBand.uid || bandCode,
           bandDocId: attachedBand.id,
@@ -1401,18 +1468,8 @@ export default function UnifiedCounterStation({
           amountIDR: topUpAmountIdr,
           deductBandBalanceInTransaction: false,
           staffName: staffEmail,
-        });
-      } catch {
-        // Non-blocking ERP sync
-      }
-
-      try {
-        const debitCode = topUpPaymentMethod === 'Cash (IDR)' ? '1-00-01' : '1-00-02';
-        const debitName =
-          topUpPaymentMethod === 'Cash (IDR)'
-            ? 'Kas Operasional (Cash on Hand)'
-            : 'Bank BCA Operasional / QRIS / EDC';
-        await setDoc(doc(db, 'accounting_journals', `jv_topup_${refCode}`), {
+        }),
+        setDoc(doc(db, 'accounting_journals', `jv_topup_${refCode}`), {
           entryNo: `JV-${refCode}`,
           date: todayStr,
           reference: refCode,
@@ -1441,10 +1498,8 @@ export default function UnifiedCounterStation({
           ],
           createdBy: staffEmail,
           createdAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-blocking enterprise journal sync
-      }
+        }),
+      ]);
 
       playNfcBeep('ok', true);
       setCashReceivedInput('');
@@ -1584,63 +1639,31 @@ export default function UnifiedCounterStation({
           ? Math.round(Number(item.allocatedRevenue || item.pointsPaid || 0))
           : 0;
 
-      await addDoc(collection(db, 'rfid_logs'), {
-        uid: attachedBand.uid,
-        bandBookingId,
-        bandCode,
-        bookingId: attachedBand.bookingId,
-        guestName: attachedBand.guestName,
-        action: `Redeemed (${activeCounterLabel}${item.source === 'pos_addon' ? ' Add-On' : ''}): ${item.label}`,
-        location: `${activeCounterLabel} Redeem Station`,
-        timestamp: nowIso,
-        amount: allocatedRevenue,
-        status: 'success',
-        category: item.categoryKey,
-        source: item.source,
-        ...(item.posOrderId ? { posOrderId: item.posOrderId } : {}),
-        operatorEmail: staffEmail,
-      }).catch(() => {});
-
       const hasRealBooking =
         Boolean(attachedBand.bookingId) && !attachedBand.bookingId.startsWith('WLK-');
-      if (item.source !== 'pos_addon' && hasRealBooking) {
-        const bookingUpdates: Record<string, any> = {
-          redeemedBands: arrayUnion(bandBookingId),
-          redeemedAt: nowIso,
-          redeemedBy: staffEmail,
-          updatedAt: serverTimestamp(),
-        };
-        if (item.kind === 'depart_boat') {
-          bookingUpdates.fastboatDepartStatus = 'redeemed';
-          bookingUpdates.fastboatDepartRedeemedAt = nowIso;
-        } else if (item.kind === 'return_boat') {
-          bookingUpdates.fastboatReturnStatus = 'redeemed';
-          bookingUpdates.fastboatReturnRedeemedAt = nowIso;
-        }
-        await updateDoc(doc(db, 'bookings', attachedBand.bookingId), bookingUpdates).catch(
-          () => {}
-        );
+      const divCode =
+        CATEGORY_MODULE_BY_KEY[item.categoryKey]?.divisionCode ||
+        resolveDivisionFromCategory(`${item.category} ${item.label}`);
 
-        await recognizeBookingRevenueOnRedeem(attachedBooking || attachedBand.bookingId, {
-          rfidUid: attachedBand.uid,
-          redeemedBy: staffEmail,
-          redeemedAt: nowIso,
-          redeemedItemName: item.label,
-          bandDocId: attachedBand.id,
+      // Fire secondary redemption logs, booking updates & revenue recognition in parallel background
+      const redeemBgTasks: Array<Promise<unknown>> = [
+        addDoc(collection(db, 'rfid_logs'), {
+          uid: attachedBand.uid,
           bandBookingId,
-          bandSuffix: attachedBand.bandSuffix,
           bandCode,
-          slotIndex: attachedBand.slotIndex,
-          slotLabel: attachedBand.slotLabel,
-          guestType: attachedBand.guestType,
-        }).catch(() => {});
-      }
-
-      try {
-        const divCode =
-          CATEGORY_MODULE_BY_KEY[item.categoryKey]?.divisionCode ||
-          resolveDivisionFromCategory(`${item.category} ${item.label}`);
-        await recognizeItemRedemptionFinalRevenue({
+          bookingId: attachedBand.bookingId,
+          guestName: attachedBand.guestName,
+          action: `Redeemed (${activeCounterLabel}${item.source === 'pos_addon' ? ' Add-On' : ''}): ${item.label}`,
+          location: `${activeCounterLabel} Redeem Station`,
+          timestamp: nowIso,
+          amount: allocatedRevenue,
+          status: 'success',
+          category: item.categoryKey,
+          source: item.source,
+          ...(item.posOrderId ? { posOrderId: item.posOrderId } : {}),
+          operatorEmail: staffEmail,
+        }),
+        recognizeItemRedemptionFinalRevenue({
           bandDocId: attachedBand.id,
           bandUid: attachedBand.uid || bandCode,
           bandCode,
@@ -1660,10 +1683,42 @@ export default function UnifiedCounterStation({
           commissionPct: item.commissionPct,
           allocatedCommissionIDR: item.allocatedCommissionIDR,
           staffEmail,
-        });
-      } catch {
-        // Non-blocking accounting sync
+        }),
+      ];
+
+      if (item.source !== 'pos_addon' && hasRealBooking) {
+        const bookingUpdates: Record<string, any> = {
+          redeemedBands: arrayUnion(bandBookingId),
+          redeemedAt: nowIso,
+          redeemedBy: staffEmail,
+          updatedAt: serverTimestamp(),
+        };
+        if (item.kind === 'depart_boat') {
+          bookingUpdates.fastboatDepartStatus = 'redeemed';
+          bookingUpdates.fastboatDepartRedeemedAt = nowIso;
+        } else if (item.kind === 'return_boat') {
+          bookingUpdates.fastboatReturnStatus = 'redeemed';
+          bookingUpdates.fastboatReturnRedeemedAt = nowIso;
+        }
+        redeemBgTasks.push(
+          updateDoc(doc(db, 'bookings', attachedBand.bookingId), bookingUpdates),
+          recognizeBookingRevenueOnRedeem(attachedBooking || attachedBand.bookingId, {
+            rfidUid: attachedBand.uid,
+            redeemedBy: staffEmail,
+            redeemedAt: nowIso,
+            redeemedItemName: item.label,
+            bandDocId: attachedBand.id,
+            bandBookingId,
+            bandSuffix: attachedBand.bandSuffix,
+            bandCode,
+            slotIndex: attachedBand.slotIndex,
+            slotLabel: attachedBand.slotLabel,
+            guestType: attachedBand.guestType,
+          })
+        );
       }
+
+      void Promise.allSettled(redeemBgTasks);
 
       playNfcBeep('ok', true);
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -2159,17 +2214,15 @@ export default function UnifiedCounterStation({
                     No products found in this category.
                   </div>
                 ) : (
-                  <div
-                    className={`grid grid-cols-2 md:grid-cols-3 ${
-                      sidebarCollapsed ? 'lg:grid-cols-4' : 'xl:grid-cols-4'
-                    } gap-2.5`}
-                  >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     {visibleProducts.map((prod) => {
                       const qty = cart[prod.id] || 0;
                       const iconKey = resolveItemIconKey(prod.iconKey, prod.name, prod.categoryKey);
                       const publishedPrice = Number(prod.publishedPrice || 0);
                       const pts = Number(prod.pointPrice || idrToNfcCoins(publishedPrice));
                       const modMeta = CATEGORY_MODULE_BY_KEY[prod.categoryKey];
+                      const cannotAffordMore =
+                        Boolean(attachedBand) && isBandPoints && remainingBandPoints < pts;
 
                       return (
                         <div
@@ -2177,36 +2230,38 @@ export default function UnifiedCounterStation({
                           onClick={() => {
                             if (qty === 0) adjustQty(prod.id, 1);
                           }}
-                          className={`group bg-white rounded-2xl border p-3 flex flex-col justify-between gap-2.5 transition-all min-w-0 ${
+                          className={`group bg-white rounded-2xl border p-3.5 flex flex-col justify-between gap-3 transition-all min-w-0 ${
                             qty > 0
                               ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20 shadow-xs'
+                              : cannotAffordMore
+                              ? 'border-[#E2E8F0] opacity-70 cursor-not-allowed'
                               : 'border-[#E2E8F0] hover:border-[#0F766E]/50 hover:shadow-xs cursor-pointer'
                           }`}
                         >
-                          <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="flex items-start gap-3 min-w-0">
                             <div
-                              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${CATEGORY_ICON_BG[prod.categoryKey]}`}
+                              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${CATEGORY_ICON_BG[prod.categoryKey]}`}
                             >
                               <ItemDomainIcon
                                 iconKey={iconKey}
                                 reiconName={prod.reiconName}
                                 customIconSvg={prod.customIconSvg}
-                                className="w-4 h-4"
+                                className="w-5 h-5"
                               />
                             </div>
                             <div className="min-w-0 flex-1">
                               <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate block font-mono">
                                 {modMeta.label} · {prod.sku}
                               </span>
-                              <h3 className="text-[13px] font-bold text-[#0F172A] leading-snug mt-0.5 line-clamp-2">
+                              <h3 className="text-sm font-bold text-[#0F172A] leading-snug mt-0.5 line-clamp-2">
                                 {prod.name}
                               </h3>
                             </div>
                           </div>
 
-                          <div className="pt-2 border-t border-[#F1F5F9] flex items-end justify-between gap-1.5 min-w-0">
+                          <div className="pt-2.5 border-t border-[#F1F5F9] flex items-end justify-between gap-2 min-w-0">
                             <div className="tabular-nums min-w-0">
-                              <div className="text-sm font-bold text-[#0F766E] leading-tight truncate">
+                              <div className="text-[15px] font-bold text-[#0F766E] leading-tight truncate">
                                 {pts.toLocaleString()} Pts
                               </div>
                               <div className="text-[11px] text-[#64748B] mt-0.5 truncate">
@@ -2217,38 +2272,50 @@ export default function UnifiedCounterStation({
                             {qty === 0 ? (
                               <button
                                 type="button"
+                                disabled={cannotAffordMore}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   adjustQty(prod.id, 1);
                                 }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors shrink-0 ${
+                                  cannotAffordMore
+                                    ? 'bg-red-50 text-red-600 border border-red-200 cursor-not-allowed'
+                                    : 'bg-[#0F766E] hover:bg-[#115E59] text-white cursor-pointer'
+                                }`}
                               >
-                                <Plus className="w-3 h-3" />
-                                <span>Add</span>
+                                {cannotAffordMore ? (
+                                  <span>Low Pts</span>
+                                ) : (
+                                  <>
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>Add</span>
+                                  </>
+                                )}
                               </button>
                             ) : (
                               <div
                                 onClick={(e) => e.stopPropagation()}
-                                className="inline-flex items-center gap-0.5 bg-[#F1F5F9] rounded-xl p-0.5 shrink-0"
+                                className="inline-flex items-center gap-1 bg-[#F1F5F9] rounded-xl p-1 shrink-0"
                               >
                                 <button
                                   type="button"
                                   onClick={() => adjustQty(prod.id, -1)}
-                                  className="w-6 h-6 rounded-lg bg-white border border-[#E2E8F0] flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  className="w-7 h-7 rounded-lg bg-white border border-[#E2E8F0] flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer"
                                   aria-label="Decrease quantity"
                                 >
-                                  <Minus className="w-3 h-3" />
+                                  <Minus className="w-3.5 h-3.5" />
                                 </button>
-                                <span className="w-5 text-center text-xs font-bold text-[#0F172A] tabular-nums">
+                                <span className="w-6 text-center text-xs font-bold text-[#0F172A] tabular-nums">
                                   {qty}
                                 </span>
                                 <button
                                   type="button"
+                                  disabled={cannotAffordMore}
                                   onClick={() => adjustQty(prod.id, 1)}
-                                  className="w-6 h-6 rounded-lg bg-[#0F766E] text-white flex items-center justify-center hover:bg-[#115E59] cursor-pointer"
+                                  className="w-7 h-7 rounded-lg bg-[#0F766E] text-white flex items-center justify-center hover:bg-[#115E59] cursor-pointer disabled:bg-slate-300 disabled:cursor-not-allowed"
                                   aria-label="Increase quantity"
                                 >
-                                  <Plus className="w-3 h-3" />
+                                  <Plus className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             )}
@@ -2820,23 +2887,40 @@ export default function UnifiedCounterStation({
                   })}
                 </div>
 
-                {attachedBand && isBandPoints && pointShortfall > 0 && posTotals.totalPoints > 0 && (
-                  <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900">
-                    <span className="tabular-nums">
-                      Need <strong>{pointShortfall.toLocaleString()} Pts</strong> more
-                    </span>
-                    {canUseTopUp && (
+                {hasInsufficientPoints && (
+                  <div className="mt-2 p-2.5 rounded-xl bg-red-50 border border-red-200 space-y-2 text-xs text-red-900">
+                    <div className="flex items-center justify-between gap-2 tabular-nums">
+                      <span className="font-bold">
+                        Insufficient Points (Short {pointShortfall.toLocaleString()} Pts)
+                      </span>
+                      <span className="text-[11px] font-semibold text-red-700">
+                        Bal: {bandPointsBalance.toLocaleString()} Pts
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
-                          setTopUpPointsInput(String(pointShortfall));
-                          setActiveTab('topup');
+                          setCart({});
+                          setInstantRedeemManual(false);
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-bold cursor-pointer shrink-0"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-red-300 hover:bg-red-100 text-red-700 font-bold text-[11px] cursor-pointer"
                       >
-                        Top Up
+                        Cancel Order
                       </button>
-                    )}
+                      {canUseTopUp && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTopUpPointsInput(String(pointShortfall));
+                            setActiveTab('topup');
+                          }}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Top Up +{pointShortfall.toLocaleString()} Pts
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -2853,6 +2937,8 @@ export default function UnifiedCounterStation({
                     {cartLines.map(({ product, qty }) => {
                       const unitPrice = Number(product.publishedPrice || 0);
                       const unitPts = Number(product.pointPrice || idrToNfcCoins(unitPrice));
+                      const canIncrementLine =
+                        !attachedBand || !isBandPoints || remainingBandPoints >= unitPts;
                       return (
                         <div
                           key={product.id}
@@ -2879,8 +2965,9 @@ export default function UnifiedCounterStation({
                             <span className="w-5 text-center font-bold tabular-nums">{qty}</span>
                             <button
                               type="button"
+                              disabled={!canIncrementLine}
                               onClick={() => adjustQty(product.id, 1)}
-                              className="w-6 h-6 rounded-md bg-[#0F766E] text-white flex items-center justify-center cursor-pointer"
+                              className="w-6 h-6 rounded-md bg-[#0F766E] text-white flex items-center justify-center cursor-pointer disabled:bg-slate-300 disabled:cursor-not-allowed"
                             >
                               <Plus className="w-3 h-3" />
                             </button>
@@ -2926,7 +3013,11 @@ export default function UnifiedCounterStation({
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#64748B]">Total</span>
                   <div className="text-right tabular-nums">
-                    <div className="text-xl font-bold text-[#0F766E] leading-tight">
+                    <div
+                      className={`text-xl font-bold leading-tight ${
+                        hasInsufficientPoints ? 'text-red-600' : 'text-[#0F766E]'
+                      }`}
+                    >
                       {isBandPoints
                         ? `${posTotals.totalPoints.toLocaleString()} Pts`
                         : formatIDR(posTotals.totalIdr)}
@@ -2942,7 +3033,11 @@ export default function UnifiedCounterStation({
                 <button
                   type="submit"
                   disabled={!canSubmitPos}
-                  className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                  className={`w-full py-3 rounded-xl text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
+                    hasInsufficientPoints
+                      ? 'bg-red-600 opacity-90 cursor-not-allowed'
+                      : 'bg-[#0F766E] hover:bg-[#115E59] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                  }`}
                 >
                   {submittingPos ? (
                     <>
@@ -2953,6 +3048,11 @@ export default function UnifiedCounterStation({
                     <>
                       <ScanLine className="w-4 h-4" />
                       <span>Scan Band Above to Checkout</span>
+                    </>
+                  ) : hasInsufficientPoints ? (
+                    <>
+                      <X className="w-4 h-4" />
+                      <span>Insufficient Points — Cannot Proceed</span>
                     </>
                   ) : instantRedeem ? (
                     <>
