@@ -40,6 +40,7 @@ interface PosTransactionsAndReportProps {
   companyName?: string;
   stationDefaultLabel?: string;
   canViewAllStaff?: boolean;
+  enableCashDrawer?: boolean;
   categoryFilter?: CategoryModuleKey | null;
   roleLabel?: string;
   onSelectBandCode?: (bandCode: string) => void;
@@ -98,6 +99,7 @@ export default function PosTransactionsAndReport({
   companyName = 'Caspla Bali Group',
   stationDefaultLabel = 'Main Counter POS',
   canViewAllStaff = false,
+  enableCashDrawer = true,
   categoryFilter = null,
   roleLabel,
   onSelectBandCode,
@@ -106,7 +108,9 @@ export default function PosTransactionsAndReport({
   const [nfcTxs, setNfcTxs] = useState<any[]>([]);
   const [rfidLogs, setRfidLogs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [reportSubTab, setReportSubTab] = useState<'shift' | 'period'>('shift');
+  const [reportSubTab, setReportSubTab] = useState<'shift' | 'period'>(
+    enableCashDrawer ? 'shift' : 'period'
+  );
 
   const [datePreset, setDatePreset] = useState<DatePreset>('today');
   const [customFrom, setCustomFrom] = useState(todayLocalYmd());
@@ -120,6 +124,12 @@ export default function PosTransactionsAndReport({
   useEffect(() => {
     setDivisionOnly(Boolean(categoryFilter));
   }, [categoryFilter]);
+
+  useEffect(() => {
+    if (!enableCashDrawer && reportSubTab === 'shift') {
+      setReportSubTab('period');
+    }
+  }, [enableCashDrawer, reportSubTab]);
 
   useEffect(() => {
     let loaded = 0;
@@ -315,7 +325,7 @@ export default function PosTransactionsAndReport({
           (activeCatUpper === 'TOUR' && (eCat === 'PACKAGE' || eLoc.includes('tour') || /tour|island|kelingking|diamond|broken|angel/.test(eSum)));
         if (!matchesCat) return false;
       }
-      if (mode === 'stats' && e.type !== 'REDEEM') return false;
+      if ((mode === 'stats' || !enableCashDrawer) && e.type !== 'REDEEM') return false;
       if (mode === 'transactions' && typeFilter !== 'ALL' && e.type !== typeFilter) return false;
       if (q) {
         return (
@@ -328,7 +338,7 @@ export default function PosTransactionsAndReport({
       }
       return true;
     });
-  }, [allEntries, dateBounds, staffScope, staffEmail, divisionOnly, categoryFilter, mode, typeFilter, searchTerm]);
+  }, [allEntries, dateBounds, staffScope, staffEmail, divisionOnly, categoryFilter, enableCashDrawer, mode, typeFilter, searchTerm]);
 
   const redeemStats = useMemo(() => {
     const redeemEntries = filteredEntries.filter((e) => e.type === 'REDEEM');
@@ -496,8 +506,8 @@ export default function PosTransactionsAndReport({
 
   return (
     <div className="space-y-4">
-      {/* Report Mode Sub-Navigation: Shift Open/Close Z-Report vs Period Summary */}
-      {mode === 'report' && (
+      {/* Report Mode Sub-Navigation: Shift Open/Close Z-Report (Counter & F&B only) */}
+      {mode === 'report' && enableCashDrawer && (
         <div className="inline-flex items-center p-1 rounded-xl bg-white border border-[#E2E8F0]">
           <button
             type="button"
@@ -524,7 +534,7 @@ export default function PosTransactionsAndReport({
         </div>
       )}
 
-      {mode === 'report' && reportSubTab === 'shift' ? (
+      {mode === 'report' && enableCashDrawer && reportSubTab === 'shift' ? (
         <PosShiftZReport
           staffEmail={staffEmail}
           staffDisplayName={staffDisplayName}
@@ -543,7 +553,9 @@ export default function PosTransactionsAndReport({
               {mode === 'stats'
                 ? `Redeem Stats${roleLabel ? ` · ${roleLabel}` : ''}`
                 : mode === 'report'
-                ? 'Staff Shift Report'
+                ? enableCashDrawer
+                  ? 'Staff Shift Report'
+                  : `${roleLabel || 'Station'} Report`
                 : `History${roleLabel ? ` · ${roleLabel}` : ''}`}
             </h2>
             <p className="text-xs text-[#64748B]">
@@ -554,7 +566,9 @@ export default function PosTransactionsAndReport({
                     redeemStats.uniqueGuests === 1 ? '' : 's'
                   } · ${dateBounds.label}`
                 : mode === 'report'
-                ? `Cash handover, POS sales, top-ups & redemptions · ${dateBounds.label}`
+                ? enableCashDrawer
+                  ? `Cash handover, POS sales, top-ups & redemptions · ${dateBounds.label}`
+                  : `Redemption summary & exportable log · ${dateBounds.label}`
                 : `${filteredEntries.length} recorded event${
                     filteredEntries.length === 1 ? '' : 's'
                   } · ${dateBounds.label}`}
@@ -867,8 +881,8 @@ export default function PosTransactionsAndReport({
         </>
       )}
 
-      {/* REPORT KPIs & BREAKDOWNS */}
-      {mode === 'report' && (
+      {/* REPORT KPIs & BREAKDOWNS (Monetary cards only on Counter & F&B) */}
+      {mode === 'report' && enableCashDrawer && (
         <>
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
             <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
@@ -988,6 +1002,52 @@ export default function PosTransactionsAndReport({
             </div>
           </div>
         </>
+      )}
+
+      {/* REDEEM-ONLY STATION REPORT SUMMARY (Water Sport / Tour / Boat — no cash drawer) */}
+      {mode === 'report' && !enableCashDrawer && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+              <span>Total Redeemed</span>
+              <ScanLine className="w-4 h-4 text-[#0F766E]" />
+            </div>
+            <div className="text-2xl font-bold text-[#0F766E] mt-2 tabular-nums">
+              {reportSummary.redeemCount.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-[#64748B] mt-0.5">
+              Completed scans in selected period
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+              <span>Unique Guests</span>
+              <Users className="w-4 h-4 text-[#0F766E]" />
+            </div>
+            <div className="text-2xl font-bold text-[#0F172A] mt-2 tabular-nums">
+              {redeemStats.uniqueGuests.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-[#64748B] mt-0.5">
+              Distinct wristbands served
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+              <span>Top Activity / Leg</span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            </div>
+            <div className="text-base font-bold text-[#0F172A] mt-2 truncate">
+              {redeemStats.topItems[0]?.label || '—'}
+            </div>
+            <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+              {redeemStats.topItems[0]
+                ? `${redeemStats.topItems[0].count.toLocaleString()} scans`
+                : 'No activity yet'}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* UNIFIED LEDGER TABLE */}

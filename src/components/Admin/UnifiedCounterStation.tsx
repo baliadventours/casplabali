@@ -3544,6 +3544,7 @@ export default function UnifiedCounterStation({
                   staffDisplayName={currentUserProfile?.displayName || undefined}
                   stationDefaultLabel={stationMeta.title}
                   canViewAllStaff={canViewAllStaffReports}
+                  enableCashDrawer={!isRedeemOnly}
                   categoryFilter={activeCounterFilter}
                   roleLabel={stationMeta.title}
                   onSelectBandCode={(code) => {
