@@ -23,6 +23,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Copy,
   CreditCard,
@@ -314,6 +315,7 @@ export default function AgentPortal() {
   const [txFilter, setTxFilter] = useState<'all' | 'bookings' | 'onsite' | 'payouts'>('all');
   const [invoiceSubTab, setInvoiceSubTab] = useState<'invoices' | 'payment-history'>('invoices');
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | 'unpaid' | 'paid'>('all');
+  const [overviewFeedTab, setOverviewFeedTab] = useState<'active' | 'invoices' | 'all'>('active');
 
   // New Booking Form State (multi-product cart; Guest Name is the only required field)
   const [bookingProductSearch, setBookingProductSearch] = useState('');
@@ -1499,10 +1501,10 @@ export default function AgentPortal() {
 
   if (authLoading || !user) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="bg-white border border-[#E2E8F0] rounded-2xl p-8 max-w-sm w-full text-center space-y-3">
-          <Loader2 className="w-7 h-7 animate-spin text-[#0F766E] mx-auto" />
-          <p className="text-sm font-semibold text-[#0F172A]">Loading Agent Partner Portal...</p>
+      <div className="min-h-screen bg-[#F4F3EE] flex items-center justify-center p-6">
+        <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-8 max-w-sm w-full text-center space-y-3">
+          <Loader2 className="w-7 h-7 animate-spin text-[#008C76] mx-auto" />
+          <p className="text-sm font-semibold text-[#181816]">Loading Agent Partner Portal...</p>
         </div>
       </div>
     );
@@ -1510,27 +1512,27 @@ export default function AgentPortal() {
 
   if (!canAccessPortal) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="bg-white border border-[#E2E8F0] rounded-2xl p-8 max-w-md w-full text-center space-y-4">
+      <div className="min-h-screen bg-[#F4F3EE] flex items-center justify-center p-6">
+        <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-8 max-w-md w-full text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
             <AlertCircle className="w-6 h-6" />
           </div>
-          <h1 className="text-lg font-bold text-[#0F172A]">Agent Partner Access Required</h1>
-          <p className="text-sm text-[#64748B]">
+          <h1 className="text-lg font-bold text-[#181816]">Agent Partner Access Required</h1>
+          <p className="text-sm text-[#6E6C64]">
             Your account ({user.email}) is currently assigned as{' '}
             <strong>{getRoleDisplayLabel(profile?.role, user.email)}</strong>. Please contact Caspla Reservations to link your Travel Agent partner contract.
           </p>
           <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-2">
             <Link
               to="/"
-              className="px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-semibold"
+              className="px-4 py-2.5 rounded-xl bg-[#181816] hover:bg-[#2A2A27] text-white text-sm font-semibold"
             >
               Back to Sign In
             </Link>
             <button
               type="button"
               onClick={handleSignOut}
-              className="px-4 py-2.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold cursor-pointer"
+              className="px-4 py-2.5 rounded-xl border border-[#E9E7E0] bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold cursor-pointer"
             >
               Sign Out
             </button>
@@ -1567,21 +1569,21 @@ export default function AgentPortal() {
   const brandName = settings?.siteName || 'Caspla Bali Group';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex">
-      {/* Desktop Sidebar (248px) */}
-      <aside className="hidden lg:flex lg:w-[252px] lg:shrink-0 bg-white border-r border-[#E2E8F0] flex-col justify-between sticky top-0 h-screen">
+    <div className="min-h-screen bg-[#F4F3EE] text-[#181816] flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:w-[264px] lg:shrink-0 bg-white border-r border-[#EAE8E1] flex-col justify-between sticky top-0 h-screen">
         <div className="p-5 space-y-6 overflow-y-auto">
           {/* Brand + Agency Identity */}
-          <div className="space-y-3 pb-4 border-b border-[#F1F5F9]">
-            <div className="text-base font-bold tracking-tight text-[#0F172A] truncate">
+          <div className="space-y-2 pb-4 border-b border-[#EAE8E1]">
+            <div className="text-[19px] font-extrabold tracking-[-0.025em] text-[#181816] truncate">
               {brandName}
             </div>
             {agentProfile && (
               <div className="space-y-0.5">
-                <div className="text-xs font-semibold text-[#0F766E] truncate">
+                <div className="text-[14px] font-bold text-[#00A88F] truncate">
                   {agentProfile.companyName}
                 </div>
-                <div className="text-[11px] text-[#64748B] tabular-nums">
+                <div className="text-[12px] font-medium text-[#6E6C64] tabular-nums">
                   {agentProfile.code} ·{' '}
                   {agentProfile.contractMode === 'net_rate'
                     ? 'Net Rate Contract'
@@ -1601,18 +1603,26 @@ export default function AgentPortal() {
                   key={item.id}
                   type="button"
                   onClick={() => selectTab(item.id)}
-                  className={`w-full min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-full text-[13.5px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
-                      : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F8FAFC] border border-transparent'
+                      ? 'bg-[#EFECE6] text-[#181816] font-bold'
+                      : 'text-[#6E6C64] hover:text-[#181816] hover:bg-[#F4F3EE] font-semibold'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon
+                      className={`w-[18px] h-[18px] shrink-0 ${
+                        isActive ? 'stroke-[2.2]' : 'stroke-[1.75]'
+                      }`}
+                    />
                     <span className="truncate">{item.label}</span>
                   </span>
                   {item.count !== undefined && item.count > 0 && (
-                    <span className="text-[11px] font-bold tabular-nums text-[#0F766E]">
+                    <span
+                      className={`text-xs font-bold tabular-nums ${
+                        isActive ? 'text-[#00A88F]' : 'text-[#6E6C64]'
+                      }`}
+                    >
                       {item.count}
                     </span>
                   )}
@@ -1623,22 +1633,22 @@ export default function AgentPortal() {
         </div>
 
         {/* Sidebar Footer */}
-        <div className="p-4 border-t border-[#E2E8F0] space-y-2">
+        <div className="p-4 border-t border-[#EAE8E1] space-y-2">
           {isManagerOrBoss(effectiveRole, user.email) && (
             <Link
               to="/admin"
-              className="w-full min-h-[38px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-xs font-semibold text-[#0F172A] flex items-center justify-center gap-2 transition-colors"
+              className="w-full min-h-[42px] px-3.5 rounded-full border border-[#E2DFD6] bg-[#F4F3EE] hover:bg-[#EFECE6] text-[13px] font-bold text-[#181816] flex items-center justify-center gap-2 transition-colors"
             >
-              <Building2 className="w-3.5 h-3.5 text-[#0F766E]" />
+              <Building2 className="w-4 h-4 text-[#00A88F]" />
               <span>Admin Console</span>
             </Link>
           )}
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-[#64748B] hover:text-red-700 hover:bg-red-50 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-[42px] px-3.5 rounded-full text-[13px] font-semibold text-[#6E6C64] hover:text-red-700 hover:bg-red-50 flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-4 h-4" />
             <span>Sign Out</span>
           </button>
         </div>
@@ -1647,20 +1657,20 @@ export default function AgentPortal() {
       {/* Mobile All Menus Drawer */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] lg:hidden flex"
+          className="fixed inset-0 z-50 bg-[#181816]/40 backdrop-blur-[2px] lg:hidden flex"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
-            className="w-[290px] max-w-[85vw] bg-white h-full flex flex-col justify-between p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl"
+            className="w-[300px] max-w-[85vw] bg-[#F4F3EE] h-full flex flex-col justify-between p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="space-y-5 overflow-y-auto">
-              <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
+              <div className="flex items-center justify-between pb-3.5 border-b border-[#E2DFD6]">
                 <div className="min-w-0">
-                  <div className="text-sm font-bold text-[#0F172A] truncate">
+                  <div className="text-[17px] font-extrabold text-[#181816] truncate tracking-[-0.02em]">
                     {agentProfile?.companyName || brandName}
                   </div>
-                  <div className="text-[11px] text-[#0F766E] font-semibold">
+                  <div className="text-[12.5px] text-[#00A88F] font-bold">
                     {agentProfile?.code ? `${agentProfile.code} · ` : ''}
                     {agentProfile?.contractMode === 'net_rate'
                       ? 'Net Rate Contract'
@@ -1670,7 +1680,7 @@ export default function AgentPortal() {
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="min-h-[44px] min-w-[44px] -mr-2 rounded-xl text-slate-500 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] -mr-2 rounded-full text-[#6E6C64] hover:bg-[#EFECE6] flex items-center justify-center cursor-pointer"
                   aria-label="Close navigation"
                 >
                   <X className="w-5 h-5" />
@@ -1685,18 +1695,22 @@ export default function AgentPortal() {
                       key={item.id}
                       type="button"
                       onClick={() => selectTab(item.id)}
-                      className={`w-full min-h-[44px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      className={`w-full min-h-[46px] px-4 rounded-full text-[14px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                         isActive
-                          ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
-                          : 'text-[#475569] hover:bg-[#F8FAFC] border border-transparent'
+                          ? 'bg-[#181816] text-white font-bold'
+                          : 'text-[#181816] hover:bg-[#EFECE6] font-semibold'
                       }`}
                     >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="w-4 h-4 shrink-0" />
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Icon className="w-[19px] h-[19px] shrink-0" />
                         <span className="truncate">{item.label}</span>
                       </span>
                       {item.count !== undefined && item.count > 0 && (
-                        <span className="text-[11px] font-bold tabular-nums text-[#0F766E]">
+                        <span
+                          className={`text-xs font-bold tabular-nums ${
+                            isActive ? 'text-[#5EEAD4]' : 'text-[#00A88F]'
+                          }`}
+                        >
                           {item.count}
                         </span>
                       )}
@@ -1705,21 +1719,21 @@ export default function AgentPortal() {
                 })}
               </nav>
             </div>
-            <div className="pt-3 border-t border-[#E2E8F0] space-y-2">
+            <div className="pt-3 border-t border-[#E2DFD6] space-y-2">
               {isManagerOrBoss(effectiveRole, user.email) && (
                 <Link
                   to="/admin"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-xs font-semibold text-[#0F172A] flex items-center justify-center gap-2 transition-colors"
+                  className="w-full min-h-[46px] px-4 rounded-full border border-[#E2DFD6] bg-white hover:bg-[#EFECE6] text-[13.5px] font-bold text-[#181816] flex items-center justify-center gap-2 transition-colors"
                 >
-                  <Building2 className="w-4 h-4 text-[#0F766E]" />
+                  <Building2 className="w-4 h-4 text-[#00A88F]" />
                   <span>Admin Console</span>
                 </Link>
               )}
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="w-full min-h-[44px] rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[46px] rounded-full border border-red-200 bg-red-50 text-red-700 text-[13.5px] font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
                 <span>Sign Out</span>
@@ -1731,26 +1745,24 @@ export default function AgentPortal() {
 
       {/* Main Content Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Compact title on mobile, breadcrumb on sm+, 1 primary CTA on right */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        {/* Top Bar matching reference: hamburger on mobile left, bold title, outlined + Book pill on right */}
+        <header className="sticky top-0 z-30 bg-[#F4F3EE]/92 backdrop-blur-md border-b border-[#EAE8E1] px-4 sm:px-6 lg:px-8 h-[60px] sm:h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open menu"
+              className="lg:hidden min-w-[40px] min-h-[40px] -ml-1.5 rounded-full text-[#181816] hover:bg-[#EFECE6] flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <Menu className="w-[22px] h-[22px] stroke-[2]" />
+            </button>
             <div className="min-w-0">
-              <div className="hidden sm:block text-xs text-[#64748B] truncate">
-                Agent Portal / <span className="text-[#0F172A] font-semibold">{activeNavTitle}</span>
+              <div className="hidden sm:block text-xs font-medium text-[#6E6C64] truncate">
+                Agent Portal / <span className="text-[#181816] font-semibold">{activeNavTitle}</span>
               </div>
-              <h1 className="text-[15px] sm:text-lg font-bold text-[#0F172A] tracking-tight truncate">
-                {activeTab === 'overview' && agentProfile?.companyName
-                  ? agentProfile.companyName
-                  : activeNavTitle}
+              <h1 className="text-[20px] sm:text-[21px] font-extrabold text-[#181816] tracking-[-0.025em] truncate leading-tight">
+                {activeTab === 'overview' ? 'Today' : activeNavTitle}
               </h1>
-              {activeTab === 'overview' && agentProfile && (
-                <div className="sm:hidden text-[11px] font-medium text-[#0F766E] truncate tabular-nums">
-                  {agentProfile.code} ·{' '}
-                  {agentProfile.contractMode === 'net_rate'
-                    ? 'Net Rate'
-                    : `${agentProfile.commissionRatePct}% Comm.`}
-                </div>
-              )}
             </div>
           </div>
 
@@ -1759,10 +1771,10 @@ export default function AgentPortal() {
               <button
                 type="button"
                 onClick={() => selectTab('new-booking')}
-                className="min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] px-4 rounded-full bg-white hover:bg-[#EFECE6] border border-[#E2DFD6] shadow-[0_1px_3px_rgba(24,24,22,0.04)] text-[#181816] text-[13.5px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Plus className="w-4 h-4" />
-                <span>New Booking</span>
+                <Plus className="w-4 h-4 stroke-[2.25]" />
+                <span>Book</span>
               </button>
             )}
           </div>
@@ -1805,279 +1817,389 @@ export default function AgentPortal() {
           }`}
         >
           {/* =============================================================== */}
-          {/* TAB 1: OVERVIEW                                                 */}
+          {/* TAB 1: OVERVIEW (WARM STONE BENTO + WORKSPACE + ACTIVITY FEED)  */}
           {/* =============================================================== */}
-          {activeTab === 'overview' && (
-            <div className="space-y-4 sm:space-y-6">
-              {/* Contract Terms Summary Strip */}
-              {agentProfile && (
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-4">
-                  <div className="space-y-1 min-w-0">
-                    <div className="text-[11px] sm:text-xs font-semibold text-[#64748B]">
-                      Active Partner Contract · {agentProfile.code}
-                    </div>
-                    <div className="hidden sm:block text-lg font-bold text-[#0F172A]">
-                      {agentProfile.companyName}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-[#475569] tabular-nums">
-                      <span className="font-semibold text-[#0F766E]">
-                        {agentProfile.contractMode === 'net_rate'
-                          ? 'Net Rate Contract'
-                          : `${agentProfile.commissionRatePct}% Booking Comm.`}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>On-Site: {agentProfile.onSiteCommissionRatePct}%</span>
-                      <span className="hidden sm:inline" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="hidden sm:inline">
-                        Terms: {agentProfile.paymentMode.replace('_', ' ')}
-                      </span>
-                      {agentProfile.creditLimitIDR > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            Avail: {formatIDR(summaryStats.creditAvailable)}
-                            <span className="hidden sm:inline">
-                              {' '}
-                              / {formatIDR(agentProfile.creditLimitIDR)}
-                            </span>
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 md:flex items-center gap-2 shrink-0 w-full md:w-auto">
-                    <button
-                      type="button"
-                      onClick={() => selectTab('contract-rates')}
-                      className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-xs font-semibold text-[#0F172A] cursor-pointer whitespace-nowrap text-center"
-                    >
-                      Rate Sheet
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => selectTab('payment-form')}
-                      className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-semibold text-[#0F766E] cursor-pointer whitespace-nowrap text-center"
-                    >
-                      Submit Payment
-                    </button>
-                  </div>
-                </div>
-              )}
+          {activeTab === 'overview' && (() => {
+            const compactIdr = (amount: number): string => {
+              const n = Math.round(Number(amount || 0));
+              if (Math.abs(n) >= 1_000_000_000)
+                return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+              if (Math.abs(n) >= 1_000_000)
+                return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+              if (Math.abs(n) >= 1_000) return `${Math.round(n / 1_000)}K`;
+              return String(n);
+            };
 
-              {/* 2-Column Mobile / 4-Column Desktop KPI Grid */}
-              <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 space-y-1 sm:space-y-1.5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
-                    Total Bookings
-                  </div>
-                  <div className="text-lg sm:text-2xl font-bold text-[#0F172A] tabular-nums leading-tight">
-                    {summaryStats.totalBookings}
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
-                    {summaryStats.activeBookings} upcoming
-                  </div>
-                </div>
+            const todayObj = new Date();
+            const shortTodayLabel = todayObj.toLocaleDateString('en-US', {
+              month: 'short',
+              day: 'numeric',
+            });
 
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 space-y-1 sm:space-y-1.5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
-                    {agentProfile?.contractMode === 'net_rate'
-                      ? 'Contract Volume'
-                      : 'Gross Bookings'}
-                  </div>
-                  <div className="text-base sm:text-2xl font-bold text-[#0F172A] tabular-nums leading-tight truncate">
-                    {formatIDR(summaryStats.grossTotal)}
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
-                    Net: {formatIDR(summaryStats.totalBillable)}
-                  </div>
-                </div>
+            // Real 10-day booking sparkline computed from agentBookings
+            const days = Array.from({ length: 10 }, (_, idx) => {
+              const d = new Date();
+              d.setDate(d.getDate() - (9 - idx));
+              const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+                d.getDate()
+              ).padStart(2, '0')}`;
+              const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+              const count = agentBookings.filter(
+                (b) => b.status !== 'cancelled' && (b.date === ymd || String(b.createdAt || '').slice(0, 10) === ymd)
+              ).length;
+              return { ymd, label, count };
+            });
+            const maxCount = Math.max(1, ...days.map((d) => d.count));
+            const sparkW = 140;
+            const sparkH = 44;
+            const sparkPts = days.map((d, i) => {
+              const x = (i / Math.max(1, days.length - 1)) * sparkW;
+              const y = sparkH - 6 - (d.count / maxCount) * (sparkH - 14);
+              return `${x.toFixed(1)},${y.toFixed(1)}`;
+            });
+            const sparkLinePath = `M ${sparkPts.join(' L ')}`;
+            const sparkAreaPath = `${sparkLinePath} L ${sparkW},${sparkH} L 0,${sparkH} Z`;
 
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 space-y-1 sm:space-y-1.5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
-                    Commission Earned
-                  </div>
-                  <div className="text-base sm:text-2xl font-bold text-[#0F766E] tabular-nums leading-tight truncate">
-                    {formatIDR(summaryStats.totalCommissionEarned)}
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
-                    <span className="sm:hidden">
-                      On-site: {formatIDR(summaryStats.onSiteCommissionIDR)}
-                    </span>
-                    <span className="hidden sm:inline">
-                      Booking: {formatIDR(summaryStats.bookingCommissionTotal)} · On-site:{' '}
-                      {formatIDR(summaryStats.onSiteCommissionIDR)}
-                    </span>
-                  </div>
-                </div>
+            const activeBookingsList = agentBookings.filter(
+              (b) => b.status === 'confirmed' || b.status === 'pending'
+            );
 
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 space-y-1 sm:space-y-1.5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
-                    Balance Due
-                  </div>
-                  <div
-                    className={`text-base sm:text-2xl font-bold tabular-nums leading-tight truncate ${
-                      summaryStats.outstandingBalance > 0 ? 'text-[#D97706]' : 'text-[#059669]'
-                    }`}
-                  >
-                    {formatIDR(summaryStats.outstandingBalance)}
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
-                    {summaryStats.unpaidInvoiceCount} open invoice
-                    {summaryStats.unpaidInvoiceCount === 1 ? '' : 's'}
-                    {summaryStats.pendingSubmissionsIDR > 0
-                      ? ` · ${formatIDR(summaryStats.pendingSubmissionsIDR)} verifying`
-                      : ''}
-                  </div>
-                </div>
-              </div>
+            const workspaceShortcuts: Array<{
+              id: AgentPortalTab;
+              label: string;
+              icon: React.ComponentType<{ className?: string }>;
+            }> = [
+              { id: 'bookings', label: 'Bookings', icon: Calendar },
+              { id: 'new-booking', label: 'New Book', icon: Plus },
+              { id: 'invoices', label: 'Invoices', icon: Receipt },
+              { id: 'payment-form', label: 'Payment', icon: CreditCard },
+              { id: 'contract-rates', label: 'Rates', icon: BadgePercent },
+              { id: 'transactions', label: 'Comm.', icon: HandCoins },
+              { id: 'invoices', label: 'History', icon: History },
+              { id: 'bank-profile', label: 'Profile', icon: Settings },
+            ];
 
-              {/* Recent Bookings & Open Invoices Split */}
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5">
-                <div className="xl:col-span-7 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                  <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-sm font-bold text-[#0F172A]">Recent Bookings</h2>
-                      <p className="hidden sm:block text-xs text-[#64748B]">
-                        Click any booking to view wristband status and invoice
-                      </p>
-                    </div>
+            return (
+              <div className="space-y-4 sm:space-y-5">
+                {/* 1. Hero Bento KPI Card (matches sample) */}
+                <div className="bg-white border border-[#E9E7E0] rounded-[28px] p-4 sm:p-6 shadow-[0_2px_12px_rgba(24,24,22,0.035)] space-y-4">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <h2 className="text-[19px] sm:text-[22px] font-extrabold tracking-[-0.025em] text-[#181816] truncate">
+                      <span className="font-semibold text-[#6E6C64]">Today · </span>
+                      {agentProfile?.companyName || brandName}
+                    </h2>
                     <button
                       type="button"
                       onClick={() => selectTab('bookings')}
-                      className="min-h-[36px] px-1 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-0.5 text-[13.5px] font-semibold text-[#6E6C64] hover:text-[#181816] shrink-0 cursor-pointer tabular-nums"
                     >
-                      View all
+                      <span>{shortTodayLabel}</span>
+                      <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
 
-                  {dataLoading ? (
-                    <div className="p-8 text-center text-xs text-[#64748B]">
-                      <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-[#0F766E]" />
-                      Loading bookings...
+                  {/* Asymmetric 2-Column Nested Stone Tiles */}
+                  <div className="grid grid-cols-2 lg:grid-cols-12 gap-3 sm:gap-4">
+                    {/* Left Tall Bookings Tile + Real Sparkline */}
+                    <div className="lg:col-span-5 bg-[#EFECE6] rounded-[22px] p-4 sm:p-5 flex flex-col justify-between min-h-[212px] sm:min-h-[228px]">
+                      <div className="space-y-2">
+                        <div className="text-[14px] font-semibold text-[#6E6C64]">
+                          Total bookings
+                        </div>
+                        <div className="text-[42px] sm:text-[48px] font-extrabold leading-none tracking-[-0.04em] text-[#181816] tabular-nums">
+                          {summaryStats.totalBookings}
+                        </div>
+                        <div className="text-[13px] font-medium text-[#6E6C64] tabular-nums">
+                          {summaryStats.activeBookings} active · {compactIdr(summaryStats.grossTotal)} vol
+                        </div>
+                      </div>
+
+                      <div className="pt-4 space-y-1.5">
+                        <svg
+                          viewBox={`0 0 ${sparkW} ${sparkH}`}
+                          className="w-full h-11 overflow-visible"
+                          aria-hidden="true"
+                        >
+                          <defs>
+                            <linearGradient id="agentSparkGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#00A88F" stopOpacity="0.24" />
+                              <stop offset="100%" stopColor="#00A88F" stopOpacity="0" />
+                            </linearGradient>
+                          </defs>
+                          <path d={sparkAreaPath} fill="url(#agentSparkGrad)" />
+                          <path
+                            d={sparkLinePath}
+                            fill="none"
+                            stroke="#00A88F"
+                            strokeWidth="2.6"
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                        <div className="flex items-center justify-between text-[11.5px] font-medium text-[#6E6C64] tabular-nums">
+                          <span>{days[0]?.label}</span>
+                          <span>{days[days.length - 1]?.label}</span>
+                        </div>
+                      </div>
                     </div>
-                  ) : agentBookings.length === 0 ? (
-                    <div className="p-6 sm:p-8 text-center space-y-3">
-                      <p className="text-sm font-semibold text-[#0F172A]">No bookings yet</p>
-                      <p className="text-xs text-[#64748B]">
-                        Create your first guest reservation using your contracted partner rates.
-                      </p>
+
+                    {/* Right Stacked Tiles */}
+                    <div className="lg:col-span-7 grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-4">
                       <button
                         type="button"
-                        onClick={() => selectTab('new-booking')}
-                        className="min-h-[42px] px-4 rounded-xl bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
+                        onClick={() => selectTab('invoices')}
+                        className="bg-[#EFECE6] hover:bg-[#E7E3DB] rounded-[22px] p-4 sm:p-5 flex flex-col justify-between text-left transition-colors cursor-pointer"
                       >
-                        Create First Booking
+                        <div className="text-[14px] font-semibold text-[#6E6C64]">
+                          Open invoices
+                        </div>
+                        <div className="mt-2">
+                          <div className="text-[34px] sm:text-[40px] font-extrabold leading-none tracking-[-0.03em] text-[#181816] tabular-nums">
+                            {summaryStats.unpaidInvoiceCount}
+                          </div>
+                          <div className="text-[13px] font-medium text-[#6E6C64] tabular-nums mt-1.5 truncate">
+                            {summaryStats.outstandingBalance > 0
+                              ? `${formatIDR(summaryStats.outstandingBalance)} due`
+                              : 'All settled'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => selectTab('transactions')}
+                        className="bg-[#EFECE6] hover:bg-[#E7E3DB] rounded-[22px] p-4 sm:p-5 flex flex-col justify-between text-left transition-colors cursor-pointer"
+                      >
+                        <div className="text-[14px] font-semibold text-[#6E6C64]">
+                          Commission
+                        </div>
+                        <div className="mt-2">
+                          <div className="text-[30px] sm:text-[36px] font-extrabold leading-none tracking-[-0.03em] text-[#181816] tabular-nums truncate">
+                            <span className="sm:hidden">
+                              {compactIdr(summaryStats.totalCommissionEarned)}
+                            </span>
+                            <span className="hidden sm:inline">
+                              {formatIDR(summaryStats.totalCommissionEarned)}
+                            </span>
+                          </div>
+                          <div className="text-[13px] font-medium text-[#00A88F] tabular-nums mt-1.5 truncate">
+                            {agentProfile?.contractMode === 'net_rate'
+                              ? 'Net rate contract'
+                              : `${agentProfile?.commissionRatePct ?? 0}% contract rate`}
+                          </div>
+                        </div>
                       </button>
                     </div>
-                  ) : (
-                    <div className="divide-y divide-[#F1F5F9]">
-                      {agentBookings.slice(0, 6).map((b) => {
-                        const inv = resolveInvoiceAmounts(b);
-                        const payMeta = getPaymentStatusMeta(b.paymentStatus);
-                        const pax =
-                          Number(b.participants?.adults || 0) +
-                          Number(b.participants?.children || 0);
-                        return (
-                          <button
-                            key={b.id}
-                            type="button"
-                            onClick={() => setDetailBooking(b)}
-                            className="w-full px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-[#F8FAFC] active:bg-slate-50 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
-                          >
-                            <div className="min-w-0">
-                              <div className="text-[13px] sm:text-sm font-semibold text-[#0F172A] truncate">
-                                {b.customerData?.fullName || 'Guest'} · {b.tourTitle || b.packageName}
-                              </div>
-                              <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums mt-0.5 truncate">
-                                #{b.id.slice(-6).toUpperCase()} · {b.date || '—'} · {pax} Pax ·{' '}
-                                <span className={payMeta.textClass}>{payMeta.shortLabel}</span>
-                              </div>
-                            </div>
-                            <div className="text-right shrink-0 tabular-nums">
-                              <div className="text-[13px] sm:text-sm font-bold text-[#0F172A]">
-                                {formatIDR(inv.billableTotal)}
-                              </div>
-                              {inv.comm > 0 && (
-                                <div className="text-[11px] text-[#0F766E] font-medium">
-                                  Comm. {formatIDR(inv.comm)}
-                                </div>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  </div>
                 </div>
 
-                {/* Open Invoices & Quick Pay */}
-                <div className="xl:col-span-5 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                  <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-sm font-bold text-[#0F172A]">Open Invoices</h2>
-                      <p className="hidden sm:block text-xs text-[#64748B]">
-                        Unpaid or partially paid partner invoices
-                      </p>
-                    </div>
+                {/* 2. Workspace Icon Grid Card (matches sample) */}
+                <div className="bg-white border border-[#E9E7E0] rounded-[28px] p-4 sm:p-6 shadow-[0_2px_12px_rgba(24,24,22,0.035)] space-y-5">
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 className="text-[19px] sm:text-[20px] font-extrabold tracking-[-0.02em] text-[#181816]">
+                      Workspace
+                    </h2>
                     <button
                       type="button"
-                      onClick={() => selectTab('invoices')}
-                      className="min-h-[36px] px-1 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
+                      onClick={() => selectTab('contract-rates')}
+                      className="inline-flex items-center gap-0.5 text-[13.5px] font-semibold text-[#6E6C64] hover:text-[#181816] cursor-pointer"
                     >
-                      All invoices
+                      <span>Rate sheet</span>
+                      <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
 
-                  {unpaidInvoices.length === 0 ? (
-                    <div className="p-6 sm:p-8 text-center space-y-1.5">
-                      <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto" />
-                      <p className="text-sm font-semibold text-[#0F172A]">All invoices settled</p>
-                      <p className="text-xs text-[#64748B]">
-                        You have zero outstanding balance at the moment.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-[#F1F5F9]">
-                      {unpaidInvoices.slice(0, 5).map(({ booking, summary }) => (
-                        <div
-                          key={booking.id}
-                          className="px-4 sm:px-5 py-3 sm:py-3.5 flex items-center justify-between gap-3"
+                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-y-5 gap-x-2">
+                    {workspaceShortcuts.map((sc) => {
+                      const Icon = sc.icon;
+                      return (
+                        <button
+                          key={sc.label}
+                          type="button"
+                          onClick={() => {
+                            if (sc.label === 'History') {
+                              setInvoiceSubTab('payment-history');
+                            } else if (sc.label === 'Invoices') {
+                              setInvoiceSubTab('invoices');
+                            }
+                            selectTab(sc.id);
+                          }}
+                          className="group flex flex-col items-center justify-center gap-2 py-1 rounded-2xl hover:bg-[#F4F3EE] transition-colors cursor-pointer min-h-[68px]"
                         >
-                          <div className="min-w-0">
-                            <div className="text-[13px] sm:text-sm font-semibold text-[#0F172A] tabular-nums truncate">
-                              {summary.invoiceNumber}
-                            </div>
-                            <div className="text-[11px] sm:text-xs text-[#64748B] truncate">
-                              {booking.customerData?.fullName || 'Guest'} · Due {summary.invoiceDueDate}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-                            <div className="text-right tabular-nums">
-                              <div className="text-[13px] sm:text-sm font-bold text-[#D97706]">
-                                {formatIDR(summary.balanceDue)}
+                          <Icon className="w-[26px] h-[26px] text-[#181816] stroke-[1.7] group-hover:scale-105 transition-transform" />
+                          <span className="text-[12.5px] sm:text-[13px] font-semibold text-[#181816] leading-tight">
+                            {sc.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Underline-Tabbed Activity Card (matches sample Scheduled section) */}
+                <div className="bg-white border border-[#E9E7E0] rounded-[28px] overflow-hidden shadow-[0_2px_12px_rgba(24,24,22,0.035)]">
+                  <div className="px-4 sm:px-6 pt-5 pb-3 flex items-center justify-between gap-3">
+                    <h2 className="text-[19px] sm:text-[20px] font-extrabold tracking-[-0.02em] text-[#181816]">
+                      Activity
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectTab(overviewFeedTab === 'invoices' ? 'invoices' : 'bookings')
+                      }
+                      className="inline-flex items-center gap-0.5 text-[13.5px] font-semibold text-[#6E6C64] hover:text-[#181816] cursor-pointer"
+                    >
+                      <span>View all</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Clean Underline Tabs */}
+                  <div className="px-4 sm:px-6 border-b border-[#EAE8E1] grid grid-cols-3">
+                    {(
+                      [
+                        { id: 'active', label: 'Upcoming', count: activeBookingsList.length },
+                        { id: 'invoices', label: 'Invoices', count: unpaidInvoices.length },
+                        { id: 'all', label: 'All', count: agentBookings.length },
+                      ] as const
+                    ).map((t) => {
+                      const isActive = overviewFeedTab === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setOverviewFeedTab(t.id)}
+                          className={`pb-3 pt-1 text-[14px] tabular-nums transition-colors relative cursor-pointer ${
+                            isActive
+                              ? 'font-extrabold text-[#181816]'
+                              : 'font-semibold text-[#6E6C64] hover:text-[#181816]'
+                          }`}
+                        >
+                          <span>{t.label}</span>{' '}
+                          <span
+                            className={`text-[13px] ${
+                              isActive ? 'text-[#181816]' : 'text-[#929086]'
+                            }`}
+                          >
+                            {t.count}
+                          </span>
+                          {isActive && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute bottom-0 inset-x-2 h-[2.5px] rounded-full bg-[#181816]"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Feed Content */}
+                  {dataLoading ? (
+                    <div className="p-8 text-center text-sm font-medium text-[#6E6C64]">
+                      <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-[#00A88F]" />
+                      Loading activity...
+                    </div>
+                  ) : overviewFeedTab === 'invoices' ? (
+                    unpaidInvoices.length === 0 ? (
+                      <div className="p-8 text-center space-y-1.5">
+                        <CheckCircle2 className="w-7 h-7 text-[#00A88F] mx-auto" />
+                        <p className="text-[15px] font-bold text-[#181816]">All invoices settled</p>
+                        <p className="text-[13px] text-[#6E6C64]">
+                          Zero open balance right now.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[#EAE8E1]">
+                        {unpaidInvoices.slice(0, 6).map(({ booking, summary }) => (
+                          <div
+                            key={booking.id}
+                            className="px-4 sm:px-6 py-4 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-11 h-11 rounded-[14px] bg-[#EFECE6] flex items-center justify-center shrink-0">
+                                <Receipt className="w-5 h-5 text-[#181816] stroke-[1.8]" />
                               </div>
-                              <div className="text-[11px] text-[#64748B]">
-                                {summary.statusMeta.shortLabel}
+                              <div className="min-w-0">
+                                <div className="text-[15px] font-bold text-[#181816] truncate">
+                                  {booking.customerData?.fullName || 'Guest'} · {summary.invoiceNumber}
+                                </div>
+                                <div className="text-[13px] font-medium text-[#6E6C64] tabular-nums truncate mt-0.5">
+                                  Due {summary.invoiceDueDate} · {formatIDR(summary.balanceDue)}
+                                </div>
                               </div>
                             </div>
                             <button
                               type="button"
                               onClick={() => openPayFormForBooking(booking)}
-                              className="min-h-[40px] sm:min-h-[34px] px-3.5 sm:px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                              className="min-h-[38px] px-4 rounded-full bg-[#181816] hover:bg-[#2E2E2A] text-white text-[13px] font-bold cursor-pointer whitespace-nowrap shrink-0"
                             >
                               Pay
                             </button>
                           </div>
+                        ))}
+                      </div>
+                    )
+                  ) : (() => {
+                    const list =
+                      overviewFeedTab === 'active' ? activeBookingsList : agentBookings;
+                    if (list.length === 0) {
+                      return (
+                        <div className="p-8 text-center space-y-3">
+                          <p className="text-[15px] font-bold text-[#181816]">No bookings yet</p>
+                          <button
+                            type="button"
+                            onClick={() => selectTab('new-booking')}
+                            className="min-h-[42px] px-5 rounded-full bg-[#181816] text-white text-[13.5px] font-bold cursor-pointer"
+                          >
+                            Create Booking
+                          </button>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      );
+                    }
+                    return (
+                      <div className="divide-y divide-[#EAE8E1]">
+                        {list.slice(0, 6).map((b) => {
+                          const inv = resolveInvoiceAmounts(b);
+                          const payMeta = getPaymentStatusMeta(b.paymentStatus);
+                          const pax =
+                            Number(b.participants?.adults || 0) +
+                            Number(b.participants?.children || 0);
+                          return (
+                            <button
+                              key={b.id}
+                              type="button"
+                              onClick={() => setDetailBooking(b)}
+                              className="w-full px-4 sm:px-6 py-4 hover:bg-[#F4F3EE]/70 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-11 h-11 rounded-[14px] bg-[#EFECE6] flex items-center justify-center shrink-0">
+                                  <Calendar className="w-5 h-5 text-[#181816] stroke-[1.8]" />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-[15px] font-bold text-[#181816] truncate">
+                                    {b.customerData?.fullName || 'Guest'} · {b.tourTitle || b.packageName}
+                                  </div>
+                                  <div className="text-[13px] font-medium text-[#6E6C64] tabular-nums truncate mt-0.5">
+                                    {b.date || '—'} · {pax} pax ·{' '}
+                                    <span className="font-semibold text-[#181816]">
+                                      {formatIDR(inv.billableTotal)}
+                                    </span>{' '}
+                                    · <span className={payMeta.textClass}>{payMeta.shortLabel}</span>
+                                  </div>
+                                </div>
+                              </div>
+                              <ChevronRight className="w-4 h-4 text-[#929086] shrink-0" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* =============================================================== */}
           {/* TAB 2: QUICK MULTI-PRODUCT BOOKING                              */}
@@ -2086,7 +2208,7 @@ export default function AgentPortal() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
               {/* Left: Product Picker with inline participant steppers */}
               <div className="lg:col-span-7 space-y-3">
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3 sm:p-3.5 space-y-2.5">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3 sm:p-3.5 space-y-2.5">
                   <div className="relative">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
@@ -2094,17 +2216,17 @@ export default function AgentPortal() {
                       value={bookingProductSearch}
                       onChange={(e) => setBookingProductSearch(e.target.value)}
                       placeholder="Search product..."
-                      className="w-full min-h-[40px] pl-9 pr-3 text-xs sm:text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-h-[40px] pl-9 pr-3 text-xs sm:text-sm bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
-                  <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl overflow-x-auto">
+                  <div className="flex items-center gap-1 p-1 bg-[#EFECE6] rounded-xl overflow-x-auto">
                     <button
                       type="button"
                       onClick={() => setBookingCategoryFilter('all')}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         bookingCategoryFilter === 'all'
-                          ? 'bg-white text-[#0F172A] shadow-xs'
-                          : 'text-[#64748B] hover:text-[#0F172A]'
+                          ? 'bg-white text-[#181816] shadow-xs'
+                          : 'text-[#6E6C64] hover:text-[#181816]'
                       }`}
                     >
                       All
@@ -2116,8 +2238,8 @@ export default function AgentPortal() {
                         onClick={() => setBookingCategoryFilter(m.key)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                           bookingCategoryFilter === m.key
-                            ? 'bg-white text-[#0F172A] shadow-xs'
-                            : 'text-[#64748B] hover:text-[#0F172A]'
+                            ? 'bg-white text-[#181816] shadow-xs'
+                            : 'text-[#6E6C64] hover:text-[#181816]'
                         }`}
                       >
                         {m.label}
@@ -2126,9 +2248,9 @@ export default function AgentPortal() {
                   </div>
                 </div>
 
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl divide-y divide-[#F1F5F9] max-h-[540px] overflow-y-auto">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] divide-y divide-[#EFECE6] max-h-[540px] overflow-y-auto">
                   {filteredBookingProducts.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-[#64748B]">
+                    <div className="p-8 text-center text-xs text-[#6E6C64]">
                       No active products match your search.
                     </div>
                   ) : (
@@ -2145,17 +2267,17 @@ export default function AgentPortal() {
                           }}
                           className={`px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
                             isAdded
-                              ? 'bg-[#F0FDFA]'
-                              : 'hover:bg-[#F8FAFC] cursor-pointer'
+                              ? 'bg-[#E6F7F4]'
+                              : 'hover:bg-[#F4F3EE] cursor-pointer'
                           }`}
                         >
                           <div className="min-w-0">
-                            <div className="text-[13px] sm:text-sm font-semibold text-[#0F172A] truncate">
+                            <div className="text-[13px] sm:text-sm font-semibold text-[#181816] truncate">
                               {item.name}
                             </div>
-                            <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums mt-0.5 truncate">
+                            <div className="text-[11px] sm:text-xs text-[#6E6C64] tabular-nums mt-0.5 truncate">
                               {CATEGORY_LABELS[item.categoryKey]} ·{' '}
-                              <span className="font-semibold text-[#0F766E]">
+                              <span className="font-semibold text-[#008C76]">
                                 {formatIDR(item.payablePerAdultIDR)}
                               </span>
                               /{item.unitLabel}
@@ -2169,14 +2291,14 @@ export default function AgentPortal() {
                                 e.stopPropagation();
                                 addBookingProduct(item.id);
                               }}
-                              className="min-h-[38px] px-3.5 rounded-xl border border-[#99F6E4] bg-white hover:bg-[#F0FDFA] text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                              className="min-h-[38px] px-3.5 rounded-xl border border-[#A8E4DA] bg-white hover:bg-[#E6F7F4] text-[#008C76] text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>Add</span>
                             </button>
                           ) : (
                             <div
-                              className="flex items-center gap-1 bg-white border border-[#99F6E4] rounded-xl p-0.5 shrink-0"
+                              className="flex items-center gap-1 bg-white border border-[#A8E4DA] rounded-xl p-0.5 shrink-0"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <button
@@ -2187,11 +2309,11 @@ export default function AgentPortal() {
                                     adults: Math.max(0, (line?.adults || 0) - 1),
                                   })
                                 }
-                                className="min-w-[34px] min-h-[34px] rounded-lg hover:bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center cursor-pointer"
+                                className="min-w-[34px] min-h-[34px] rounded-lg hover:bg-[#E6F7F4] text-[#008C76] flex items-center justify-center cursor-pointer"
                               >
                                 <Minus className="w-3.5 h-3.5" />
                               </button>
-                              <span className="min-w-[26px] text-center text-xs font-bold text-[#0F172A] tabular-nums">
+                              <span className="min-w-[26px] text-center text-xs font-bold text-[#181816] tabular-nums">
                                 {linePax}
                               </span>
                               <button
@@ -2202,7 +2324,7 @@ export default function AgentPortal() {
                                     adults: (line?.adults || 0) + 1,
                                   })
                                 }
-                                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white flex items-center justify-center cursor-pointer"
+                                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#181816] hover:bg-[#2A2A27] text-white flex items-center justify-center cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5" />
                               </button>
@@ -2219,14 +2341,14 @@ export default function AgentPortal() {
               <form
                 id="agent-booking-checkout"
                 onSubmit={handleCreateAgentBooking}
-                className="lg:col-span-5 bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 space-y-4 lg:sticky lg:top-20"
+                className="lg:col-span-5 bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-4 sm:p-5 space-y-4 lg:sticky lg:top-20"
               >
-                <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F1F5F9]">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#EFECE6]">
                   <div>
-                    <h2 className="text-sm sm:text-base font-bold text-[#0F172A]">
+                    <h2 className="text-sm sm:text-base font-bold text-[#181816]">
                       Selected Products ({bookingCalc.lines.length})
                     </h2>
-                    <div className="text-[11px] text-[#64748B] tabular-nums">
+                    <div className="text-[11px] text-[#6E6C64] tabular-nums">
                       {bookingCalc.totalPax} participant{bookingCalc.totalPax === 1 ? '' : 's'} total
                     </div>
                   </div>
@@ -2237,7 +2359,7 @@ export default function AgentPortal() {
                         setSelectedBookingLines([]);
                         setExpandedChildLines({});
                       }}
-                      className="text-xs font-semibold text-[#64748B] hover:text-red-600 cursor-pointer"
+                      className="text-xs font-semibold text-[#6E6C64] hover:text-red-600 cursor-pointer"
                     >
                       Clear
                     </button>
@@ -2246,8 +2368,8 @@ export default function AgentPortal() {
 
                 {/* Selected Line Items */}
                 {bookingCalc.lines.length === 0 ? (
-                  <div className="p-4 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-center text-xs text-[#64748B]">
-                    Tap <span className="font-semibold text-[#0F766E]">+ Add</span> on one or more products to start.
+                  <div className="p-4 rounded-xl border border-dashed border-[#DDDAD1] bg-[#F4F3EE] text-center text-xs text-[#6E6C64]">
+                    Tap <span className="font-semibold text-[#008C76]">+ Add</span> on one or more products to start.
                   </div>
                 ) : (
                   <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-0.5">
@@ -2257,14 +2379,14 @@ export default function AgentPortal() {
                       return (
                         <div
                           key={line.product.id}
-                          className="p-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] space-y-2"
+                          className="p-3 rounded-xl border border-[#E9E7E0] bg-[#F4F3EE] space-y-2"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="text-xs font-bold text-[#0F172A] truncate">
+                              <div className="text-xs font-bold text-[#181816] truncate">
                                 {idx + 1}. {line.product.name}
                               </div>
-                              <div className="text-[11px] text-[#64748B] tabular-nums">
+                              <div className="text-[11px] text-[#6E6C64] tabular-nums">
                                 {formatIDR(line.product.payablePerAdultIDR)}/pax
                               </div>
                             </div>
@@ -2280,7 +2402,7 @@ export default function AgentPortal() {
 
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                              <div className="flex items-center gap-0.5 bg-white border border-[#E2E8F0] rounded-lg p-0.5">
+                              <div className="flex items-center gap-0.5 bg-white border border-[#E9E7E0] rounded-lg p-0.5">
                                 <button
                                   type="button"
                                   aria-label={`Decrease adults for ${line.product.name}`}
@@ -2309,7 +2431,7 @@ export default function AgentPortal() {
                                   <Plus className="w-3 h-3" />
                                 </button>
                               </div>
-                              <span className="text-[11px] text-[#64748B]">
+                              <span className="text-[11px] text-[#6E6C64]">
                                 {showChild ? 'Adult' : 'Pax'}
                               </span>
                               {!showChild && (
@@ -2321,21 +2443,21 @@ export default function AgentPortal() {
                                       [line.product.id]: true,
                                     }))
                                   }
-                                  className="text-[11px] font-semibold text-[#0F766E] hover:underline ml-1 cursor-pointer"
+                                  className="text-[11px] font-semibold text-[#008C76] hover:underline ml-1 cursor-pointer"
                                 >
                                   + Child
                                 </button>
                               )}
                             </div>
 
-                            <div className="text-xs font-bold text-[#0F172A] tabular-nums">
+                            <div className="text-xs font-bold text-[#181816] tabular-nums">
                               {formatIDR(line.netPayableTotal)}
                             </div>
                           </div>
 
                           {showChild && (
-                            <div className="flex items-center gap-1.5 pt-1 border-t border-[#E2E8F0]">
-                              <div className="flex items-center gap-0.5 bg-white border border-[#E2E8F0] rounded-lg p-0.5">
+                            <div className="flex items-center gap-1.5 pt-1 border-t border-[#E9E7E0]">
+                              <div className="flex items-center gap-0.5 bg-white border border-[#E9E7E0] rounded-lg p-0.5">
                                 <button
                                   type="button"
                                   aria-label={`Decrease children for ${line.product.name}`}
@@ -2364,7 +2486,7 @@ export default function AgentPortal() {
                                   <Plus className="w-3 h-3" />
                                 </button>
                               </div>
-                              <span className="text-[11px] text-[#64748B] tabular-nums">
+                              <span className="text-[11px] text-[#6E6C64] tabular-nums">
                                 Child ({formatIDR(line.product.payablePerChildIDR)})
                               </span>
                             </div>
@@ -2376,11 +2498,11 @@ export default function AgentPortal() {
                 )}
 
                 {/* Required Fields: Guest Name & Travel Date */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-2 border-t border-[#F1F5F9]">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-2 border-t border-[#EFECE6]">
                   <div className="sm:col-span-7 space-y-1.5 min-w-0">
                     <label
                       htmlFor="agent-guest-name-input"
-                      className="text-xs font-bold text-[#0F172A]"
+                      className="text-xs font-bold text-[#181816]"
                     >
                       Guest Name <span className="text-red-600">*</span>
                     </label>
@@ -2391,13 +2513,13 @@ export default function AgentPortal() {
                       value={guestName}
                       onChange={(e) => setGuestName(e.target.value)}
                       placeholder="Enter lead guest name"
-                      className="w-full min-w-0 min-h-[44px] px-3.5 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-w-0 min-h-[44px] px-3.5 text-sm bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
                   <div className="sm:col-span-5 space-y-1.5 min-w-0">
                     <label
                       htmlFor="agent-travel-date-btn"
-                      className="text-xs font-bold text-[#0F172A]"
+                      className="text-xs font-bold text-[#181816]"
                     >
                       Travel Date <span className="text-red-600">*</span>
                     </label>
@@ -2413,18 +2535,18 @@ export default function AgentPortal() {
                 </div>
 
                 {/* Collapsible Optional Fields */}
-                <div className="border border-[#E2E8F0] rounded-xl overflow-hidden">
+                <div className="border border-[#E9E7E0] rounded-xl overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setShowOptionalBookingFields((v) => !v)}
                     aria-expanded={showOptionalBookingFields}
-                    className="w-full px-3.5 py-3 bg-[#F8FAFC] hover:bg-slate-100/80 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                    className="w-full px-3.5 py-3 bg-[#F4F3EE] hover:bg-slate-100/80 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#0F172A]">
+                      <div className="text-xs font-semibold text-[#181816]">
                         Optional details
                       </div>
-                      <div className="text-[11px] text-[#64748B] tabular-nums truncate">
+                      <div className="text-[11px] text-[#6E6C64] tabular-nums truncate">
                         {bookingTimeSlot} WITA ·{' '}
                         {guestPhone || guestEmail || guestCountry
                           ? 'Contact added'
@@ -2432,22 +2554,22 @@ export default function AgentPortal() {
                       </div>
                     </div>
                     {showOptionalBookingFields ? (
-                      <ChevronUp className="w-4 h-4 text-[#64748B] shrink-0" />
+                      <ChevronUp className="w-4 h-4 text-[#6E6C64] shrink-0" />
                     ) : (
-                      <ChevronDown className="w-4 h-4 text-[#64748B] shrink-0" />
+                      <ChevronDown className="w-4 h-4 text-[#6E6C64] shrink-0" />
                     )}
                   </button>
 
                   {showOptionalBookingFields && (
-                    <div className="p-3.5 space-y-3 border-t border-[#E2E8F0] bg-white">
+                    <div className="p-3.5 space-y-3 border-t border-[#E9E7E0] bg-white">
                       <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-[#475569]">
+                        <label className="text-[11px] font-semibold text-[#57554E]">
                           Time Slot
                         </label>
                         <select
                           value={bookingTimeSlot}
                           onChange={(e) => setBookingTimeSlot(e.target.value)}
-                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none tabular-nums"
                         >
                           {TIME_SLOTS.map((t) => (
                             <option key={t} value={t}>
@@ -2459,7 +2581,7 @@ export default function AgentPortal() {
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-[#475569]">
+                          <label className="text-[11px] font-semibold text-[#57554E]">
                             Phone / WhatsApp
                           </label>
                           <input
@@ -2467,24 +2589,24 @@ export default function AgentPortal() {
                             value={guestPhone}
                             onChange={(e) => setGuestPhone(e.target.value)}
                             placeholder="+62 812..."
-                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none"
                           />
                         </div>
                         <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-[#475569]">Email</label>
+                          <label className="text-[11px] font-semibold text-[#57554E]">Email</label>
                           <input
                             type="email"
                             value={guestEmail}
                             onChange={(e) => setGuestEmail(e.target.value)}
                             placeholder="guest@email.com"
-                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none"
                           />
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-[#475569]">
+                          <label className="text-[11px] font-semibold text-[#57554E]">
                             Country
                           </label>
                           <input
@@ -2492,11 +2614,11 @@ export default function AgentPortal() {
                             value={guestCountry}
                             onChange={(e) => setGuestCountry(e.target.value)}
                             placeholder="e.g. Australia"
-                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none"
                           />
                         </div>
                         <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-[#475569]">
+                          <label className="text-[11px] font-semibold text-[#57554E]">
                             Voucher / Ref #
                           </label>
                           <input
@@ -2504,13 +2626,13 @@ export default function AgentPortal() {
                             value={agentVoucherRef}
                             onChange={(e) => setAgentVoucherRef(e.target.value)}
                             placeholder="Agency ref"
-                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none"
                           />
                         </div>
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-[#475569]">
+                        <label className="text-[11px] font-semibold text-[#57554E]">
                           Hotel / Pickup
                         </label>
                         <input
@@ -2518,18 +2640,18 @@ export default function AgentPortal() {
                           value={pickupAddress}
                           onChange={(e) => setPickupAddress(e.target.value)}
                           placeholder="Hotel name & area"
-                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none"
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-[#475569]">
+                        <label className="text-[11px] font-semibold text-[#57554E]">
                           Settlement Terms
                         </label>
                         <select
                           value={bookingPaymentChoice}
                           onChange={(e) => setBookingPaymentChoice(e.target.value)}
-                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none"
                         >
                           <option value="Agent Credit Invoice">Agent Credit Invoice (Net Terms)</option>
                           <option value="Prepaid Bank Transfer">Prepaid Bank Transfer</option>
@@ -2538,7 +2660,7 @@ export default function AgentPortal() {
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-[#475569]">
+                        <label className="text-[11px] font-semibold text-[#57554E]">
                           Notes
                         </label>
                         <textarea
@@ -2546,7 +2668,7 @@ export default function AgentPortal() {
                           value={specialNotes}
                           onChange={(e) => setSpecialNotes(e.target.value)}
                           placeholder="Dietary or schedule notes..."
-                          className="w-full p-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none resize-none"
+                          className="w-full p-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none resize-none"
                         />
                       </div>
                     </div>
@@ -2554,35 +2676,35 @@ export default function AgentPortal() {
                 </div>
 
                 {/* Live Contract Price Breakdown */}
-                <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-1.5 text-xs tabular-nums">
+                <div className="p-3.5 rounded-xl bg-[#F4F3EE] border border-[#E9E7E0] space-y-1.5 text-xs tabular-nums">
                   {bookingCalc.pricingBasis === 'net_rate' ? (
                     <>
-                      <div className="flex justify-between text-[#64748B]">
+                      <div className="flex justify-between text-[#6E6C64]">
                         <span>Published Ref ({bookingCalc.totalPax} pax)</span>
                         <span className="line-through">
                           {formatIDR(bookingCalc.publishedRefTotal)}
                         </span>
                       </div>
-                      <div className="flex justify-between text-[#0F766E] font-medium">
+                      <div className="flex justify-between text-[#008C76] font-medium">
                         <span>Agency Margin</span>
                         <span>{formatIDR(bookingCalc.agencyMarginTotal)}</span>
                       </div>
                     </>
                   ) : (
                     <>
-                      <div className="flex justify-between text-[#475569]">
+                      <div className="flex justify-between text-[#57554E]">
                         <span>Gross ({bookingCalc.totalPax} pax)</span>
                         <span>{formatIDR(bookingCalc.grossTotal)}</span>
                       </div>
-                      <div className="flex justify-between text-[#0F766E] font-medium">
+                      <div className="flex justify-between text-[#008C76] font-medium">
                         <span>Commission ({bookingCalc.commissionPct}%)</span>
                         <span>- {formatIDR(bookingCalc.commissionTotal)}</span>
                       </div>
                     </>
                   )}
-                  <div className="pt-1.5 border-t border-[#E2E8F0] flex justify-between items-baseline">
-                    <span className="font-bold text-[#0F172A]">Net Payable</span>
-                    <span className="text-base sm:text-lg font-bold text-[#0F172A]">
+                  <div className="pt-1.5 border-t border-[#E9E7E0] flex justify-between items-baseline">
+                    <span className="font-bold text-[#181816]">Net Payable</span>
+                    <span className="text-base sm:text-lg font-bold text-[#181816]">
                       {formatIDR(bookingCalc.netPayableTotal)}
                     </span>
                   </div>
@@ -2592,7 +2714,7 @@ export default function AgentPortal() {
                 <button
                   type="submit"
                   disabled={submittingBooking || bookingCalc.lines.length === 0}
-                  className="hidden lg:flex w-full min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-semibold items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                  className="hidden lg:flex w-full min-h-[52px] rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-[15px] font-bold items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {submittingBooking ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -2637,22 +2759,22 @@ export default function AgentPortal() {
                       ) as HTMLFormElement | null;
                       formEl?.requestSubmit();
                     }}
-                    className="w-full max-w-[390px] min-h-[50px] px-4 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.99] text-white shadow-[0_10px_28px_rgba(15,118,110,0.32)] flex items-center justify-between gap-3 text-xs font-semibold cursor-pointer tabular-nums transition-all disabled:opacity-60"
+                    className="w-full max-w-[390px] min-h-[54px] px-5 rounded-full bg-[#181816] hover:bg-[#2A2A27] active:scale-[0.99] text-white shadow-[0_12px_32px_rgba(24,24,22,0.28)] flex items-center justify-between gap-3 text-[13px] font-semibold cursor-pointer tabular-nums transition-all disabled:opacity-60"
                   >
                     {submittingBooking ? (
-                      <span className="w-full flex items-center justify-center gap-2 text-sm">
+                      <span className="w-full flex items-center justify-center gap-2 text-[15px]">
                         <Loader2 className="w-4 h-4 animate-spin" />
                         <span>Confirming...</span>
                       </span>
                     ) : (
                       <>
-                        <span className="text-white/95">
+                        <span className="text-white/80">
                           {bookingCalc.lines.length} item{bookingCalc.lines.length === 1 ? '' : 's'} ·{' '}
                           {bookingCalc.totalPax} pax
                         </span>
-                        <span className="inline-flex items-center gap-1.5 font-bold text-sm text-white">
+                        <span className="inline-flex items-center gap-1.5 font-extrabold text-[15px] text-white">
                           <span>Confirm · {formatIDR(bookingCalc.netPayableTotal)}</span>
-                          <ArrowRight className="w-4 h-4" />
+                          <ArrowRight className="w-4 h-4 text-[#00A88F]" />
                         </span>
                       </>
                     )}
@@ -2667,7 +2789,7 @@ export default function AgentPortal() {
           {/* =============================================================== */}
           {activeTab === 'bookings' && (
             <div className="space-y-3 sm:space-y-4">
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="relative flex-1 max-w-md">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -2675,10 +2797,10 @@ export default function AgentPortal() {
                     value={bookingSearch}
                     onChange={(e) => setBookingSearch(e.target.value)}
                     placeholder="Search guest or #code..."
-                    className="w-full min-h-[38px] pl-9 pr-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                    className="w-full min-h-[38px] pl-9 pr-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                   />
                 </div>
-                <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl overflow-x-auto">
+                <div className="flex items-center gap-1 p-1 bg-[#EFECE6] rounded-xl overflow-x-auto">
                   {(
                     [
                       { id: 'all', label: 'All' },
@@ -2693,8 +2815,8 @@ export default function AgentPortal() {
                       onClick={() => setBookingStatusFilter(f.id)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         bookingStatusFilter === f.id
-                          ? 'bg-white text-[#0F172A] shadow-xs'
-                          : 'text-[#64748B] hover:text-[#0F172A]'
+                          ? 'bg-white text-[#181816] shadow-xs'
+                          : 'text-[#6E6C64] hover:text-[#181816]'
                       }`}
                     >
                       {f.label}
@@ -2703,15 +2825,15 @@ export default function AgentPortal() {
                 </div>
               </div>
 
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] overflow-hidden">
                 {filteredBookings.length === 0 ? (
-                  <div className="p-8 text-center text-xs sm:text-sm text-[#64748B]">
+                  <div className="p-8 text-center text-xs sm:text-sm text-[#6E6C64]">
                     No bookings found.
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#F1F5F9]">
+                  <div className="divide-y divide-[#EFECE6]">
                     {/* Compact Desktop Header Row */}
-                    <div className="hidden md:grid md:grid-cols-12 gap-3 px-4 py-2.5 bg-[#F8FAFC] text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                    <div className="hidden md:grid md:grid-cols-12 gap-3 px-4 py-2.5 bg-[#F4F3EE] text-[10px] font-semibold uppercase tracking-wider text-[#6E6C64]">
                       <div className="col-span-2">Date / Code</div>
                       <div className="col-span-3">Guest</div>
                       <div className="col-span-4">Product</div>
@@ -2736,20 +2858,20 @@ export default function AgentPortal() {
                         <div
                           key={b.id}
                           onClick={() => setDetailBooking(b)}
-                          className="px-3.5 sm:px-4 py-2.5 hover:bg-[#F8FAFC] active:bg-slate-50 cursor-pointer transition-colors"
+                          className="px-3.5 sm:px-4 py-2.5 hover:bg-[#F4F3EE] active:bg-slate-50 cursor-pointer transition-colors"
                         >
                           {/* Compact Mobile 2-Line Row */}
                           <div className="md:hidden space-y-0.5">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[13px] font-semibold text-[#0F172A] truncate">
+                              <span className="text-[15px] font-bold text-[#181816] truncate">
                                 {b.customerData?.fullName || 'Guest'}
                               </span>
-                              <span className="text-[13px] font-bold text-[#0F172A] tabular-nums shrink-0">
+                              <span className="text-[15px] font-extrabold text-[#181816] tabular-nums shrink-0">
                                 {formatIDR(inv.billableTotal)}
                               </span>
                             </div>
                             <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                              <span className="text-[#64748B] truncate">
+                              <span className="text-[#6E6C64] truncate">
                                 {b.date || '—'} · {productLabel} · {pax}p
                               </span>
                               <span className={`font-semibold shrink-0 ${payMeta.textClass}`}>
@@ -2761,28 +2883,28 @@ export default function AgentPortal() {
                           {/* Compact Desktop Single-Row */}
                           <div className="hidden md:grid md:grid-cols-12 gap-3 items-center">
                             <div className="col-span-2 tabular-nums leading-tight">
-                              <div className="text-xs font-semibold text-[#0F172A]">
+                              <div className="text-xs font-semibold text-[#181816]">
                                 {b.date || '—'}
                               </div>
-                              <div className="text-[11px] text-[#64748B]">
+                              <div className="text-[11px] text-[#6E6C64]">
                                 #{b.id.slice(-6).toUpperCase()}
                               </div>
                             </div>
 
                             <div className="col-span-3 min-w-0">
-                              <div className="text-xs font-semibold text-[#0F172A] truncate">
+                              <div className="text-xs font-semibold text-[#181816] truncate">
                                 {b.customerData?.fullName || 'Guest'}
                               </div>
                             </div>
 
                             <div className="col-span-4 min-w-0">
-                              <div className="text-xs text-[#475569] truncate tabular-nums">
+                              <div className="text-xs text-[#57554E] truncate tabular-nums">
                                 {productLabel} · {pax} pax
                               </div>
                             </div>
 
                             <div className="col-span-2 text-right tabular-nums leading-tight">
-                              <div className="text-xs font-bold text-[#0F172A]">
+                              <div className="text-xs font-bold text-[#181816]">
                                 {formatIDR(inv.billableTotal)}
                               </div>
                               <div className={`text-[10px] font-semibold ${payMeta.textClass}`}>
@@ -2799,7 +2921,7 @@ export default function AgentPortal() {
                                   e.stopPropagation();
                                   setInvoiceModalBooking(b);
                                 }}
-                                className="min-w-[32px] min-h-[32px] rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#F0FDFA] hover:border-[#99F6E4] text-[#0F766E] flex items-center justify-center cursor-pointer"
+                                className="min-w-[32px] min-h-[32px] rounded-lg border border-[#E9E7E0] bg-white hover:bg-[#E6F7F4] hover:border-[#A8E4DA] text-[#008C76] flex items-center justify-center cursor-pointer"
                               >
                                 <Printer className="w-3.5 h-3.5" />
                               </button>
@@ -2821,53 +2943,53 @@ export default function AgentPortal() {
             <div className="space-y-5">
               {/* Contract Terms Header (2-col on mobile, 4-col on desktop) */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 tabular-nums">
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] truncate">
                     Contract Basis
                   </div>
-                  <div className="text-sm sm:text-base font-bold text-[#0F766E] mt-1 leading-tight">
+                  <div className="text-sm sm:text-base font-bold text-[#008C76] mt-1 leading-tight">
                     {agentProfile.contractMode === 'net_rate'
                       ? 'Net Rate'
                       : 'Commission'}
                   </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-0.5 leading-snug">
+                  <div className="text-[11px] sm:text-xs text-[#6E6C64] mt-0.5 leading-snug">
                     {agentProfile.contractMode === 'net_rate'
                       ? 'Wholesale net rates'
                       : `${agentProfile.commissionRatePct}% booking comm.`}
                   </div>
                 </div>
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] truncate">
                     On-Site Comm.
                   </div>
-                  <div className="text-sm sm:text-base font-bold text-[#0F172A] mt-1 leading-tight">
+                  <div className="text-sm sm:text-base font-bold text-[#181816] mt-1 leading-tight">
                     {agentProfile.onSiteCommissionRatePct}%
                   </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-0.5 leading-snug">
+                  <div className="text-[11px] sm:text-xs text-[#6E6C64] mt-0.5 leading-snug">
                     Auto-credited on POS add-ons
                   </div>
                 </div>
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] truncate">
                     Payment Terms
                   </div>
-                  <div className="text-sm sm:text-base font-bold text-[#0F172A] mt-1 leading-tight capitalize">
+                  <div className="text-sm sm:text-base font-bold text-[#181816] mt-1 leading-tight capitalize">
                     {agentProfile.paymentMode.replace('_', ' ')}
                   </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-0.5 leading-snug truncate">
+                  <div className="text-[11px] sm:text-xs text-[#6E6C64] mt-0.5 leading-snug truncate">
                     Channel: {agentProfile.channelType}
                   </div>
                 </div>
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] truncate">
                     Credit Limit
                   </div>
-                  <div className="text-sm sm:text-base font-bold text-[#0F172A] mt-1 leading-tight truncate">
+                  <div className="text-sm sm:text-base font-bold text-[#181816] mt-1 leading-tight truncate">
                     {agentProfile.creditLimitIDR > 0
                       ? formatIDR(agentProfile.creditLimitIDR)
                       : 'Prepaid'}
                   </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-0.5 leading-snug truncate">
+                  <div className="text-[11px] sm:text-xs text-[#6E6C64] mt-0.5 leading-snug truncate">
                     {agentProfile.creditLimitIDR > 0
                       ? `Avail: ${formatIDR(summaryStats.creditAvailable)}`
                       : 'Via bank transfer'}
@@ -2876,7 +2998,7 @@ export default function AgentPortal() {
               </div>
 
               {/* Search, Category Filter & CSV Export */}
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
                   <div className="relative flex-1 max-w-sm">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -2885,17 +3007,17 @@ export default function AgentPortal() {
                       value={rateSearch}
                       onChange={(e) => setRateSearch(e.target.value)}
                       placeholder="Search product or SKU..."
-                      className="w-full min-h-[40px] pl-9 pr-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-h-[40px] pl-9 pr-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
-                  <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl overflow-x-auto">
+                  <div className="flex items-center gap-1 p-1 bg-[#EFECE6] rounded-xl overflow-x-auto">
                     <button
                       type="button"
                       onClick={() => setRateCategoryFilter('all')}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         rateCategoryFilter === 'all'
-                          ? 'bg-white text-[#0F172A] shadow-xs'
-                          : 'text-[#64748B]'
+                          ? 'bg-white text-[#181816] shadow-xs'
+                          : 'text-[#6E6C64]'
                       }`}
                     >
                       All
@@ -2907,8 +3029,8 @@ export default function AgentPortal() {
                         onClick={() => setRateCategoryFilter(m.key)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                           rateCategoryFilter === m.key
-                            ? 'bg-white text-[#0F172A] shadow-xs'
-                            : 'text-[#64748B]'
+                            ? 'bg-white text-[#181816] shadow-xs'
+                            : 'text-[#6E6C64]'
                         }`}
                       >
                         {m.label}
@@ -2944,33 +3066,33 @@ export default function AgentPortal() {
                       ])
                     )
                   }
-                  className="min-h-[40px] px-3.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F172A] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  className="min-h-[40px] px-3.5 rounded-xl border border-[#E9E7E0] bg-white hover:bg-[#F4F3EE] text-xs font-semibold text-[#181816] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+                  <Download className="w-3.5 h-3.5 text-[#008C76]" />
                   <span>Export Rate Sheet CSV</span>
                 </button>
               </div>
 
               {/* Rate Sheet Table */}
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                <div className="hidden md:grid md:grid-cols-12 gap-3 px-5 py-3 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] overflow-hidden">
+                <div className="hidden md:grid md:grid-cols-12 gap-3 px-5 py-3 bg-[#F4F3EE] text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64]">
                   <div className="col-span-4">Product / SKU</div>
                   <div className="col-span-2 text-right">Published Rate</div>
                   <div className="col-span-2 text-right">Contract Term</div>
                   <div className="col-span-2 text-right">Net Payable</div>
                   <div className="col-span-2 text-right">Action</div>
                 </div>
-                <div className="divide-y divide-[#F1F5F9]">
+                <div className="divide-y divide-[#EFECE6]">
                   {filteredRates.map((item) => (
                     <div
                       key={item.id}
-                      className="px-4 sm:px-5 py-3.5 hover:bg-[#F8FAFC] grid grid-cols-1 md:grid-cols-12 gap-2.5 md:gap-3 items-center transition-colors"
+                      className="px-4 sm:px-5 py-3.5 hover:bg-[#F4F3EE] grid grid-cols-1 md:grid-cols-12 gap-2.5 md:gap-3 items-center transition-colors"
                     >
                       <div className="md:col-span-4 min-w-0">
-                        <div className="text-sm font-semibold text-[#0F172A] truncate">
+                        <div className="text-sm font-semibold text-[#181816] truncate">
                           {item.name}
                         </div>
-                        <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
+                        <div className="text-[11px] sm:text-xs text-[#6E6C64] tabular-nums truncate">
                           {CATEGORY_LABELS[item.categoryKey]} · {item.sku} · {item.unitLabel}
                           {item.hasCustomOverride ? ' · Custom' : ''}
                         </div>
@@ -2978,15 +3100,15 @@ export default function AgentPortal() {
 
                       {/* Compact 2-column pricing summary on mobile */}
                       <div className="grid grid-cols-2 gap-2 md:contents">
-                        <div className="md:col-span-2 md:text-right text-xs text-[#475569] tabular-nums">
-                          <span className="md:hidden block text-[10px] uppercase tracking-wider text-[#64748B]">
+                        <div className="md:col-span-2 md:text-right text-xs text-[#57554E] tabular-nums">
+                          <span className="md:hidden block text-[10px] uppercase tracking-wider text-[#6E6C64]">
                             Published
                           </span>
                           {formatIDR(item.publishedPrice)}
                         </div>
 
-                        <div className="md:col-span-2 md:text-right text-xs font-semibold text-[#0F766E] tabular-nums">
-                          <span className="md:hidden block text-[10px] uppercase tracking-wider text-[#64748B] font-semibold">
+                        <div className="md:col-span-2 md:text-right text-xs font-semibold text-[#008C76] tabular-nums">
+                          <span className="md:hidden block text-[10px] uppercase tracking-wider text-[#6E6C64] font-semibold">
                             Contract Term
                           </span>
                           {item.pricingBasis === 'net_rate'
@@ -2996,8 +3118,8 @@ export default function AgentPortal() {
                       </div>
 
                       <div className="flex items-center justify-between md:contents pt-1 md:pt-0">
-                        <div className="md:col-span-2 md:text-right text-sm font-bold text-[#0F172A] tabular-nums">
-                          <span className="md:hidden block text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                        <div className="md:col-span-2 md:text-right text-sm font-bold text-[#181816] tabular-nums">
+                          <span className="md:hidden block text-[10px] font-semibold uppercase tracking-wider text-[#6E6C64]">
                             Net Payable
                           </span>
                           {formatIDR(item.payablePerAdultIDR)}
@@ -3007,7 +3129,7 @@ export default function AgentPortal() {
                           <button
                             type="button"
                             onClick={() => openBookingWithProduct(item.id)}
-                            className="min-h-[40px] md:min-h-[34px] px-4 md:px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] md:min-h-[34px] px-4 md:px-3 rounded-lg bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                           >
                             Book Now
                           </button>
@@ -3027,14 +3149,14 @@ export default function AgentPortal() {
             <div className="space-y-5">
               {/* Commission Summary KPI Row (2-col on mobile, 3-col on desktop) */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4 tabular-nums">
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] truncate">
                     Total Commission
                   </div>
-                  <div className="text-base sm:text-2xl font-bold text-[#0F766E] mt-1 leading-tight truncate">
+                  <div className="text-base sm:text-2xl font-bold text-[#008C76] mt-1 leading-tight truncate">
                     {formatIDR(summaryStats.totalCommissionEarned)}
                   </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-1 truncate">
+                  <div className="text-[11px] sm:text-xs text-[#6E6C64] mt-1 truncate">
                     <span className="sm:hidden">On-site: {formatIDR(summaryStats.onSiteCommissionIDR)}</span>
                     <span className="hidden sm:inline">
                       Booking: {formatIDR(summaryStats.bookingCommissionTotal)} · On-Site:{' '}
@@ -3042,33 +3164,33 @@ export default function AgentPortal() {
                     </span>
                   </div>
                 </div>
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] truncate">
                     Pending Payout
                   </div>
                   <div className="text-base sm:text-2xl font-bold text-[#D97706] mt-1 leading-tight truncate">
                     {formatIDR(summaryStats.pendingPosPayoutIDR)}
                   </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-1 truncate">
+                  <div className="text-[11px] sm:text-xs text-[#6E6C64] mt-1 truncate">
                     Awaiting transfer
                   </div>
                 </div>
-                <div className="col-span-2 sm:col-span-1 bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
-                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                <div className="col-span-2 sm:col-span-1 bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] truncate">
                     Settled Commission Payouts
                   </div>
                   <div className="text-base sm:text-2xl font-bold text-[#059669] mt-1 leading-tight truncate">
                     {formatIDR(summaryStats.settledPayoutIDR)}
                   </div>
-                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-1 truncate">
+                  <div className="text-[11px] sm:text-xs text-[#6E6C64] mt-1 truncate">
                     Disbursed to {agentProfile?.bankName || 'your registered bank'}
                   </div>
                 </div>
               </div>
 
               {/* Filter & CSV Export */}
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl overflow-x-auto">
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-1 p-1 bg-[#EFECE6] rounded-xl overflow-x-auto">
                   {(
                     [
                       { id: 'all', label: 'All Activity' },
@@ -3083,8 +3205,8 @@ export default function AgentPortal() {
                       onClick={() => setTxFilter(f.id)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         txFilter === f.id
-                          ? 'bg-white text-[#0F172A] shadow-xs'
-                          : 'text-[#64748B]'
+                          ? 'bg-white text-[#181816] shadow-xs'
+                          : 'text-[#6E6C64]'
                       }`}
                     >
                       {f.label}
@@ -3110,22 +3232,22 @@ export default function AgentPortal() {
                       ])
                     )
                   }
-                  className="min-h-[38px] px-3.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F172A] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  className="min-h-[38px] px-3.5 rounded-xl border border-[#E9E7E0] bg-white hover:bg-[#F4F3EE] text-xs font-semibold text-[#181816] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F766E]" />
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#008C76]" />
                   <span>Export CSV</span>
                 </button>
               </div>
 
               {/* Ledger List */}
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] overflow-hidden">
                 {transactionLedger.length === 0 ? (
-                  <div className="p-10 text-center text-sm text-[#64748B]">
+                  <div className="p-10 text-center text-sm text-[#6E6C64]">
                     No transactions recorded for this filter yet.
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#F1F5F9]">
-                    <div className="hidden md:grid md:grid-cols-12 gap-3 px-5 py-3 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                  <div className="divide-y divide-[#EFECE6]">
+                    <div className="hidden md:grid md:grid-cols-12 gap-3 px-5 py-3 bg-[#F4F3EE] text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64]">
                       <div className="col-span-2">Date / Ref</div>
                       <div className="col-span-4">Description</div>
                       <div className="col-span-2 text-right">Gross</div>
@@ -3135,26 +3257,26 @@ export default function AgentPortal() {
                     {transactionLedger.map((row) => (
                       <div
                         key={row.id}
-                        className="px-5 py-3.5 hover:bg-[#F8FAFC] grid grid-cols-1 md:grid-cols-12 gap-3 items-center transition-colors"
+                        className="px-5 py-3.5 hover:bg-[#F4F3EE] grid grid-cols-1 md:grid-cols-12 gap-3 items-center transition-colors"
                       >
                         <div className="md:col-span-2 tabular-nums">
-                          <div className="text-xs font-bold text-[#0F172A]">{row.reference}</div>
-                          <div className="text-xs text-[#64748B]">{row.date}</div>
+                          <div className="text-xs font-bold text-[#181816]">{row.reference}</div>
+                          <div className="text-xs text-[#6E6C64]">{row.date}</div>
                         </div>
                         <div className="md:col-span-4 min-w-0">
-                          <div className="text-sm font-semibold text-[#0F172A] truncate">
+                          <div className="text-sm font-semibold text-[#181816] truncate">
                             {row.description}
                           </div>
-                          <div className="text-xs text-[#64748B]">{row.typeLabel}</div>
+                          <div className="text-xs text-[#6E6C64]">{row.typeLabel}</div>
                         </div>
-                        <div className="md:col-span-2 md:text-right text-xs text-[#475569] tabular-nums">
+                        <div className="md:col-span-2 md:text-right text-xs text-[#57554E] tabular-nums">
                           {row.grossIDR > 0 ? formatIDR(row.grossIDR) : '—'}
                         </div>
-                        <div className="md:col-span-2 md:text-right text-xs font-semibold text-[#0F766E] tabular-nums">
+                        <div className="md:col-span-2 md:text-right text-xs font-semibold text-[#008C76] tabular-nums">
                           {row.commissionIDR > 0 ? formatIDR(row.commissionIDR) : '—'}
                         </div>
                         <div className="md:col-span-2 md:text-right tabular-nums">
-                          <div className="text-sm font-bold text-[#0F172A]">
+                          <div className="text-sm font-bold text-[#181816]">
                             {formatIDR(row.netIDR)}
                           </div>
                           <div
@@ -3183,15 +3305,15 @@ export default function AgentPortal() {
           {activeTab === 'invoices' && (
             <div className="space-y-4">
               {/* Pill Sub-tab Switcher */}
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-full self-start">
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="inline-flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full self-start">
                   <button
                     type="button"
                     onClick={() => setInvoiceSubTab('invoices')}
                     className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                       invoiceSubTab === 'invoices'
-                        ? 'bg-[#0F172A] text-white shadow-xs'
-                        : 'text-[#64748B] hover:text-[#0F172A]'
+                        ? 'bg-[#181816] text-white shadow-xs'
+                        : 'text-[#6E6C64] hover:text-[#181816]'
                     }`}
                   >
                     Invoices ({agentBookings.filter((b) => b.status !== 'cancelled').length})
@@ -3201,8 +3323,8 @@ export default function AgentPortal() {
                     onClick={() => setInvoiceSubTab('payment-history')}
                     className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                       invoiceSubTab === 'payment-history'
-                        ? 'bg-[#0F172A] text-white shadow-xs'
-                        : 'text-[#64748B] hover:text-[#0F172A]'
+                        ? 'bg-[#181816] text-white shadow-xs'
+                        : 'text-[#6E6C64] hover:text-[#181816]'
                     }`}
                   >
                     Payments ({confirmedReceipts.length + agentPaymentSubmissions.length})
@@ -3210,7 +3332,7 @@ export default function AgentPortal() {
                 </div>
 
                 {invoiceSubTab === 'invoices' ? (
-                  <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-full self-start sm:self-auto">
+                  <div className="inline-flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full self-start sm:self-auto">
                     {(
                       [
                         { id: 'all', label: 'All' },
@@ -3224,8 +3346,8 @@ export default function AgentPortal() {
                         onClick={() => setInvoiceStatusFilter(f.id)}
                         className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                           invoiceStatusFilter === f.id
-                            ? 'bg-[#0F172A] text-white shadow-xs'
-                            : 'text-[#64748B] hover:text-[#0F172A]'
+                            ? 'bg-[#181816] text-white shadow-xs'
+                            : 'text-[#6E6C64] hover:text-[#181816]'
                         }`}
                       >
                         {f.label}
@@ -3236,7 +3358,7 @@ export default function AgentPortal() {
                   <button
                     type="button"
                     onClick={() => selectTab('payment-form')}
-                    className="min-h-[38px] px-4 rounded-full bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap self-start sm:self-auto"
+                    className="min-h-[38px] px-4 rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-semibold cursor-pointer whitespace-nowrap self-start sm:self-auto"
                   >
                     Submit New Payment
                   </button>
@@ -3244,16 +3366,16 @@ export default function AgentPortal() {
               </div>
 
               {invoiceSubTab === 'invoices' ? (
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] overflow-hidden">
                   {filteredInvoices.length === 0 ? (
-                    <div className="p-8 text-center text-xs sm:text-sm text-[#64748B]">
+                    <div className="p-8 text-center text-xs sm:text-sm text-[#6E6C64]">
                       No invoices match this filter.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
                       <table className="w-full border-collapse text-left">
                         <thead>
-                          <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                          <tr className="bg-[#F4F3EE] border-b border-[#E9E7E0] text-[10px] font-semibold uppercase tracking-wider text-[#6E6C64]">
                             <th className="py-2.5 pl-4 pr-2 whitespace-nowrap">Invoice #</th>
                             <th className="py-2.5 px-2 whitespace-nowrap">Guest</th>
                             <th className="py-2.5 px-2 whitespace-nowrap text-right hidden sm:table-cell">
@@ -3269,40 +3391,40 @@ export default function AgentPortal() {
                             </th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#F1F5F9] text-xs tabular-nums">
+                        <tbody className="divide-y divide-[#EFECE6] text-xs tabular-nums">
                           {filteredInvoices.map(({ booking, summary }) => (
                             <tr
                               key={booking.id}
                               onClick={() => setInvoiceModalBooking(booking)}
-                              className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                              className="hover:bg-[#F4F3EE] transition-colors cursor-pointer"
                             >
                               <td className="py-2.5 pl-4 pr-2 whitespace-nowrap align-middle">
-                                <div className="font-semibold text-[#0F172A]">
+                                <div className="font-semibold text-[#181816]">
                                   {summary.invoiceNumber}
                                 </div>
-                                <div className="text-[11px] text-[#64748B]">
+                                <div className="text-[11px] text-[#6E6C64]">
                                   Due {summary.invoiceDueDate}
                                 </div>
                               </td>
                               <td className="py-2.5 px-2 max-w-[180px] align-middle">
-                                <div className="font-semibold text-[#0F172A] truncate">
+                                <div className="font-semibold text-[#181816] truncate">
                                   {booking.customerData?.fullName || 'Guest'}
                                 </div>
-                                <div className="text-[11px] text-[#64748B] truncate">
+                                <div className="text-[11px] text-[#6E6C64] truncate">
                                   {booking.tourTitle || booking.packageName} · {summary.totalPax}p
                                 </div>
                               </td>
                               <td className="py-2.5 px-2 text-right whitespace-nowrap align-middle hidden sm:table-cell">
-                                <div className="font-semibold text-[#0F172A]">
+                                <div className="font-semibold text-[#181816]">
                                   {formatIDR(summary.billableTotal)}
                                 </div>
                                 {summary.comm > 0 && (
-                                  <div className="text-[10px] text-[#0F766E]">
+                                  <div className="text-[10px] text-[#008C76]">
                                     -{formatIDR(summary.comm)}
                                   </div>
                                 )}
                               </td>
-                              <td className="py-2.5 px-2 text-right whitespace-nowrap align-middle hidden md:table-cell text-[#475569]">
+                              <td className="py-2.5 px-2 text-right whitespace-nowrap align-middle hidden md:table-cell text-[#57554E]">
                                 {formatIDR(summary.paidAmount)}
                               </td>
                               <td className="py-2.5 px-2 text-right whitespace-nowrap align-middle">
@@ -3329,16 +3451,16 @@ export default function AgentPortal() {
                                     aria-label={`View invoice ${summary.invoiceNumber}`}
                                     title="View Invoice"
                                     onClick={() => setInvoiceModalBooking(booking)}
-                                    className="min-w-[30px] min-h-[30px] px-2 rounded-lg border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] inline-flex items-center justify-center gap-1 cursor-pointer"
+                                    className="min-w-[30px] min-h-[30px] px-2 rounded-lg border border-[#E9E7E0] bg-white hover:bg-slate-50 text-[#181816] inline-flex items-center justify-center gap-1 cursor-pointer"
                                   >
-                                    <Printer className="w-3.5 h-3.5 text-[#64748B]" />
+                                    <Printer className="w-3.5 h-3.5 text-[#6E6C64]" />
                                     <span className="hidden lg:inline font-semibold">View</span>
                                   </button>
                                   {summary.balanceDue > 0 && booking.paymentStatus !== 'paid' && (
                                     <button
                                       type="button"
                                       onClick={() => openPayFormForBooking(booking)}
-                                      className="min-h-[30px] px-2.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold cursor-pointer"
+                                      className="min-h-[30px] px-2.5 rounded-lg bg-[#181816] hover:bg-[#2A2A27] text-white font-semibold cursor-pointer"
                                     >
                                       Pay
                                     </button>
@@ -3355,21 +3477,21 @@ export default function AgentPortal() {
               ) : (
                 <div className="space-y-5">
                   {/* Submitted Payment Confirmations */}
-                  <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                    <div className="px-5 py-4 border-b border-[#E2E8F0]">
-                      <h3 className="text-sm font-bold text-[#0F172A]">
+                  <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] overflow-hidden">
+                    <div className="px-5 py-4 border-b border-[#E9E7E0]">
+                      <h3 className="text-sm font-bold text-[#181816]">
                         Submitted Payment Confirmations
                       </h3>
-                      <p className="text-xs text-[#64748B]">
+                      <p className="text-xs text-[#6E6C64]">
                         Bank transfers &amp; receipts submitted via your Payment Form
                       </p>
                     </div>
                     {agentPaymentSubmissions.length === 0 ? (
-                      <div className="p-8 text-center text-xs text-[#64748B]">
+                      <div className="p-8 text-center text-xs text-[#6E6C64]">
                         No payment confirmations submitted yet.
                       </div>
                     ) : (
-                      <div className="divide-y divide-[#F1F5F9]">
+                      <div className="divide-y divide-[#EFECE6]">
                         {agentPaymentSubmissions.map((sub) => (
                           <div
                             key={sub.id}
@@ -3377,31 +3499,31 @@ export default function AgentPortal() {
                           >
                             <div className="space-y-1 min-w-0">
                               <div className="flex flex-wrap items-center gap-2 text-xs">
-                                <span className="font-bold text-[#0F172A] tabular-nums">
+                                <span className="font-bold text-[#181816] tabular-nums">
                                   {sub.referenceCode}
                                 </span>
                                 <span aria-hidden="true">·</span>
-                                <span className="text-[#64748B] tabular-nums">{sub.transferDate}</span>
+                                <span className="text-[#6E6C64] tabular-nums">{sub.transferDate}</span>
                                 <span aria-hidden="true">·</span>
-                                <span className="text-[#475569]">{sub.paymentMethod}</span>
+                                <span className="text-[#57554E]">{sub.paymentMethod}</span>
                               </div>
-                              <div className="text-xs text-[#64748B]">
+                              <div className="text-xs text-[#6E6C64]">
                                 Sender: {sub.senderAccountName} ({sub.senderBank}) · Ref:{' '}
-                                <span className="font-mono text-[#0F172A]">
+                                <span className="font-mono text-[#181816]">
                                   {sub.transferReference}
                                 </span>
                               </div>
                               {sub.invoiceNumbers?.length > 0 && (
-                                <div className="text-[11px] text-[#0F766E] tabular-nums">
+                                <div className="text-[11px] text-[#008C76] tabular-nums">
                                   Invoices: {sub.invoiceNumbers.join(', ')}
                                 </div>
                               )}
                               {sub.notes && (
-                                <div className="text-[11px] text-[#64748B]">{sub.notes}</div>
+                                <div className="text-[11px] text-[#6E6C64]">{sub.notes}</div>
                               )}
                             </div>
                             <div className="sm:text-right shrink-0 tabular-nums space-y-1">
-                              <div className="text-sm font-bold text-[#0F172A]">
+                              <div className="text-sm font-bold text-[#181816]">
                                 {formatIDR(sub.amountIDR)}
                               </div>
                               <div
@@ -3424,7 +3546,7 @@ export default function AgentPortal() {
                                   href={sub.proofUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-block text-[11px] font-semibold text-[#0F766E] hover:underline"
+                                  className="inline-block text-[11px] font-semibold text-[#008C76] hover:underline"
                                 >
                                   View Receipt
                                 </a>
@@ -3437,31 +3559,31 @@ export default function AgentPortal() {
                   </div>
 
                   {/* Verified Accounting Receipts */}
-                  <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                    <div className="px-5 py-4 border-b border-[#E2E8F0]">
-                      <h3 className="text-sm font-bold text-[#0F172A]">
+                  <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] overflow-hidden">
+                    <div className="px-5 py-4 border-b border-[#E9E7E0]">
+                      <h3 className="text-sm font-bold text-[#181816]">
                         Verified Payment Receipts
                       </h3>
-                      <p className="text-xs text-[#64748B]">
+                      <p className="text-xs text-[#6E6C64]">
                         Official receipts posted by Caspla Accounting
                       </p>
                     </div>
                     {confirmedReceipts.length === 0 ? (
-                      <div className="p-8 text-center text-xs text-[#64748B]">
+                      <div className="p-8 text-center text-xs text-[#6E6C64]">
                         Verified receipts will appear here once Accounting records payment.
                       </div>
                     ) : (
-                      <div className="divide-y divide-[#F1F5F9]">
+                      <div className="divide-y divide-[#EFECE6]">
                         {confirmedReceipts.map((rc) => (
                           <div
                             key={rc.id}
                             className="px-5 py-3.5 flex items-center justify-between gap-3"
                           >
                             <div className="min-w-0">
-                              <div className="text-sm font-semibold text-[#0F172A] tabular-nums">
+                              <div className="text-sm font-semibold text-[#181816] tabular-nums">
                                 {rc.docNumber} · Ref {rc.referenceDocNo || '—'}
                               </div>
-                              <div className="text-xs text-[#64748B] truncate">
+                              <div className="text-xs text-[#6E6C64] truncate">
                                 {rc.date} · {rc.itemSummary}
                               </div>
                             </div>
@@ -3469,7 +3591,7 @@ export default function AgentPortal() {
                               <div className="text-sm font-bold text-emerald-700">
                                 {formatIDR(Number(rc.totalIDR || rc.total || 0))}
                               </div>
-                              <div className="text-[11px] text-[#64748B]">Posted Receipt</div>
+                              <div className="text-[11px] text-[#6E6C64]">Posted Receipt</div>
                             </div>
                           </div>
                         ))}
@@ -3488,37 +3610,37 @@ export default function AgentPortal() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               {/* Left: Official Caspla Bank Details + Select Open Invoices */}
               <div className="lg:col-span-5 space-y-5">
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 space-y-4">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-5 space-y-4">
                   <div className="flex items-center gap-2.5">
-                    <Landmark className="w-5 h-5 text-[#0F766E]" />
+                    <Landmark className="w-5 h-5 text-[#008C76]" />
                     <div>
-                      <h2 className="text-sm font-bold text-[#0F172A]">
+                      <h2 className="text-sm font-bold text-[#181816]">
                         Official Bank Account Details
                       </h2>
-                      <p className="text-xs text-[#64748B]">
+                      <p className="text-xs text-[#6E6C64]">
                         Transfer invoice settlement to Caspla Bali Group
                       </p>
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2 text-xs">
+                  <div className="p-4 rounded-xl bg-[#F4F3EE] border border-[#E9E7E0] space-y-2 text-xs">
                     <div className="flex justify-between gap-2">
-                      <span className="text-[#64748B]">Bank Name</span>
-                      <span className="font-semibold text-[#0F172A]">
+                      <span className="text-[#6E6C64]">Bank Name</span>
+                      <span className="font-semibold text-[#181816]">
                         {company.bankName || 'Bank Central Asia (BCA)'}
                       </span>
                     </div>
                     <div className="flex justify-between items-center gap-2">
-                      <span className="text-[#64748B]">Account Number</span>
+                      <span className="text-[#6E6C64]">Account Number</span>
                       <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-bold text-[#0F172A] tabular-nums">
+                        <span className="font-mono font-bold text-[#181816] tabular-nums">
                           {company.bankAccountNumber || 'Contact Accounting'}
                         </span>
                         {company.bankAccountNumber && (
                           <button
                             type="button"
                             onClick={handleCopyCompanyBank}
-                            className="p-1 rounded hover:bg-slate-200 text-[#0F766E] cursor-pointer"
+                            className="p-1 rounded hover:bg-slate-200 text-[#008C76] cursor-pointer"
                             title="Copy account number"
                           >
                             {copiedBank ? (
@@ -3531,15 +3653,15 @@ export default function AgentPortal() {
                       </div>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-[#64748B]">Account Holder</span>
-                      <span className="font-semibold text-[#0F172A]">
+                      <span className="text-[#6E6C64]">Account Holder</span>
+                      <span className="font-semibold text-[#181816]">
                         {company.bankAccountHolder || company.companyLegalName}
                       </span>
                     </div>
                     {company.swiftCode && (
                       <div className="flex justify-between gap-2">
-                        <span className="text-[#64748B]">SWIFT Code</span>
-                        <span className="font-mono font-semibold text-[#0F172A]">
+                        <span className="text-[#6E6C64]">SWIFT Code</span>
+                        <span className="font-mono font-semibold text-[#181816]">
                           {company.swiftCode}
                         </span>
                       </div>
@@ -3548,13 +3670,13 @@ export default function AgentPortal() {
                 </div>
 
                 {/* Select Invoices to Pay */}
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                  <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+                <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[#E9E7E0] flex items-center justify-between">
                     <div>
-                      <h3 className="text-sm font-bold text-[#0F172A]">
+                      <h3 className="text-sm font-bold text-[#181816]">
                         Select Open Invoices
                       </h3>
-                      <p className="text-xs text-[#64748B]">
+                      <p className="text-xs text-[#6E6C64]">
                         Check one or more invoices covered by this transfer
                       </p>
                     </div>
@@ -3568,7 +3690,7 @@ export default function AgentPortal() {
                             setSelectedInvoiceIds(unpaidInvoices.map((x) => x.booking.id));
                           }
                         }}
-                        className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                        className="text-xs font-semibold text-[#008C76] hover:underline cursor-pointer"
                       >
                         {selectedInvoiceIds.length === unpaidInvoices.length
                           ? 'Clear'
@@ -3578,18 +3700,18 @@ export default function AgentPortal() {
                   </div>
 
                   {unpaidInvoices.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-[#64748B]">
+                    <div className="p-6 text-center text-xs text-[#6E6C64]">
                       No open invoices right now. You can still submit an advance deposit payment using the form.
                     </div>
                   ) : (
-                    <div className="divide-y divide-[#F1F5F9] max-h-[340px] overflow-y-auto">
+                    <div className="divide-y divide-[#EFECE6] max-h-[340px] overflow-y-auto">
                       {unpaidInvoices.map(({ booking, summary }) => {
                         const checked = selectedInvoiceIds.includes(booking.id);
                         return (
                           <label
                             key={booking.id}
                             className={`px-5 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
-                              checked ? 'bg-[#F0FDFA]' : 'hover:bg-[#F8FAFC]'
+                              checked ? 'bg-[#E6F7F4]' : 'hover:bg-[#F4F3EE]'
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
@@ -3605,18 +3727,18 @@ export default function AgentPortal() {
                                     );
                                   }
                                 }}
-                                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
+                                className="w-4 h-4 accent-[#181816] rounded cursor-pointer"
                               />
                               <div className="min-w-0">
-                                <div className="text-xs font-bold text-[#0F172A] tabular-nums">
+                                <div className="text-xs font-bold text-[#181816] tabular-nums">
                                   {summary.invoiceNumber}
                                 </div>
-                                <div className="text-[11px] text-[#64748B] truncate">
+                                <div className="text-[11px] text-[#6E6C64] truncate">
                                   {booking.customerData?.fullName || 'Guest'} · {booking.date}
                                 </div>
                               </div>
                             </div>
-                            <span className="text-xs font-bold text-[#0F172A] tabular-nums shrink-0">
+                            <span className="text-xs font-bold text-[#181816] tabular-nums shrink-0">
                               {formatIDR(summary.balanceDue)}
                             </span>
                           </label>
@@ -3630,20 +3752,20 @@ export default function AgentPortal() {
               {/* Right: Payment Submission Form */}
               <form
                 onSubmit={handleSubmitPaymentForm}
-                className="lg:col-span-7 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6 space-y-4"
+                className="lg:col-span-7 bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-5 sm:p-6 space-y-4"
               >
-                <div className="pb-3 border-b border-[#F1F5F9]">
-                  <h2 className="text-base font-bold text-[#0F172A]">
+                <div className="pb-3 border-b border-[#EFECE6]">
+                  <h2 className="text-base font-bold text-[#181816]">
                     Submit Payment Confirmation
                   </h2>
-                  <p className="text-xs text-[#64748B] mt-0.5">
+                  <p className="text-xs text-[#6E6C64] mt-0.5">
                     Notify Caspla Accounting immediately after completing your transfer so invoices are marked Paid.
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">
+                    <label className="text-xs font-semibold text-[#57554E]">
                       Amount Transferred (IDR) *
                     </label>
                     <input
@@ -3653,34 +3775,34 @@ export default function AgentPortal() {
                       value={payAmountInput}
                       onChange={(e) => setPayAmountInput(e.target.value.replace(/[^0-9]/g, ''))}
                       placeholder="e.g. 1500000"
-                      className="w-full min-h-[42px] px-3 text-sm font-bold bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                      className="w-full min-h-[42px] px-3 text-sm font-bold bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none tabular-nums"
                     />
                     {Number(payAmountInput) > 0 && (
-                      <div className="text-[11px] text-[#0F766E] font-semibold tabular-nums">
+                      <div className="text-[11px] text-[#008C76] font-semibold tabular-nums">
                         {formatIDR(Number(payAmountInput))}
                       </div>
                     )}
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Transfer Date *</label>
+                    <label className="text-xs font-semibold text-[#57554E]">Transfer Date *</label>
                     <input
                       type="date"
                       required
                       value={payDate}
                       onChange={(e) => setPayDate(e.target.value)}
-                      className="w-full min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                      className="w-full min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none tabular-nums"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Payment Method</label>
+                    <label className="text-xs font-semibold text-[#57554E]">Payment Method</label>
                     <select
                       value={payMethod}
                       onChange={(e) => setPayMethod(e.target.value)}
-                      className="w-full min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     >
                       {PAYMENT_METHODS.map((pm) => (
                         <option key={pm} value={pm}>
@@ -3691,7 +3813,7 @@ export default function AgentPortal() {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">
+                    <label className="text-xs font-semibold text-[#57554E]">
                       Bank Reference / UTR # *
                     </label>
                     <input
@@ -3699,25 +3821,25 @@ export default function AgentPortal() {
                       value={transferRef}
                       onChange={(e) => setTransferRef(e.target.value)}
                       placeholder="e.g. TRF-8829104"
-                      className="w-full min-h-[42px] px-3 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-h-[42px] px-3 text-xs font-mono bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Sender Bank</label>
+                    <label className="text-xs font-semibold text-[#57554E]">Sender Bank</label>
                     <input
                       type="text"
                       value={senderBank}
                       onChange={(e) => setSenderBank(e.target.value)}
                       placeholder="e.g. BCA / Mandiri / Wise"
-                      className="w-full min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">
+                    <label className="text-xs font-semibold text-[#57554E]">
                       Sender Account Name
                     </label>
                     <input
@@ -3725,19 +3847,19 @@ export default function AgentPortal() {
                       value={senderAccountName}
                       onChange={(e) => setSenderAccountName(e.target.value)}
                       placeholder="PT Agency Name"
-                      className="w-full min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
                 </div>
 
                 {/* Upload Transfer Receipt */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#475569]">
+                  <label className="text-xs font-semibold text-[#57554E]">
                     Transfer Receipt Proof (Image or PDF, max 3 MB)
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2.5">
-                    <label className="min-h-[42px] px-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-xs font-semibold text-[#0F172A] inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
-                      <Upload className="w-4 h-4 text-[#0F766E]" />
+                    <label className="min-h-[42px] px-4 rounded-xl border border-[#E9E7E0] bg-[#F4F3EE] hover:bg-slate-100 text-xs font-semibold text-[#181816] inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
+                      <Upload className="w-4 h-4 text-[#008C76]" />
                       <span>{proofFileName ? 'Change File' : 'Upload Receipt'}</span>
                       <input
                         type="file"
@@ -3754,31 +3876,31 @@ export default function AgentPortal() {
                         setProofUrl(e.target.value);
                       }}
                       placeholder="Or paste receipt link (Google Drive, etc.)"
-                      className="flex-1 min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="flex-1 min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
                   {proofFileName && (
-                    <div className="text-xs text-[#0F766E] font-semibold">
+                    <div className="text-xs text-[#008C76] font-semibold">
                       Attached: {proofFileName}
                     </div>
                   )}
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#475569]">Notes for Accounting</label>
+                  <label className="text-xs font-semibold text-[#57554E]">Notes for Accounting</label>
                   <textarea
                     rows={2}
                     value={payNotes}
                     onChange={(e) => setPayNotes(e.target.value)}
                     placeholder="Optional payment breakdown or remark..."
-                    className="w-full p-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none resize-none"
+                    className="w-full p-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none resize-none"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={submittingPayment}
-                  className="w-full min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                  className="w-full min-h-[52px] rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-[15px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {submittingPayment ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -3799,87 +3921,87 @@ export default function AgentPortal() {
           {activeTab === 'bank-profile' && agentProfile && (
             <form
               onSubmit={handleSaveBankProfile}
-              className="max-w-2xl bg-white border border-[#E2E8F0] rounded-2xl p-6 space-y-5"
+              className="max-w-2xl bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-6 space-y-5"
             >
-              <div className="pb-4 border-b border-[#F1F5F9]">
-                <h2 className="text-base font-bold text-[#0F172A]">
+              <div className="pb-4 border-b border-[#EFECE6]">
+                <h2 className="text-base font-bold text-[#181816]">
                   Commission Payout Bank &amp; Contact Details
                 </h2>
-                <p className="text-xs text-[#64748B] mt-0.5">
+                <p className="text-xs text-[#6E6C64] mt-0.5">
                   Contract terms ({agentProfile.contractMode === 'net_rate' ? 'Net Rate' : `${agentProfile.commissionRatePct}% Commission`}, Credit Limit) are managed by Caspla Admin. Update your bank account below for commission payouts.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#475569]">Agency / Company</label>
+                  <label className="text-xs font-semibold text-[#57554E]">Agency / Company</label>
                   <input
                     type="text"
                     disabled
                     value={agentProfile.companyName}
-                    className="w-full min-h-[42px] px-3 text-xs bg-slate-100 border border-[#E2E8F0] rounded-xl text-slate-600"
+                    className="w-full min-h-[42px] px-3 text-xs bg-slate-100 border border-[#E9E7E0] rounded-xl text-slate-600"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#475569]">Partner Email</label>
+                  <label className="text-xs font-semibold text-[#57554E]">Partner Email</label>
                   <input
                     type="text"
                     disabled
                     value={agentProfile.email}
-                    className="w-full min-h-[42px] px-3 text-xs bg-slate-100 border border-[#E2E8F0] rounded-xl text-slate-600"
+                    className="w-full min-h-[42px] px-3 text-xs bg-slate-100 border border-[#E9E7E0] rounded-xl text-slate-600"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#475569]">Contact Person</label>
+                  <label className="text-xs font-semibold text-[#57554E]">Contact Person</label>
                   <input
                     type="text"
                     value={profileContactPerson}
                     onChange={(e) => setProfileContactPerson(e.target.value)}
-                    className="w-full min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                    className="w-full min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#475569]">WhatsApp / Phone</label>
+                  <label className="text-xs font-semibold text-[#57554E]">WhatsApp / Phone</label>
                   <input
                     type="tel"
                     value={profilePhone}
                     onChange={(e) => setProfilePhone(e.target.value)}
-                    className="w-full min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                    className="w-full min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                   />
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-[#F1F5F9] space-y-4">
-                <div className="text-xs font-bold text-[#0F172A]">Commission Payout Bank Account</div>
+              <div className="pt-3 border-t border-[#EFECE6] space-y-4">
+                <div className="text-xs font-bold text-[#181816]">Commission Payout Bank Account</div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Bank Name</label>
+                    <label className="text-xs font-semibold text-[#57554E]">Bank Name</label>
                     <input
                       type="text"
                       value={profileBankName}
                       onChange={(e) => setProfileBankName(e.target.value)}
                       placeholder="BCA / Mandiri"
-                      className="w-full min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Account Number</label>
+                    <label className="text-xs font-semibold text-[#57554E]">Account Number</label>
                     <input
                       type="text"
                       value={profileBankAccount}
                       onChange={(e) => setProfileBankAccount(e.target.value)}
                       placeholder="1234567890"
-                      className="w-full min-h-[42px] px-3 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                      className="w-full min-h-[42px] px-3 text-xs font-mono bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none tabular-nums"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Account Holder</label>
+                    <label className="text-xs font-semibold text-[#57554E]">Account Holder</label>
                     <input
                       type="text"
                       value={profileBankHolder}
                       onChange={(e) => setProfileBankHolder(e.target.value)}
                       placeholder="PT Agency Travel"
-                      className="w-full min-h-[42px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-h-[42px] px-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
                     />
                   </div>
                 </div>
@@ -3888,7 +4010,7 @@ export default function AgentPortal() {
               <button
                 type="submit"
                 disabled={savingProfile}
-                className="min-h-[44px] px-6 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-6 rounded-xl bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
               >
                 {savingProfile ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -3919,15 +4041,15 @@ export default function AgentPortal() {
               const linkedBands = bandsByBookingId[detailBooking.id] || [];
               return (
                 <>
-                  <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#E2E8F0]">
+                  <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#E9E7E0]">
                     <div>
-                      <div className="text-xs font-semibold text-[#0F766E] tabular-nums">
+                      <div className="text-xs font-semibold text-[#008C76] tabular-nums">
                         Booking #{detailBooking.id.slice(-6).toUpperCase()} · {sum.invoiceNumber}
                       </div>
-                      <h3 className="text-lg font-bold text-[#0F172A] mt-0.5">
+                      <h3 className="text-lg font-bold text-[#181816] mt-0.5">
                         {detailBooking.customerData?.fullName || 'Guest'}
                       </h3>
-                      <div className="text-xs text-[#64748B]">
+                      <div className="text-xs text-[#6E6C64]">
                         {detailBooking.tourTitle || detailBooking.packageName}
                       </div>
                     </div>
@@ -3942,28 +4064,28 @@ export default function AgentPortal() {
 
                   {/* Guest & Schedule */}
                   <div className="grid grid-cols-2 gap-3 text-xs tabular-nums">
-                    <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                      <div className="text-[#64748B]">Travel Date</div>
-                      <div className="font-bold text-[#0F172A] mt-0.5">
+                    <div className="p-3 rounded-xl bg-[#F4F3EE] border border-[#E9E7E0]">
+                      <div className="text-[#6E6C64]">Travel Date</div>
+                      <div className="font-bold text-[#181816] mt-0.5">
                         {detailBooking.date} {detailBooking.timeSlot ? `· ${detailBooking.timeSlot}` : ''}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                      <div className="text-[#64748B]">Participants</div>
-                      <div className="font-bold text-[#0F172A] mt-0.5">
+                    <div className="p-3 rounded-xl bg-[#F4F3EE] border border-[#E9E7E0]">
+                      <div className="text-[#6E6C64]">Participants</div>
+                      <div className="font-bold text-[#181816] mt-0.5">
                         {detailBooking.participants?.adults || 0} Adult,{' '}
                         {detailBooking.participants?.children || 0} Child
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                      <div className="text-[#64748B]">Guest Phone</div>
-                      <div className="font-semibold text-[#0F172A] mt-0.5">
+                    <div className="p-3 rounded-xl bg-[#F4F3EE] border border-[#E9E7E0]">
+                      <div className="text-[#6E6C64]">Guest Phone</div>
+                      <div className="font-semibold text-[#181816] mt-0.5">
                         {detailBooking.customerData?.phone || '—'}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
-                      <div className="text-[#64748B]">Voucher / Ref</div>
-                      <div className="font-semibold text-[#0F172A] mt-0.5">
+                    <div className="p-3 rounded-xl bg-[#F4F3EE] border border-[#E9E7E0]">
+                      <div className="text-[#6E6C64]">Voucher / Ref</div>
+                      <div className="font-semibold text-[#181816] mt-0.5">
                         {detailBooking.agentBookingId || '—'}
                       </div>
                     </div>
@@ -3971,8 +4093,8 @@ export default function AgentPortal() {
 
                   {/* Itemized Products Breakdown */}
                   {Array.isArray(detailBooking.bookedItems) && detailBooking.bookedItems.length > 0 && (
-                    <div className="rounded-xl border border-[#E2E8F0] divide-y divide-[#F1F5F9] overflow-hidden text-xs tabular-nums">
-                      <div className="px-3.5 py-2 bg-[#F8FAFC] text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                    <div className="rounded-xl border border-[#E9E7E0] divide-y divide-[#EFECE6] overflow-hidden text-xs tabular-nums">
+                      <div className="px-3.5 py-2 bg-[#F4F3EE] text-[10px] font-semibold uppercase tracking-wider text-[#6E6C64]">
                         Booked Products ({detailBooking.bookedItems.length})
                       </div>
                       {detailBooking.bookedItems.map((line, i) => (
@@ -3981,15 +4103,15 @@ export default function AgentPortal() {
                           className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white"
                         >
                           <div className="min-w-0">
-                            <div className="font-semibold text-[#0F172A] truncate">
+                            <div className="font-semibold text-[#181816] truncate">
                               {line.title || line.packageName}
                             </div>
-                            <div className="text-[11px] text-[#64748B]">
+                            <div className="text-[11px] text-[#6E6C64]">
                               {line.adultQty || 0} adult
                               {line.childQty ? `, ${line.childQty} child` : ''}
                             </div>
                           </div>
-                          <div className="font-bold text-[#0F172A] shrink-0">
+                          <div className="font-bold text-[#181816] shrink-0">
                             {formatIDR(line.subtotal || 0)}
                           </div>
                         </div>
@@ -3998,47 +4120,47 @@ export default function AgentPortal() {
                   )}
 
                   {/* Contract Pricing & Payment Summary */}
-                  <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2 text-xs tabular-nums">
+                  <div className="p-4 rounded-xl bg-[#F4F3EE] border border-[#E9E7E0] space-y-2 text-xs tabular-nums">
                     <div className="flex justify-between">
-                      <span className="text-[#64748B]">Contract Basis</span>
-                      <span className="font-semibold text-[#0F172A]">
+                      <span className="text-[#6E6C64]">Contract Basis</span>
+                      <span className="font-semibold text-[#181816]">
                         {detailBooking.agentContractMode === 'net_rate'
                           ? 'Net Rate Contract'
                           : `Commission (${detailBooking.agentCommissionPercent || 0}%)`}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#64748B]">Gross Amount</span>
-                      <span className="font-semibold text-[#0F172A]">{formatIDR(sum.gross)}</span>
+                      <span className="text-[#6E6C64]">Gross Amount</span>
+                      <span className="font-semibold text-[#181816]">{formatIDR(sum.gross)}</span>
                     </div>
                     {sum.comm > 0 && (
-                      <div className="flex justify-between text-[#0F766E]">
+                      <div className="flex justify-between text-[#008C76]">
                         <span>Agent Commission</span>
                         <span className="font-semibold">- {formatIDR(sum.comm)}</span>
                       </div>
                     )}
-                    <div className="flex justify-between pt-2 border-t border-[#E2E8F0]">
-                      <span className="font-bold text-[#0F172A]">Net Billable</span>
-                      <span className="font-bold text-[#0F172A]">{formatIDR(sum.billableTotal)}</span>
+                    <div className="flex justify-between pt-2 border-t border-[#E9E7E0]">
+                      <span className="font-bold text-[#181816]">Net Billable</span>
+                      <span className="font-bold text-[#181816]">{formatIDR(sum.billableTotal)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#64748B]">Paid</span>
+                      <span className="text-[#6E6C64]">Paid</span>
                       <span className="font-semibold text-emerald-700">{formatIDR(sum.paidAmount)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#64748B]">Balance Due</span>
+                      <span className="text-[#6E6C64]">Balance Due</span>
                       <span className="font-bold text-[#D97706]">{formatIDR(sum.balanceDue)}</span>
                     </div>
                   </div>
 
                   {/* Live Guest Wristband Tracking */}
                   <div className="space-y-2">
-                    <div className="text-xs font-bold text-[#0F172A] flex items-center gap-1.5">
-                      <Radio className="w-3.5 h-3.5 text-[#0F766E]" />
+                    <div className="text-xs font-bold text-[#181816] flex items-center gap-1.5">
+                      <Radio className="w-3.5 h-3.5 text-[#008C76]" />
                       <span>Guest Wristband &amp; Redemption Tracking ({linkedBands.length})</span>
                     </div>
                     {linkedBands.length === 0 ? (
-                      <div className="p-3 rounded-xl border border-[#E2E8F0] text-xs text-[#64748B]">
+                      <div className="p-3 rounded-xl border border-[#E9E7E0] text-xs text-[#6E6C64]">
                         Wristbands will appear here once issued at Sanur Ticketing on the day of travel.
                       </div>
                     ) : (
@@ -4051,17 +4173,17 @@ export default function AgentPortal() {
                           return (
                             <div
                               key={w.id}
-                              className="p-3 rounded-xl border border-[#E2E8F0] flex items-center justify-between text-xs tabular-nums"
+                              className="p-3 rounded-xl border border-[#E9E7E0] flex items-center justify-between text-xs tabular-nums"
                             >
                               <div>
-                                <div className="font-bold text-[#0F172A]">
+                                <div className="font-bold text-[#181816]">
                                   {w.bandCode || w.id} · {w.guestName || 'Guest'}
                                 </div>
-                                <div className="text-[#64748B]">
+                                <div className="text-[#6E6C64]">
                                   Status: {w.status} · Redeemed {done}/{ents.length} items
                                 </div>
                               </div>
-                              <div className="font-semibold text-[#0F766E]">
+                              <div className="font-semibold text-[#008C76]">
                                 {Number(w.pointsBalance || 0).toLocaleString()} Pts
                               </div>
                             </div>
@@ -4072,7 +4194,7 @@ export default function AgentPortal() {
                   </div>
 
                   {/* Drawer Actions */}
-                  <div className="flex flex-wrap gap-2.5 pt-3 border-t border-[#E2E8F0]">
+                  <div className="flex flex-wrap gap-2.5 pt-3 border-t border-[#E9E7E0]">
                     <button
                       type="button"
                       onClick={() => {
@@ -4080,16 +4202,16 @@ export default function AgentPortal() {
                         setDetailBooking(null);
                         setInvoiceModalBooking(target);
                       }}
-                      className="flex-1 min-h-[42px] px-4 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F172A] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="flex-1 min-h-[42px] px-4 rounded-xl border border-[#E9E7E0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#181816] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Printer className="w-4 h-4 text-[#64748B]" />
+                      <Printer className="w-4 h-4 text-[#6E6C64]" />
                       <span>View / Print Invoice</span>
                     </button>
                     {sum.balanceDue > 0 && detailBooking.paymentStatus !== 'paid' && (
                       <button
                         type="button"
                         onClick={() => openPayFormForBooking(detailBooking)}
-                        className="flex-1 min-h-[42px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="flex-1 min-h-[42px] px-4 rounded-xl bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <CreditCard className="w-4 h-4" />
                         <span>Submit Payment</span>
@@ -4111,113 +4233,100 @@ export default function AgentPortal() {
         onToast={showToast}
       />
 
-      {/* Floating Pill Dock Mobile Navigation */}
-      <div className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-4 z-40 lg:hidden flex justify-center pointer-events-none">
+      {/* Floating Pill Dock + Detached Round + FAB (matches reference design) */}
+      <div className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-4 z-40 lg:hidden flex items-center justify-center gap-2.5 pointer-events-none">
         <nav
           aria-label="Mobile quick navigation"
-          className="pointer-events-auto w-full max-w-[390px] bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-full shadow-[0_8px_28px_rgba(15,23,42,0.10)] p-1.5"
+          className="pointer-events-auto flex-1 max-w-[310px] h-[64px] bg-white/95 backdrop-blur-md border border-[#E9E7E0] rounded-full shadow-[0_10px_32px_rgba(24,24,22,0.10)] p-1.5 grid grid-cols-4 items-center gap-0.5"
         >
-          <div className="grid grid-cols-5 items-center gap-1">
-            {(
-              [
-                {
-                  id: 'bookings',
-                  label: 'Booking',
-                  icon: Calendar,
-                  active: !mobileMenuOpen && activeTab === 'bookings',
-                  badge: summaryStats.activeBookings,
-                  onClick: () => selectTab('bookings'),
-                },
-                {
-                  id: 'invoices',
-                  label: 'Invoice',
-                  icon: Receipt,
-                  active: !mobileMenuOpen && activeTab === 'invoices',
-                  badge: summaryStats.unpaidInvoiceCount,
-                  onClick: () => selectTab('invoices'),
-                },
-                {
-                  id: 'payment-form',
-                  label: 'Payment',
-                  icon: CreditCard,
-                  active: !mobileMenuOpen && activeTab === 'payment-form',
-                  badge: 0,
-                  onClick: () => selectTab('payment-form'),
-                },
-                {
-                  id: 'contract-rates',
-                  label: 'Contract Rate',
-                  icon: BadgePercent,
-                  active: !mobileMenuOpen && activeTab === 'contract-rates',
-                  badge: 0,
-                  onClick: () => selectTab('contract-rates'),
-                },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={item.onClick}
-                  aria-label={item.label}
-                  title={item.label}
-                  aria-current={item.active ? 'page' : undefined}
-                  className={`relative h-11 min-h-[44px] rounded-full flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
-                    item.active
-                      ? 'bg-[#0F172A] text-white shadow-xs'
-                      : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F8FAFC]'
-                  }`}
-                >
+          {(
+            [
+              {
+                id: 'bookings',
+                label: 'Booking',
+                icon: Calendar,
+                active: !mobileMenuOpen && activeTab === 'bookings',
+                hasDot: false,
+                onClick: () => selectTab('bookings'),
+              },
+              {
+                id: 'invoices',
+                label: 'Invoice',
+                icon: Receipt,
+                active: !mobileMenuOpen && activeTab === 'invoices',
+                hasDot: summaryStats.unpaidInvoiceCount > 0,
+                onClick: () => selectTab('invoices'),
+              },
+              {
+                id: 'payment-form',
+                label: 'Payment',
+                icon: CreditCard,
+                active: !mobileMenuOpen && activeTab === 'payment-form',
+                hasDot: false,
+                onClick: () => selectTab('payment-form'),
+              },
+              {
+                id: 'contract-rates',
+                label: 'Rates',
+                icon: BadgePercent,
+                active: !mobileMenuOpen && activeTab === 'contract-rates',
+                hasDot: false,
+                onClick: () => selectTab('contract-rates'),
+              },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                aria-current={item.active ? 'page' : undefined}
+                className={`relative h-full min-h-[44px] rounded-full flex flex-col items-center justify-center gap-1 transition-all cursor-pointer active:scale-95 ${
+                  item.active
+                    ? 'bg-[#ECEAE3] text-[#181816]'
+                    : 'text-[#6E6C64] hover:text-[#181816]'
+                }`}
+              >
+                <span className="relative flex items-center justify-center">
                   <Icon
-                    className={`w-[20px] h-[20px] ${
+                    className={`w-[21px] h-[21px] ${
                       item.active ? 'stroke-[2.25]' : 'stroke-[1.75]'
                     }`}
                   />
-                  {item.badge > 0 && (
+                  {item.hasDot && (
                     <span
-                      className={`absolute top-1.5 right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold leading-4 text-center tabular-nums ${
-                        item.active
-                          ? 'bg-[#0F766E] text-white ring-2 ring-[#0F172A]'
-                          : 'bg-[#0F766E] text-white'
-                      }`}
-                    >
-                      {item.badge > 99 ? '99+' : item.badge}
-                    </span>
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-1 w-2.5 h-2.5 rounded-full bg-[#00A88F] ring-2 ring-white"
+                    />
                   )}
-                </button>
-              );
-            })}
-
-            {/* Far-right initials circle button for All Menus */}
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="All Menus"
-              title="All Menus"
-              aria-expanded={mobileMenuOpen}
-              className="h-11 min-h-[44px] rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
-            >
-              <span
-                className={`w-9 h-9 rounded-full text-white text-xs font-bold flex items-center justify-center tracking-tight transition-all ${
-                  mobileMenuOpen
-                    ? 'bg-[#0F172A] ring-2 ring-[#0F766E] ring-offset-2'
-                    : 'bg-[#0F766E] hover:bg-[#115E59]'
-                }`}
-              >
-                {(() => {
-                  const src = String(
-                    agentProfile?.companyName || agentProfile?.name || user?.email || 'MN'
-                  ).trim();
-                  const parts = src.split(/\s+/).filter(Boolean);
-                  return parts.length >= 2
-                    ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
-                    : src.slice(0, 2).toUpperCase();
-                })()}
-              </span>
-            </button>
-          </div>
+                </span>
+                <span
+                  className={`text-[10.5px] leading-none tracking-[-0.01em] whitespace-nowrap ${
+                    item.active ? 'font-bold text-[#181816]' : 'font-semibold'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
         </nav>
+
+        {/* Detached Round + Action Button */}
+        <button
+          type="button"
+          onClick={() => selectTab(activeTab === 'new-booking' ? 'overview' : 'new-booking')}
+          aria-label={activeTab === 'new-booking' ? 'Back to overview' : 'New booking'}
+          title={activeTab === 'new-booking' ? 'Back to overview' : 'New booking'}
+          className="pointer-events-auto w-[62px] h-[62px] shrink-0 rounded-full bg-[#181816] hover:bg-[#2A2A27] active:scale-95 text-white shadow-[0_10px_28px_rgba(24,24,22,0.22)] flex items-center justify-center transition-all cursor-pointer"
+        >
+          {activeTab === 'new-booking' ? (
+            <X className="w-6 h-6 stroke-[2]" />
+          ) : (
+            <Plus className="w-7 h-7 stroke-[2]" />
+          )}
+        </button>
       </div>
     </div>
   );

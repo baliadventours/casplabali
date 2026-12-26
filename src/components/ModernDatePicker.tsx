@@ -166,10 +166,10 @@ export default function ModernDatePicker({
             type="button"
             disabled={Boolean(minDate && todayStr < minDate)}
             onClick={() => handleSelect(todayStr)}
-            className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 ${
               value === todayStr
-                ? 'bg-[#0F172A] text-white'
-                : 'text-[#475569] hover:text-[#0F172A]'
+                ? 'bg-[#181816] text-white'
+                : 'text-[#6E6C64] hover:text-[#181816]'
             }`}
           >
             Today
@@ -178,10 +178,10 @@ export default function ModernDatePicker({
             type="button"
             disabled={Boolean(minDate && tomorrowStr < minDate)}
             onClick={() => handleSelect(tomorrowStr)}
-            className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 ${
               value === tomorrowStr
-                ? 'bg-[#0F172A] text-white'
-                : 'text-[#475569] hover:text-[#0F172A]'
+                ? 'bg-[#181816] text-white'
+                : 'text-[#6E6C64] hover:text-[#181816]'
             }`}
           >
             Tomorrow
@@ -191,7 +191,7 @@ export default function ModernDatePicker({
           type="button"
           onClick={() => setOpen(false)}
           aria-label="Close calendar"
-          className="sm:hidden min-w-[34px] min-h-[34px] rounded-full text-[#64748B] hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+          className="sm:hidden min-w-[36px] min-h-[36px] rounded-full text-[#6E6C64] hover:bg-[#EFECE6] flex items-center justify-center cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
@@ -204,18 +204,18 @@ export default function ModernDatePicker({
           onClick={goPrevMonth}
           disabled={prevMonthDisabled}
           aria-label="Previous month"
-          className="min-w-[34px] min-h-[34px] rounded-full border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#0F172A] flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+          className="min-w-[36px] min-h-[36px] rounded-full border border-[#E9E7E0] hover:bg-[#EFECE6] text-[#181816] flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
         >
           <ChevronLeft className="w-4 h-4" />
         </button>
-        <div className="text-sm font-bold text-[#0F172A] tabular-nums">
+        <div className="text-[15px] font-bold text-[#181816] tabular-nums">
           {MONTHS[viewMonth]} {viewYear}
         </div>
         <button
           type="button"
           onClick={goNextMonth}
           aria-label="Next month"
-          className="min-w-[34px] min-h-[34px] rounded-full border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#0F172A] flex items-center justify-center cursor-pointer"
+          className="min-w-[36px] min-h-[36px] rounded-full border border-[#E9E7E0] hover:bg-[#EFECE6] text-[#181816] flex items-center justify-center cursor-pointer"
         >
           <ChevronRight className="w-4 h-4" />
         </button>
@@ -226,7 +226,7 @@ export default function ModernDatePicker({
         {WEEKDAYS.map((day) => (
           <div
             key={day}
-            className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B] py-1"
+            className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] py-1"
           >
             {day}
           </div>
@@ -237,7 +237,7 @@ export default function ModernDatePicker({
       <div className="grid grid-cols-7 gap-1 tabular-nums">
         {calendarCells.map((cell, idx) => {
           if (!cell) {
-            return <div key={`empty-${idx}`} className="h-9 sm:h-8" />;
+            return <div key={`empty-${idx}`} className="h-10 sm:h-9" />;
           }
           const isSelected = cell.ymd === value;
           const isToday = cell.ymd === todayStr;
@@ -249,12 +249,12 @@ export default function ModernDatePicker({
               onClick={() => handleSelect(cell.ymd)}
               aria-label={formatDisplayDate(cell.ymd)}
               aria-pressed={isSelected}
-              className={`h-10 sm:h-9 rounded-full text-xs font-semibold flex items-center justify-center transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+              className={`h-10 sm:h-9 rounded-full text-[13px] font-semibold flex items-center justify-center transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
                 isSelected
-                  ? 'bg-[#0F766E] text-white font-bold shadow-xs'
+                  ? 'bg-[#181816] text-white font-bold shadow-xs'
                   : isToday
-                  ? 'ring-1 ring-[#0F766E]/45 text-[#0F766E] bg-[#F0FDFA]/60 hover:bg-[#F0FDFA]'
-                  : 'text-[#0F172A] hover:bg-[#F1F5F9]'
+                  ? 'ring-1 ring-[#00A88F] text-[#00A88F] bg-[#00A88F]/8 hover:bg-[#00A88F]/15'
+                  : 'text-[#181816] hover:bg-[#EFECE6]'
               }`}
             >
               {cell.day}
@@ -274,24 +274,24 @@ export default function ModernDatePicker({
         aria-label={ariaLabel}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className={`w-full min-w-0 min-h-[44px] px-3.5 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+        className={`w-full min-w-0 min-h-[48px] px-4 rounded-2xl border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
           open
-            ? 'bg-white border-[#0F766E] ring-2 ring-[#0F766E]/10'
-            : 'bg-[#F8FAFC] hover:bg-slate-100/80 border-[#E2E8F0]'
+            ? 'bg-white border-[#181816] ring-2 ring-[#181816]/8'
+            : 'bg-[#F4F3EE] hover:bg-[#EFECE6] border-[#E9E7E0]'
         }`}
       >
-        <span className="flex items-center gap-2 min-w-0">
-          <Calendar className="w-4 h-4 text-[#0F766E] shrink-0" />
+        <span className="flex items-center gap-2.5 min-w-0">
+          <Calendar className="w-4 h-4 text-[#00A88F] shrink-0 stroke-[2.2]" />
           <span
-            className={`text-sm tabular-nums truncate ${
-              displayText ? 'text-[#0F172A] font-medium' : 'text-[#94A3B8]'
+            className={`text-[15px] tabular-nums truncate ${
+              displayText ? 'text-[#181816] font-bold' : 'text-[#929086] font-medium'
             }`}
           >
             {displayText || placeholder}
           </span>
         </span>
         <ChevronDown
-          className={`w-4 h-4 text-[#64748B] shrink-0 transition-transform ${
+          className={`w-4 h-4 text-[#6E6C64] shrink-0 transition-transform ${
             open ? 'rotate-180' : ''
           }`}
         />
@@ -303,7 +303,7 @@ export default function ModernDatePicker({
           <div
             role="dialog"
             aria-label="Choose travel date"
-            className="hidden sm:block absolute right-0 top-[calc(100%+0.5rem)] z-50 w-[308px] rounded-2xl bg-white border border-[#E2E8F0] shadow-[0_12px_36px_rgba(15,23,42,0.12)] p-4"
+            className="hidden sm:block absolute right-0 top-[calc(100%+0.5rem)] z-50 w-[316px] rounded-[24px] bg-white border border-[#E9E7E0] shadow-[0_14px_38px_rgba(24,24,22,0.12)] p-4"
           >
             {calendarPanel}
           </div>
@@ -314,11 +314,11 @@ export default function ModernDatePicker({
             aria-modal="true"
             aria-label="Choose travel date"
             onClick={() => setOpen(false)}
-            className="sm:hidden fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-end justify-center p-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+            className="sm:hidden fixed inset-0 z-50 bg-[#181816]/40 backdrop-blur-[2px] flex items-end justify-center p-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[380px] rounded-3xl bg-white border border-[#E2E8F0] shadow-2xl p-4"
+              className="w-full max-w-[380px] rounded-[28px] bg-white border border-[#E9E7E0] shadow-2xl p-5"
             >
               {calendarPanel}
             </div>
