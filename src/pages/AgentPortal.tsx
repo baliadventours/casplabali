@@ -1551,14 +1551,14 @@ export default function AgentPortal() {
         </div>
       </aside>
 
-      {/* Mobile Sidebar Drawer */}
+      {/* Mobile All Menus Drawer */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 lg:hidden flex"
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] lg:hidden flex"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
-            className="w-72 max-w-[85vw] bg-white h-full flex flex-col justify-between p-5 shadow-xl"
+            className="w-[290px] max-w-[85vw] bg-white h-full flex flex-col justify-between p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="space-y-5 overflow-y-auto">
@@ -1568,6 +1568,7 @@ export default function AgentPortal() {
                     {agentProfile?.companyName || brandName}
                   </div>
                   <div className="text-[11px] text-[#0F766E] font-semibold">
+                    {agentProfile?.code ? `${agentProfile.code} · ` : ''}
                     {agentProfile?.contractMode === 'net_rate'
                       ? 'Net Rate Contract'
                       : `${agentProfile?.commissionRatePct ?? 15}% Commission`}
@@ -1576,13 +1577,13 @@ export default function AgentPortal() {
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] -mr-2 rounded-xl text-slate-500 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
                   aria-label="Close navigation"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
-              <nav className="space-y-1">
+              <nav className="space-y-1" aria-label="All agent menus">
                 {navItems.map((item) => {
                   const Icon = item.icon;
                   const isActive = activeTab === item.id;
@@ -1591,65 +1592,81 @@ export default function AgentPortal() {
                       key={item.id}
                       type="button"
                       onClick={() => selectTab(item.id)}
-                      className={`w-full min-h-[44px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer ${
+                      className={`w-full min-h-[44px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
-                          : 'text-[#475569] hover:bg-[#F8FAFC]'
+                          : 'text-[#475569] hover:bg-[#F8FAFC] border border-transparent'
                       }`}
                     >
-                      <span className="flex items-center gap-2.5">
+                      <span className="flex items-center gap-2.5 min-w-0">
                         <Icon className="w-4 h-4 shrink-0" />
-                        <span>{item.label}</span>
+                        <span className="truncate">{item.label}</span>
                       </span>
                       {item.count !== undefined && item.count > 0 && (
-                        <span className="text-[11px] font-bold tabular-nums">{item.count}</span>
+                        <span className="text-[11px] font-bold tabular-nums text-[#0F766E]">
+                          {item.count}
+                        </span>
                       )}
                     </button>
                   );
                 })}
               </nav>
             </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="w-full min-h-[44px] rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>Sign Out</span>
-            </button>
+            <div className="pt-3 border-t border-[#E2E8F0] space-y-2">
+              {isManagerOrBoss(effectiveRole, user.email) && (
+                <Link
+                  to="/admin"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-xs font-semibold text-[#0F172A] flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Building2 className="w-4 h-4 text-[#0F766E]" />
+                  <span>Admin Console</span>
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="w-full min-h-[44px] rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Sign Out</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* Main Content Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Breadcrumb on left, 1 primary CTA on right */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-[#E2E8F0] px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open menu"
-              className="lg:hidden min-w-[40px] min-h-[40px] rounded-xl border border-[#E2E8F0] flex items-center justify-center text-[#0F172A] cursor-pointer"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
+        {/* Top Bar Contract: Compact title on mobile, breadcrumb on sm+, 1 primary CTA on right */}
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="min-w-0">
-              <div className="text-xs text-[#64748B] truncate">
+              <div className="hidden sm:block text-xs text-[#64748B] truncate">
                 Agent Portal / <span className="text-[#0F172A] font-semibold">{activeNavTitle}</span>
               </div>
-              <h1 className="text-base sm:text-lg font-bold text-[#0F172A] tracking-tight truncate">
-                {activeNavTitle}
+              <h1 className="text-[15px] sm:text-lg font-bold text-[#0F172A] tracking-tight truncate">
+                {activeTab === 'overview' && agentProfile?.companyName
+                  ? agentProfile.companyName
+                  : activeNavTitle}
               </h1>
+              {activeTab === 'overview' && agentProfile && (
+                <div className="sm:hidden text-[11px] font-medium text-[#0F766E] truncate tabular-nums">
+                  {agentProfile.code} ·{' '}
+                  {agentProfile.contractMode === 'net_rate'
+                    ? 'Net Rate'
+                    : `${agentProfile.commissionRatePct}% Comm.`}
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {activeTab !== 'new-booking' && (
               <button
                 type="button"
                 onClick={() => selectTab('new-booking')}
-                className="min-h-[40px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-4 h-4" />
                 <span>New Booking</span>
@@ -1687,55 +1704,62 @@ export default function AgentPortal() {
           </div>
         )}
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1360px] w-full mx-auto space-y-6">
+        <main className="flex-1 px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1360px] w-full mx-auto space-y-4 sm:space-y-6">
           {/* =============================================================== */}
           {/* TAB 1: OVERVIEW                                                 */}
           {/* =============================================================== */}
           {activeTab === 'overview' && (
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-6">
               {/* Contract Terms Summary Strip */}
               {agentProfile && (
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold text-[#64748B]">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-[11px] sm:text-xs font-semibold text-[#64748B]">
                       Active Partner Contract · {agentProfile.code}
                     </div>
-                    <div className="text-lg font-bold text-[#0F172A]">
+                    <div className="hidden sm:block text-lg font-bold text-[#0F172A]">
                       {agentProfile.companyName}
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#475569] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-[#475569] tabular-nums">
                       <span className="font-semibold text-[#0F766E]">
                         {agentProfile.contractMode === 'net_rate'
-                          ? 'Net Rate Contract (0% Post-Commission)'
-                          : `Commission Contract (${agentProfile.commissionRatePct}% Booking)`}
+                          ? 'Net Rate Contract'
+                          : `${agentProfile.commissionRatePct}% Booking Comm.`}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>On-Site Add-On Commission: {agentProfile.onSiteCommissionRatePct}%</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Terms: {agentProfile.paymentMode.replace('_', ' ')}</span>
+                      <span>On-Site: {agentProfile.onSiteCommissionRatePct}%</span>
+                      <span className="hidden sm:inline" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="hidden sm:inline">
+                        Terms: {agentProfile.paymentMode.replace('_', ' ')}
+                      </span>
                       {agentProfile.creditLimitIDR > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span>
-                            Credit Limit: {formatIDR(agentProfile.creditLimitIDR)} (Avail:{' '}
-                            {formatIDR(summaryStats.creditAvailable)})
+                            Avail: {formatIDR(summaryStats.creditAvailable)}
+                            <span className="hidden sm:inline">
+                              {' '}
+                              / {formatIDR(agentProfile.creditLimitIDR)}
+                            </span>
                           </span>
                         </>
                       )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="grid grid-cols-2 md:flex items-center gap-2 shrink-0 w-full md:w-auto">
                     <button
                       type="button"
                       onClick={() => selectTab('contract-rates')}
-                      className="min-h-[40px] px-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-xs font-semibold text-[#0F172A] cursor-pointer whitespace-nowrap"
+                      className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-xs font-semibold text-[#0F172A] cursor-pointer whitespace-nowrap text-center"
                     >
-                      View Rate Sheet
+                      Rate Sheet
                     </button>
                     <button
                       type="button"
                       onClick={() => selectTab('payment-form')}
-                      className="min-h-[40px] px-3.5 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-semibold text-[#0F766E] cursor-pointer whitespace-nowrap"
+                      className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-semibold text-[#0F766E] cursor-pointer whitespace-nowrap text-center"
                     >
                       Submit Payment
                     </button>
@@ -1743,59 +1767,64 @@ export default function AgentPortal() {
                 </div>
               )}
 
-              {/* 4-Column KPI Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 space-y-1.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              {/* 2-Column Mobile / 4-Column Desktop KPI Grid */}
+              <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 space-y-1 sm:space-y-1.5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
                     Total Bookings
                   </div>
-                  <div className="text-2xl font-bold text-[#0F172A] tabular-nums">
+                  <div className="text-lg sm:text-2xl font-bold text-[#0F172A] tabular-nums leading-tight">
                     {summaryStats.totalBookings}
                   </div>
-                  <div className="text-xs text-[#64748B] tabular-nums">
-                    {summaryStats.activeBookings} upcoming / active
+                  <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
+                    {summaryStats.activeBookings} upcoming
                   </div>
                 </div>
 
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 space-y-1.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 space-y-1 sm:space-y-1.5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
                     {agentProfile?.contractMode === 'net_rate'
-                      ? 'Contract Booking Volume'
-                      : 'Gross Booking Value'}
+                      ? 'Contract Volume'
+                      : 'Gross Bookings'}
                   </div>
-                  <div className="text-2xl font-bold text-[#0F172A] tabular-nums">
+                  <div className="text-base sm:text-2xl font-bold text-[#0F172A] tabular-nums leading-tight truncate">
                     {formatIDR(summaryStats.grossTotal)}
                   </div>
-                  <div className="text-xs text-[#64748B] tabular-nums">
-                    Net billed: {formatIDR(summaryStats.totalBillable)}
+                  <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
+                    Net: {formatIDR(summaryStats.totalBillable)}
                   </div>
                 </div>
 
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 space-y-1.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 space-y-1 sm:space-y-1.5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
                     Commission Earned
                   </div>
-                  <div className="text-2xl font-bold text-[#0F766E] tabular-nums">
+                  <div className="text-base sm:text-2xl font-bold text-[#0F766E] tabular-nums leading-tight truncate">
                     {formatIDR(summaryStats.totalCommissionEarned)}
                   </div>
-                  <div className="text-xs text-[#64748B] tabular-nums">
-                    Booking: {formatIDR(summaryStats.bookingCommissionTotal)} · On-site:{' '}
-                    {formatIDR(summaryStats.onSiteCommissionIDR)}
+                  <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
+                    <span className="sm:hidden">
+                      On-site: {formatIDR(summaryStats.onSiteCommissionIDR)}
+                    </span>
+                    <span className="hidden sm:inline">
+                      Booking: {formatIDR(summaryStats.bookingCommissionTotal)} · On-site:{' '}
+                      {formatIDR(summaryStats.onSiteCommissionIDR)}
+                    </span>
                   </div>
                 </div>
 
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 space-y-1.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                    Outstanding Balance
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 space-y-1 sm:space-y-1.5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                    Balance Due
                   </div>
                   <div
-                    className={`text-2xl font-bold tabular-nums ${
+                    className={`text-base sm:text-2xl font-bold tabular-nums leading-tight truncate ${
                       summaryStats.outstandingBalance > 0 ? 'text-[#D97706]' : 'text-[#059669]'
                     }`}
                   >
                     {formatIDR(summaryStats.outstandingBalance)}
                   </div>
-                  <div className="text-xs text-[#64748B] tabular-nums">
+                  <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
                     {summaryStats.unpaidInvoiceCount} open invoice
                     {summaryStats.unpaidInvoiceCount === 1 ? '' : 's'}
                     {summaryStats.pendingSubmissionsIDR > 0
@@ -1806,19 +1835,19 @@ export default function AgentPortal() {
               </div>
 
               {/* Recent Bookings & Open Invoices Split */}
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5">
                 <div className="xl:col-span-7 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                  <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+                  <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
                     <div>
                       <h2 className="text-sm font-bold text-[#0F172A]">Recent Bookings</h2>
-                      <p className="text-xs text-[#64748B]">
+                      <p className="hidden sm:block text-xs text-[#64748B]">
                         Click any booking to view wristband status and invoice
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => selectTab('bookings')}
-                      className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                      className="min-h-[36px] px-1 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
                     >
                       View all
                     </button>
@@ -1830,7 +1859,7 @@ export default function AgentPortal() {
                       Loading bookings...
                     </div>
                   ) : agentBookings.length === 0 ? (
-                    <div className="p-8 text-center space-y-3">
+                    <div className="p-6 sm:p-8 text-center space-y-3">
                       <p className="text-sm font-semibold text-[#0F172A]">No bookings yet</p>
                       <p className="text-xs text-[#64748B]">
                         Create your first guest reservation using your contracted partner rates.
@@ -1838,7 +1867,7 @@ export default function AgentPortal() {
                       <button
                         type="button"
                         onClick={() => selectTab('new-booking')}
-                        className="min-h-[40px] px-4 rounded-xl bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
+                        className="min-h-[42px] px-4 rounded-xl bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
                       >
                         Create First Booking
                       </button>
@@ -1856,19 +1885,19 @@ export default function AgentPortal() {
                             key={b.id}
                             type="button"
                             onClick={() => setDetailBooking(b)}
-                            className="w-full px-5 py-3.5 hover:bg-[#F8FAFC] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                            className="w-full px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-[#F8FAFC] active:bg-slate-50 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
                           >
                             <div className="min-w-0">
-                              <div className="text-sm font-semibold text-[#0F172A] truncate">
+                              <div className="text-[13px] sm:text-sm font-semibold text-[#0F172A] truncate">
                                 {b.customerData?.fullName || 'Guest'} · {b.tourTitle || b.packageName}
                               </div>
-                              <div className="text-xs text-[#64748B] tabular-nums mt-0.5">
+                              <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums mt-0.5 truncate">
                                 #{b.id.slice(-6).toUpperCase()} · {b.date || '—'} · {pax} Pax ·{' '}
                                 <span className={payMeta.textClass}>{payMeta.shortLabel}</span>
                               </div>
                             </div>
                             <div className="text-right shrink-0 tabular-nums">
-                              <div className="text-sm font-bold text-[#0F172A]">
+                              <div className="text-[13px] sm:text-sm font-bold text-[#0F172A]">
                                 {formatIDR(inv.billableTotal)}
                               </div>
                               {inv.comm > 0 && (
@@ -1886,24 +1915,24 @@ export default function AgentPortal() {
 
                 {/* Open Invoices & Quick Pay */}
                 <div className="xl:col-span-5 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
-                  <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+                  <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
                     <div>
                       <h2 className="text-sm font-bold text-[#0F172A]">Open Invoices</h2>
-                      <p className="text-xs text-[#64748B]">
+                      <p className="hidden sm:block text-xs text-[#64748B]">
                         Unpaid or partially paid partner invoices
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => selectTab('invoices')}
-                      className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                      className="min-h-[36px] px-1 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
                     >
                       All invoices
                     </button>
                   </div>
 
                   {unpaidInvoices.length === 0 ? (
-                    <div className="p-8 text-center space-y-1.5">
+                    <div className="p-6 sm:p-8 text-center space-y-1.5">
                       <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto" />
                       <p className="text-sm font-semibold text-[#0F172A]">All invoices settled</p>
                       <p className="text-xs text-[#64748B]">
@@ -1915,19 +1944,19 @@ export default function AgentPortal() {
                       {unpaidInvoices.slice(0, 5).map(({ booking, summary }) => (
                         <div
                           key={booking.id}
-                          className="px-5 py-3.5 flex items-center justify-between gap-3"
+                          className="px-4 sm:px-5 py-3 sm:py-3.5 flex items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
-                            <div className="text-sm font-semibold text-[#0F172A] tabular-nums truncate">
+                            <div className="text-[13px] sm:text-sm font-semibold text-[#0F172A] tabular-nums truncate">
                               {summary.invoiceNumber}
                             </div>
-                            <div className="text-xs text-[#64748B] truncate">
+                            <div className="text-[11px] sm:text-xs text-[#64748B] truncate">
                               {booking.customerData?.fullName || 'Guest'} · Due {summary.invoiceDueDate}
                             </div>
                           </div>
-                          <div className="flex items-center gap-3 shrink-0">
+                          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
                             <div className="text-right tabular-nums">
-                              <div className="text-sm font-bold text-[#D97706]">
+                              <div className="text-[13px] sm:text-sm font-bold text-[#D97706]">
                                 {formatIDR(summary.balanceDue)}
                               </div>
                               <div className="text-[11px] text-[#64748B]">
@@ -1937,7 +1966,7 @@ export default function AgentPortal() {
                             <button
                               type="button"
                               onClick={() => openPayFormForBooking(booking)}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                              className="min-h-[40px] sm:min-h-[34px] px-3.5 sm:px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                             >
                               Pay
                             </button>
@@ -2431,58 +2460,58 @@ export default function AgentPortal() {
           {/* =============================================================== */}
           {activeTab === 'contract-rates' && agentProfile && (
             <div className="space-y-5">
-              {/* Contract Terms Header */}
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              {/* Contract Terms Header (2-col on mobile, 4-col on desktop) */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 tabular-nums">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
                     Contract Basis
                   </div>
-                  <div className="text-base font-bold text-[#0F766E] mt-1">
+                  <div className="text-sm sm:text-base font-bold text-[#0F766E] mt-1 leading-tight">
                     {agentProfile.contractMode === 'net_rate'
-                      ? 'Net Rate Contract'
-                      : 'Commission Contract'}
+                      ? 'Net Rate'
+                      : 'Commission'}
                   </div>
-                  <div className="text-xs text-[#64748B] mt-0.5">
+                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-0.5 leading-snug">
                     {agentProfile.contractMode === 'net_rate'
-                      ? 'Wholesale net rates billed directly'
-                      : `${agentProfile.commissionRatePct}% standard booking commission`}
+                      ? 'Wholesale net rates'
+                      : `${agentProfile.commissionRatePct}% booking comm.`}
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                    On-Site Add-On Commission
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                    On-Site Comm.
                   </div>
-                  <div className="text-base font-bold text-[#0F172A] mt-1">
+                  <div className="text-sm sm:text-base font-bold text-[#0F172A] mt-1 leading-tight">
                     {agentProfile.onSiteCommissionRatePct}%
                   </div>
-                  <div className="text-xs text-[#64748B] mt-0.5">
-                    Auto-credited on referred guests&apos; POS add-ons
+                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-0.5 leading-snug">
+                    Auto-credited on POS add-ons
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
                     Payment Terms
                   </div>
-                  <div className="text-base font-bold text-[#0F172A] mt-1">
+                  <div className="text-sm sm:text-base font-bold text-[#0F172A] mt-1 leading-tight capitalize">
                     {agentProfile.paymentMode.replace('_', ' ')}
                   </div>
-                  <div className="text-xs text-[#64748B] mt-0.5">
+                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-0.5 leading-snug truncate">
                     Channel: {agentProfile.channelType}
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
                     Credit Limit
                   </div>
-                  <div className="text-base font-bold text-[#0F172A] mt-1">
+                  <div className="text-sm sm:text-base font-bold text-[#0F172A] mt-1 leading-tight truncate">
                     {agentProfile.creditLimitIDR > 0
                       ? formatIDR(agentProfile.creditLimitIDR)
-                      : 'Prepaid / Standard'}
+                      : 'Prepaid'}
                   </div>
-                  <div className="text-xs text-[#64748B] mt-0.5">
+                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-0.5 leading-snug truncate">
                     {agentProfile.creditLimitIDR > 0
-                      ? `Available: ${formatIDR(summaryStats.creditAvailable)}`
-                      : 'Settle invoices via bank transfer'}
+                      ? `Avail: ${formatIDR(summaryStats.creditAvailable)}`
+                      : 'Via bank transfer'}
                   </div>
                 </div>
               </div>
@@ -2576,40 +2605,54 @@ export default function AgentPortal() {
                   {filteredRates.map((item) => (
                     <div
                       key={item.id}
-                      className="px-5 py-3.5 hover:bg-[#F8FAFC] grid grid-cols-1 md:grid-cols-12 gap-3 items-center transition-colors"
+                      className="px-4 sm:px-5 py-3.5 hover:bg-[#F8FAFC] grid grid-cols-1 md:grid-cols-12 gap-2.5 md:gap-3 items-center transition-colors"
                     >
                       <div className="md:col-span-4 min-w-0">
                         <div className="text-sm font-semibold text-[#0F172A] truncate">
                           {item.name}
                         </div>
-                        <div className="text-xs text-[#64748B] tabular-nums">
+                        <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums truncate">
                           {CATEGORY_LABELS[item.categoryKey]} · {item.sku} · {item.unitLabel}
-                          {item.hasCustomOverride ? ' · Custom Contract' : ''}
+                          {item.hasCustomOverride ? ' · Custom' : ''}
                         </div>
                       </div>
 
-                      <div className="md:col-span-2 md:text-right text-xs text-[#475569] tabular-nums">
-                        {formatIDR(item.publishedPrice)}
+                      {/* Compact 2-column pricing summary on mobile */}
+                      <div className="grid grid-cols-2 gap-2 md:contents">
+                        <div className="md:col-span-2 md:text-right text-xs text-[#475569] tabular-nums">
+                          <span className="md:hidden block text-[10px] uppercase tracking-wider text-[#64748B]">
+                            Published
+                          </span>
+                          {formatIDR(item.publishedPrice)}
+                        </div>
+
+                        <div className="md:col-span-2 md:text-right text-xs font-semibold text-[#0F766E] tabular-nums">
+                          <span className="md:hidden block text-[10px] uppercase tracking-wider text-[#64748B] font-semibold">
+                            Contract Term
+                          </span>
+                          {item.pricingBasis === 'net_rate'
+                            ? `Margin ${formatIDR(item.agencyMarginPerAdultIDR)}`
+                            : `${item.commissionPct}% (${formatIDR(item.commissionAmountIDR)})`}
+                        </div>
                       </div>
 
-                      <div className="md:col-span-2 md:text-right text-xs font-semibold text-[#0F766E] tabular-nums">
-                        {item.pricingBasis === 'net_rate'
-                          ? `Net Rate (Margin ${formatIDR(item.agencyMarginPerAdultIDR)})`
-                          : `${item.commissionPct}% (${formatIDR(item.commissionAmountIDR)})`}
-                      </div>
+                      <div className="flex items-center justify-between md:contents pt-1 md:pt-0">
+                        <div className="md:col-span-2 md:text-right text-sm font-bold text-[#0F172A] tabular-nums">
+                          <span className="md:hidden block text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                            Net Payable
+                          </span>
+                          {formatIDR(item.payablePerAdultIDR)}
+                        </div>
 
-                      <div className="md:col-span-2 md:text-right text-sm font-bold text-[#0F172A] tabular-nums">
-                        {formatIDR(item.payablePerAdultIDR)}
-                      </div>
-
-                      <div className="md:col-span-2 flex md:justify-end">
-                        <button
-                          type="button"
-                          onClick={() => openBookingWithProduct(item.id)}
-                          className="min-h-[34px] px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                        >
-                          Book Now
-                        </button>
+                        <div className="md:col-span-2 flex md:justify-end">
+                          <button
+                            type="button"
+                            onClick={() => openBookingWithProduct(item.id)}
+                            className="min-h-[40px] md:min-h-[34px] px-4 md:px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Book Now
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -2623,39 +2666,42 @@ export default function AgentPortal() {
           {/* =============================================================== */}
           {activeTab === 'transactions' && (
             <div className="space-y-5">
-              {/* Commission Summary KPI Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 tabular-nums">
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                    Total Commission Earned
+              {/* Commission Summary KPI Row (2-col on mobile, 3-col on desktop) */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4 tabular-nums">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                    Total Commission
                   </div>
-                  <div className="text-2xl font-bold text-[#0F766E] mt-1">
+                  <div className="text-base sm:text-2xl font-bold text-[#0F766E] mt-1 leading-tight truncate">
                     {formatIDR(summaryStats.totalCommissionEarned)}
                   </div>
-                  <div className="text-xs text-[#64748B] mt-1">
-                    Booking: {formatIDR(summaryStats.bookingCommissionTotal)} · On-Site:{' '}
-                    {formatIDR(summaryStats.onSiteCommissionIDR)}
+                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-1 truncate">
+                    <span className="sm:hidden">On-site: {formatIDR(summaryStats.onSiteCommissionIDR)}</span>
+                    <span className="hidden sm:inline">
+                      Booking: {formatIDR(summaryStats.bookingCommissionTotal)} · On-Site:{' '}
+                      {formatIDR(summaryStats.onSiteCommissionIDR)}
+                    </span>
                   </div>
                 </div>
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                    Pending Commission Payout
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
+                    Pending Payout
                   </div>
-                  <div className="text-2xl font-bold text-[#D97706] mt-1">
+                  <div className="text-base sm:text-2xl font-bold text-[#D97706] mt-1 leading-tight truncate">
                     {formatIDR(summaryStats.pendingPosPayoutIDR)}
                   </div>
-                  <div className="text-xs text-[#64748B] mt-1">
-                    On-site referral commissions awaiting transfer
+                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-1 truncate">
+                    Awaiting transfer
                   </div>
                 </div>
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                <div className="col-span-2 sm:col-span-1 bg-white border border-[#E2E8F0] rounded-2xl p-3.5 sm:p-5 min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#64748B] truncate">
                     Settled Commission Payouts
                   </div>
-                  <div className="text-2xl font-bold text-[#059669] mt-1">
+                  <div className="text-base sm:text-2xl font-bold text-[#059669] mt-1 leading-tight truncate">
                     {formatIDR(summaryStats.settledPayoutIDR)}
                   </div>
-                  <div className="text-xs text-[#64748B] mt-1">
+                  <div className="text-[11px] sm:text-xs text-[#64748B] mt-1 truncate">
                     Disbursed to {agentProfile?.bankName || 'your registered bank'}
                   </div>
                 </div>
@@ -3654,6 +3700,96 @@ export default function AgentPortal() {
         canManage={false}
         onToast={showToast}
       />
+
+      {/* Instagram-style Fixed Mobile Bottom Footer Navigation */}
+      <nav
+        aria-label="Mobile quick navigation"
+        className="fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white/95 backdrop-blur-md border-t border-[#E2E8F0] pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-5 h-16 max-w-lg mx-auto">
+          {(
+            [
+              {
+                id: 'bookings',
+                label: 'Booking',
+                icon: Calendar,
+                active: !mobileMenuOpen && activeTab === 'bookings',
+                badge: summaryStats.activeBookings,
+                onClick: () => selectTab('bookings'),
+              },
+              {
+                id: 'invoices',
+                label: 'Invoice',
+                icon: Receipt,
+                active: !mobileMenuOpen && activeTab === 'invoices',
+                badge: summaryStats.unpaidInvoiceCount,
+                onClick: () => selectTab('invoices'),
+              },
+              {
+                id: 'payment-form',
+                label: 'Payment',
+                icon: CreditCard,
+                active: !mobileMenuOpen && activeTab === 'payment-form',
+                badge: 0,
+                onClick: () => selectTab('payment-form'),
+              },
+              {
+                id: 'contract-rates',
+                label: 'Contract Rate',
+                icon: BadgePercent,
+                active: !mobileMenuOpen && activeTab === 'contract-rates',
+                badge: 0,
+                onClick: () => selectTab('contract-rates'),
+              },
+              {
+                id: 'all-menus',
+                label: 'All Menus',
+                icon: Menu,
+                active: mobileMenuOpen,
+                badge: 0,
+                onClick: () => setMobileMenuOpen(true),
+              },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                aria-current={item.active ? 'page' : undefined}
+                className={`relative h-full min-h-[44px] px-0.5 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer active:bg-slate-50 ${
+                  item.active ? 'text-[#0F766E]' : 'text-[#64748B] hover:text-[#0F172A]'
+                }`}
+              >
+                {item.active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-b-full bg-[#0F766E]"
+                  />
+                )}
+                <span className="relative flex items-center justify-center">
+                  <Icon
+                    className={`w-5 h-5 ${item.active ? 'stroke-[2.25]' : 'stroke-[1.75]'}`}
+                  />
+                  {item.badge > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#0F766E] text-white text-[9px] font-bold leading-4 text-center tabular-nums">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={`text-[9.5px] min-[370px]:text-[10px] leading-none tracking-tight whitespace-nowrap truncate max-w-full ${
+                    item.active ? 'font-bold' : 'font-medium'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }
