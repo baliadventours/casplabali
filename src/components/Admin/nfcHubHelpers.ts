@@ -111,6 +111,8 @@ export interface GuestWristbandSlot {
   entitlementsCount: number;
   extraItemsCount: number;
   purchasesCount: number;
+  assignedItemTitle?: string;
+  assignedItemCategory?: string;
 }
 
 export interface BookingNfcSummary {
@@ -313,6 +315,75 @@ export function getBandDocId(
   return `rfid_${bookingId}-${suffix}`;
 }
 
+/**
+ * Maps a booking's bookedItems cleanly to an individual wristband slot (1-indexed).
+ *
+ * - Group multi-item bookings (e.g. 2× West Package + 1× Banana Boat + 1× Jetski = 4 bands):
+ *   Expands items 1-to-1 across slots so Slot 1 & 2 get West Package, Slot 3 gets Banana Boat,
+ *   and Slot 4 gets Jetski — never duplicating all items onto every band.
+ * - Legacy/shared add-on bookings (e.g. 2 pax with 2× Tour + 1× Jetski = 2 bands):
+ *   Items with qty >= totalSlots go on every band (qty 1 each); items with qty < totalSlots
+ *   are assigned only to the first `qty` bands so total counts across bands always match the booking.
+ */
+export function resolveBookedItemsForSlot(
+  booking: Partial<Booking>,
+  slotIndex: number,
+  totalSlots?: number
+): BookedLineItem[] {
+  const rawItems = Array.isArray(booking.bookedItems) ? booking.bookedItems : [];
+  if (rawItems.length === 0) return [];
+
+  const deduped: BookedLineItem[] = [];
+  const seen = new Set<string>();
+  rawItems.forEach((bi) => {
+    const key = `${(bi.category || 'item').toLowerCase()}::${(bi.title || '').trim().toLowerCase()}::${(bi.packageName || '').trim().toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    deduped.push(bi);
+  });
+
+  const adults = Math.max(0, Number(booking.participants?.adults || 0));
+  const children = Math.max(0, Number(booking.participants?.children || 0));
+  const safeTotalSlots = Math.max(
+    1,
+    Number(totalSlots || 0) || adults + children || Number(booking.nfcBandsRequired || 0) || 1
+  );
+  const safeSlot = Math.max(1, Math.min(safeTotalSlots, Number(slotIndex || 1)));
+
+  const sumQty = deduped.reduce((sum, bi) => sum + Math.max(1, Number(bi.quantity || 1)), 0);
+
+  if (sumQty === safeTotalSlots || (deduped.length > 1 && sumQty <= safeTotalSlots)) {
+    const expanded: BookedLineItem[] = [];
+    deduped.forEach((bi) => {
+      const q = Math.max(1, Number(bi.quantity || 1));
+      for (let i = 0; i < q; i++) {
+        expanded.push({
+          ...bi,
+          quantity: 1,
+          adultQty: 1,
+          childQty: 0,
+        });
+      }
+    });
+    const assigned = expanded[safeSlot - 1];
+    return assigned ? [assigned] : [];
+  }
+
+  const slotItems: BookedLineItem[] = [];
+  deduped.forEach((bi) => {
+    const q = Math.max(1, Number(bi.quantity || 1));
+    if (q >= safeTotalSlots || safeSlot <= q) {
+      slotItems.push({
+        ...bi,
+        quantity: 1,
+        adultQty: 1,
+        childQty: 0,
+      });
+    }
+  });
+  return slotItems;
+}
+
 export function buildGuestWristbandSlots(
   booking: Booking,
   wristbands?: StoredWristbandDoc[]
@@ -429,6 +500,16 @@ export function buildGuestWristbandSlots(
       (totalEntCount === 0 && (fastboatRedeemedOnBand || listedInRedeemedBands)) ||
       bookingFullyCompleted;
 
+    const slotBookedItems = resolveBookedItemsForSlot(booking, i, totalRequired);
+    const assignedItemTitle =
+      slotBookedItems.length > 0
+        ? slotBookedItems
+            .map((it) => String(it.title || '').trim())
+            .filter(Boolean)
+            .join(' + ')
+        : liveDoc?.tourTitle || booking.tourTitle || undefined;
+    const assignedItemCategory = slotBookedItems[0]?.category || undefined;
+
     slots.push({
       slotIndex: i,
       suffix,
@@ -463,6 +544,8 @@ export function buildGuestWristbandSlots(
       entitlementsCount: entitlements.length,
       extraItemsCount,
       purchasesCount,
+      assignedItemTitle,
+      assignedItemCategory,
     });
   }
 

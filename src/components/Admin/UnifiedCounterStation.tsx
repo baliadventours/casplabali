@@ -94,7 +94,11 @@ import {
   recognizeItemRedemptionFinalRevenue,
   resolveBandAgentAttribution,
 } from '../../lib/posAddonEngine';
-import { recognizeBookingRevenueOnRedeem, RfidEntitlementItem } from '../../plugins/PluginContext';
+import {
+  buildEntitlementsFromBooking,
+  recognizeBookingRevenueOnRedeem,
+  RfidEntitlementItem,
+} from '../../plugins/PluginContext';
 import {
   BandRedeemTrackerRecord,
   formatBandBookingCode,
@@ -105,6 +109,7 @@ import {
   NotRedeemedReason,
   NotRedeemedReasonRecord,
   playNfcBeep,
+  resolveBookedItemsForSlot,
   StoredWristbandDoc,
   useRegisteredBandInventory,
 } from './nfcHubHelpers';
@@ -941,6 +946,36 @@ export default function UnifiedCounterStation({
     ? CATEGORY_MODULE_BY_KEY[activeCounterFilter].label
     : 'Counter';
 
+  const catalogCheckpointSources = useMemo(
+    () =>
+      products.map((cp) => ({
+        id: cp.id,
+        itemId: cp.id,
+        name: cp.name,
+        redeemableItems:
+          Array.isArray(cp.includedItems) && cp.includedItems.length > 0
+            ? cp.includedItems.map((inc, idx) => ({
+                id: `${cp.id}_inc_${idx + 1}`,
+                label: inc.label,
+                redeemable: true,
+                category:
+                  inc.categoryKey === 'fnb'
+                    ? 'Meal'
+                    : inc.categoryKey === 'boat'
+                    ? 'Transport'
+                    : 'Activity',
+                categoryKey: inc.categoryKey,
+                iconKey: inc.iconKey,
+                reiconName: inc.reiconName,
+                customIconSvg: inc.customIconSvg,
+                allocatedRevenue: Number(inc.allocatedRevenue || 0),
+                order: idx + 1,
+              }))
+            : undefined,
+      })),
+    [products]
+  );
+
   const resolveBandItems = useCallback(
     (
       band: StoredWristbandDoc | null,
@@ -950,15 +985,53 @@ export default function UnifiedCounterStation({
         return { packageTitle: '', allItems: [] as UnifiedRedeemItem[] };
       }
 
-      const rawTourTitle = (booking?.tourTitle || band.tourTitle || 'Tour / Package').trim();
-      const rawPkgName = (booking?.packageName || band.packageName || '').trim();
+      // If this band belongs to a multi-item booking (e.g. 2× West Package + 1× Banana Boat + 1× Jetski),
+      // derive the exact per-slot item assignment so even legacy bands written before the fix never double-count.
+      const isMultiItemSlotBooking =
+        Boolean(booking) &&
+        Array.isArray(booking?.bookedItems) &&
+        booking!.bookedItems!.length > 1 &&
+        Boolean(band.slotIndex);
+
+      const multiSlotTotal = isMultiItemSlotBooking
+        ? Math.max(
+            1,
+            Number(booking?.participants?.adults || 0) +
+              Number(booking?.participants?.children || 0) ||
+              Number(booking?.nfcBandsRequired || band.totalSlots || 1)
+          )
+        : 1;
+
+      const slotBookedItems = isMultiItemSlotBooking
+        ? resolveBookedItemsForSlot(booking!, Number(band.slotIndex || 1), multiSlotTotal)
+        : [];
+
+      const slotDerivedTitle =
+        slotBookedItems.length > 1
+          ? slotBookedItems.map((it) => it.title).join(' + ')
+          : slotBookedItems[0]?.title || '';
+
+      const rawTourTitle = (
+        slotDerivedTitle ||
+        band.tourTitle ||
+        booking?.tourTitle ||
+        'Tour / Package'
+      ).trim();
+      const rawPkgName = (
+        slotBookedItems[0]?.packageName ||
+        band.packageName ||
+        booking?.packageName ||
+        ''
+      ).trim();
 
       let packageTitle = rawTourTitle;
       if (
         rawPkgName &&
         !rawTourTitle.toLowerCase().includes(rawPkgName.toLowerCase()) &&
         !/^standard publish package$/i.test(rawPkgName) &&
-        !/^published rate$/i.test(rawPkgName)
+        !/^published rate$/i.test(rawPkgName) &&
+        !/^contract net rate$/i.test(rawPkgName) &&
+        !/^standard$/i.test(rawPkgName)
       ) {
         packageTitle = `${rawPkgName}: ${rawTourTitle}`;
       }
@@ -970,21 +1043,66 @@ export default function UnifiedCounterStation({
         (band.bookingId || '').startsWith('WLK-');
 
       const existingEntitlements = Array.isArray(band.entitlements) ? band.entitlements : [];
-      const packageEntitlements = existingEntitlements.filter(
-        (e) => (e as any).source !== 'pos_addon'
+      const rawPackageEntitlements = existingEntitlements.filter(
+        (e) => (e as any).source !== 'pos_addon' && !String(e.id || '').startsWith('band-extra-')
       );
       const posAddonEntitlements = existingEntitlements.filter(
-        (e) => (e as any).source === 'pos_addon'
+        (e) => (e as any).source === 'pos_addon' || String(e.id || '').startsWith('band-extra-')
       );
 
+      let packageEntitlements = rawPackageEntitlements;
+      if (isMultiItemSlotBooking && !isWalkInPointsBand && booking) {
+        const expectedSlotEnts = buildEntitlementsFromBooking(booking, undefined, {
+          perBand: true,
+          slotIndex: Number(band.slotIndex || 1),
+          totalSlots: multiSlotTotal,
+          catalogProducts: catalogCheckpointSources,
+        });
+        if (expectedSlotEnts.length > 0) {
+          const usedStoredIndices = new Set<number>();
+          packageEntitlements = expectedSlotEnts.map((exp) => {
+            const expLower = exp.name.trim().toLowerCase();
+            const matchIdx = rawPackageEntitlements.findIndex(
+              (stored, idx) =>
+                !usedStoredIndices.has(idx) &&
+                (stored.id === exp.id ||
+                  String(stored.name || '').trim().toLowerCase() === expLower)
+            );
+            if (matchIdx >= 0) {
+              usedStoredIndices.add(matchIdx);
+              const matched = rawPackageEntitlements[matchIdx];
+              return {
+                ...exp,
+                id: matched.id,
+                active: matched.active,
+                status: matched.status,
+                ...(matched.scannedAt ? { scannedAt: matched.scannedAt } : {}),
+                ...(matched.scannedBy ? { scannedBy: matched.scannedBy } : {}),
+              } as any;
+            }
+            return exp as any;
+          });
+        }
+      }
+
       const normTourLower = rawTourTitle.toLowerCase();
+      const bookingMatchesBandTitle =
+        !slotDerivedTitle &&
+        (!band.tourTitle ||
+          band.tourTitle.trim().toLowerCase() === (booking?.tourTitle || '').trim().toLowerCase());
+      const effectiveTourId =
+        slotBookedItems[0]?.itemId ||
+        band.tourId ||
+        (bookingMatchesBandTitle ? booking?.tourId : undefined);
+
       const matchedCategoryProduct = products.find(
-        (cp) => cp.name.trim().toLowerCase() === normTourLower || cp.id === booking?.tourId
+        (cp) =>
+          cp.name.trim().toLowerCase() === normTourLower ||
+          (effectiveTourId ? cp.id === effectiveTourId : false)
       );
       const pdfTourMatch = CASPLA_V31_PARSED_IMPORT.tours.find(
         (t) =>
-          t.id === booking?.tourId ||
-          t.id === band.tourId ||
+          (effectiveTourId ? t.id === effectiveTourId : false) ||
           t.title.trim().toLowerCase() === normTourLower
       );
 
@@ -997,11 +1115,20 @@ export default function UnifiedCounterStation({
 
       const items: UnifiedRedeemItem[] = [];
 
-      if (
+      const shouldExpandCatProduct =
         hasOnlyCoarseSingleItem &&
         matchedCategoryProduct?.includedItems &&
-        matchedCategoryProduct.includedItems.length > 0
-      ) {
+        (matchedCategoryProduct.includedItems.length > 1 ||
+          (matchedCategoryProduct.includedItems.length === 1 &&
+            matchedCategoryProduct.includedItems[0].label.trim().toLowerCase() !== normTourLower));
+
+      const shouldExpandPdfTour =
+        hasOnlyCoarseSingleItem &&
+        pdfTourMatch &&
+        Array.isArray(pdfTourMatch.redeemableItems) &&
+        pdfTourMatch.redeemableItems.length > 1;
+
+      if (shouldExpandCatProduct && matchedCategoryProduct?.includedItems) {
         const coarseRedeemed =
           packageEntitlements.length === 1 &&
           (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
@@ -1050,12 +1177,7 @@ export default function UnifiedCounterStation({
             allocatedRevenue: Number(inc.allocatedRevenue || 0),
           });
         });
-      } else if (
-        hasOnlyCoarseSingleItem &&
-        pdfTourMatch &&
-        Array.isArray(pdfTourMatch.redeemableItems) &&
-        pdfTourMatch.redeemableItems.length > 0
-      ) {
+      } else if (shouldExpandPdfTour && pdfTourMatch?.redeemableItems) {
         const coarseRedeemed =
           packageEntitlements.length === 1 &&
           (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
@@ -1209,7 +1331,7 @@ export default function UnifiedCounterStation({
 
       return { packageTitle, allItems: items };
     },
-    [products]
+    [products, catalogCheckpointSources]
   );
 
   const resolvedPackage = useMemo(

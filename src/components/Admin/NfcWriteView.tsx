@@ -603,9 +603,17 @@ export default function NfcWriteView({
     if (!selectedBooking) return [];
     return buildEntitlementsFromBooking(selectedBooking, undefined, {
       perBand: true,
+      slotIndex: currentSlot?.slotIndex || 1,
+      totalSlots: nfcSummary?.required || 1,
       catalogProducts,
     });
-  }, [activeBandDoc, selectedBooking, catalogProducts]);
+  }, [
+    activeBandDoc,
+    selectedBooking,
+    currentSlot?.slotIndex,
+    nfcSummary?.required,
+    catalogProducts,
+  ]);
 
   const currentBandExtras = useMemo(() => {
     if (activeBandDoc && Array.isArray(activeBandDoc.bookedItems)) {
@@ -901,8 +909,13 @@ export default function NfcWriteView({
           guestPhone: selectedBooking.customerData.phone || '',
           ...(selectedBooking.agentId ? { agentId: selectedBooking.agentId } : {}),
           ...(selectedBooking.agentName ? { agentName: selectedBooking.agentName } : {}),
-          tourTitle: selectedBooking.tourTitle || 'Bundled Booking',
-          packageName: selectedBooking.packageName || 'Standard',
+          tourTitle:
+            activeBandDoc?.tourTitle ||
+            currentSlot.assignedItemTitle ||
+            selectedBooking.tourTitle ||
+            'Bundled Booking',
+          packageName:
+            activeBandDoc?.packageName || selectedBooking.packageName || 'Standard',
           bookingDate: selectedBooking.date || nowIso.split('T')[0],
           lockerNumber: lockerInput.trim() || activeBandDoc?.lockerNumber || 'L-101',
           bookedItems: nextBandItems,
@@ -2360,6 +2373,23 @@ export default function NfcWriteView({
                           <span className="text-[11px] opacity-70">{slot.slotIndex}.</span>
                         )}
                         <span>{slot.label}</span>
+                        {slot.assignedItemTitle &&
+                          selectedBooking &&
+                          Array.isArray(selectedBooking.bookedItems) &&
+                          selectedBooking.bookedItems.length > 1 && (
+                            <span
+                              className={cn(
+                                'text-[10px] font-medium max-w-[140px] truncate',
+                                isActive
+                                  ? 'text-slate-300'
+                                  : slot.written
+                                  ? 'text-emerald-700/80'
+                                  : 'text-slate-500'
+                              )}
+                            >
+                              · {slot.assignedItemTitle}
+                            </span>
+                          )}
                       </button>
                     );
                   })}
@@ -2385,6 +2415,11 @@ export default function NfcWriteView({
                           <p className="font-mono text-base font-bold text-slate-950 truncate">
                             {activeBandDoc.uid}
                           </p>
+                          {(activeBandDoc.tourTitle || currentSlot.assignedItemTitle) && (
+                            <p className="text-xs font-semibold text-emerald-900/80 truncate mt-0.5">
+                              {activeBandDoc.tourTitle || currentSlot.assignedItemTitle}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <button

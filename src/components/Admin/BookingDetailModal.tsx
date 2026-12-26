@@ -4,7 +4,12 @@ import * as LucideIcons from 'lucide-react';
 import { cn, resolvePackagePricing } from '../../lib/utils';
 import { Booking, Tour, BookingLog, ProductInclusionItem } from '../../types';
 import { COUNTRIES } from '../../constants';
-import { normalizeBookingSourceLabel, resolveCustomerIdFromBooking } from '../../plugins/PluginContext';
+import {
+  detectBookingBandItemMismatch,
+  normalizeBookingSourceLabel,
+  resolveCustomerIdFromBooking,
+  syncBookingWristbandsFromBookedItems,
+} from '../../plugins/PluginContext';
 import {
   canCreateEditBooking,
   canDirectDelete,
@@ -16,7 +21,7 @@ import {
 } from '../../lib/rbac';
 import NfcWriteView from './NfcWriteView';
 import NfcReadView from './NfcReadView';
-import { getBookingNfcSummary, StoredWristbandDoc } from './nfcHubHelpers';
+import { getBookingNfcSummary, StoredWristbandDoc, useLiveNfcCatalog } from './nfcHubHelpers';
 import { ItemDomainIcon } from './CategoryModuleHub';
 import {
   buildBookingInvoiceSummary,
@@ -101,11 +106,18 @@ const BookingDetailModal = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [isSyncingBands, setIsSyncingBands] = useState(false);
+  const [bandSyncNotice, setBandSyncNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const { products: catalogProducts } = useLiveNfcCatalog();
   const dateInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setShowRecordPaymentForm(false);
     setInvoiceActionNotice(null);
+    setBandSyncNotice(null);
     setIsInvoicePreviewOpen(false);
     if (booking) {
       const invSummary = buildBookingInvoiceSummary(booking);
@@ -155,17 +167,30 @@ const BookingDetailModal = ({
       }
     >();
 
-    const totalSlots = Math.max(
+    const bookingTotalSlots = Math.max(
       1,
       Number(booking.participants?.adults || 0) + Number(booking.participants?.children || 0)
     );
 
-    const upsertItem = (raw: ProductInclusionItem, fallbackCategory?: string) => {
+    const addItemQty = (
+      raw: ProductInclusionItem,
+      qtyToAdd: number,
+      fallbackCategory?: string
+    ) => {
       const label = (raw.label || raw.title || raw.name || '').trim();
       if (!label) return;
       if (raw.redeemable === false) return;
-      const key = `${raw.id || ''}::${label.toLowerCase()}`;
-      if (itemsMap.has(key)) return;
+      const key = label.toLowerCase();
+      const safeQty = Math.max(1, Number(qtyToAdd || 1));
+      const existing = itemsMap.get(key);
+      if (existing) {
+        existing.totalSlots += safeQty;
+        if (!existing.iconKey && raw.iconKey) existing.iconKey = raw.iconKey;
+        if (!existing.reiconName && raw.reiconName) existing.reiconName = raw.reiconName;
+        if (!existing.customIconSvg && raw.customIconSvg) existing.customIconSvg = raw.customIconSvg;
+        if (!existing.categoryKey && raw.categoryKey) existing.categoryKey = raw.categoryKey;
+        return;
+      }
       itemsMap.set(key, {
         id: raw.id || key,
         label,
@@ -175,28 +200,61 @@ const BookingDetailModal = ({
         reiconName: raw.reiconName,
         customIconSvg: raw.customIconSvg,
         redeemedCount: 0,
-        totalSlots,
+        totalSlots: safeQty,
       });
     };
 
-    if (Array.isArray(booking.bookedItems)) {
+    if (Array.isArray(booking.bookedItems) && booking.bookedItems.length > 0) {
       for (const bi of booking.bookedItems) {
+        const biQty = Math.max(1, Number(bi.quantity || 1));
         if (Array.isArray(bi.redeemableItems) && bi.redeemableItems.length > 0) {
-          bi.redeemableItems.forEach((ri) => upsertItem(ri, bi.category));
+          bi.redeemableItems.forEach((ri) => addItemQty(ri, biQty, bi.category));
         } else {
+          const normBiTitle = (bi.title || '').trim().toLowerCase();
+          const matchedCatalog = catalogProducts.find(
+            (cp) =>
+              cp.itemId === bi.itemId ||
+              cp.id === bi.itemId ||
+              cp.name.trim().toLowerCase() === normBiTitle
+          );
           const matchedTour = tours.find(
             (t) =>
               t.id === bi.itemId ||
-              t.title.trim().toLowerCase() === (bi.title || '').trim().toLowerCase()
+              t.title.trim().toLowerCase() === normBiTitle
           );
           const pkg =
             matchedTour?.packages?.find((p) => p.name === bi.packageName) ||
             matchedTour?.packages?.[0];
-          const fromTour = pkg?.redeemableItems?.length
-            ? pkg.redeemableItems
-            : matchedTour?.redeemableItems;
-          if (Array.isArray(fromTour) && fromTour.length > 0) {
-            fromTour.forEach((ri) => upsertItem(ri, bi.category));
+          const fromSource =
+            matchedCatalog?.redeemableItems?.length
+              ? matchedCatalog.redeemableItems
+              : pkg?.redeemableItems?.length
+              ? pkg.redeemableItems
+              : matchedTour?.redeemableItems;
+
+          if (Array.isArray(fromSource) && fromSource.length > 0) {
+            fromSource.forEach((ri) => addItemQty(ri, biQty, bi.category));
+          } else if (bi.title && bi.title.trim()) {
+            const catLower = String(bi.category || '').toLowerCase();
+            const inferredKey =
+              catLower === 'meal'
+                ? 'fnb'
+                : catLower === 'activity'
+                ? 'watersport'
+                : catLower === 'tour'
+                ? 'tour'
+                : undefined;
+            addItemQty(
+              {
+                id: `item-${bi.category}-${bi.itemId || normBiTitle}`,
+                label: bi.title.trim(),
+                redeemable: true,
+                category: catLower === 'meal' ? 'Meal' : 'Activity',
+                categoryKey: inferredKey as any,
+              },
+              biQty,
+              bi.subtitle || bi.category
+            );
           }
         }
       }
@@ -211,7 +269,7 @@ const BookingDetailModal = ({
         ? pkg.redeemableItems
         : matchedTour?.redeemableItems;
       if (Array.isArray(fromTour)) {
-        fromTour.forEach((ri) => upsertItem(ri, 'Tour'));
+        fromTour.forEach((ri) => addItemQty(ri, bookingTotalSlots, 'Tour'));
       }
     }
 
@@ -220,27 +278,65 @@ const BookingDetailModal = ({
       (wb.entitlements || []).forEach((ent) => {
         const label = (ent.name || '').trim();
         if (!label) return;
-        const match = Array.from(itemsMap.values()).find(
-          (item) =>
-            item.id === ent.id || item.label.toLowerCase() === label.toLowerCase()
-        );
+        const key = label.toLowerCase();
+        const match =
+          itemsMap.get(key) ||
+          Array.from(itemsMap.values()).find((item) => item.id === ent.id);
         const isRedeemed = ent.active === false || ent.status === 'inactive';
         if (match) {
           if (isRedeemed) match.redeemedCount += 1;
-        } else {
-          itemsMap.set(ent.id || label.toLowerCase(), {
-            id: ent.id || label,
-            label,
-            categoryLabel: ent.checkpointCategory || ent.category || 'Item',
-            redeemedCount: isRedeemed ? 1 : 0,
-            totalSlots: Math.max(1, bookingBands.length || totalSlots),
-          });
+        } else if ((ent as any).source === 'pos_addon' || itemsMap.size === 0) {
+          const existingExtra = itemsMap.get(key);
+          if (existingExtra) {
+            existingExtra.totalSlots += 1;
+            if (isRedeemed) existingExtra.redeemedCount += 1;
+          } else {
+            itemsMap.set(key, {
+              id: ent.id || key,
+              label,
+              categoryLabel:
+                (ent as any).source === 'pos_addon'
+                  ? 'POS Add-On'
+                  : ent.checkpointCategory || ent.category || 'Item',
+              redeemedCount: isRedeemed ? 1 : 0,
+              totalSlots: 1,
+            });
+          }
         }
       });
     });
 
     return Array.from(itemsMap.values());
-  }, [booking, tours, bookingBands]);
+  }, [booking, tours, catalogProducts, bookingBands]);
+
+  const hasBandMismatch = useMemo(() => {
+    if (!booking) return false;
+    return detectBookingBandItemMismatch(booking, bookingBands, catalogProducts);
+  }, [booking, bookingBands, catalogProducts]);
+
+  const handleSyncBandItems = async () => {
+    if (!booking || isSyncingBands) return;
+    setIsSyncingBands(true);
+    setBandSyncNotice(null);
+    try {
+      const { updatedCount } = await syncBookingWristbandsFromBookedItems(
+        booking,
+        bookingBands,
+        catalogProducts
+      );
+      setBandSyncNotice({
+        type: 'success',
+        text: `Synced ${updatedCount} wristband${updatedCount === 1 ? '' : 's'} to match the booked items.`,
+      });
+    } catch (err: any) {
+      setBandSyncNotice({
+        type: 'error',
+        text: err?.message || 'Failed to sync wristband items.',
+      });
+    } finally {
+      setIsSyncingBands(false);
+    }
+  };
 
   if (!booking) return null;
 
@@ -1263,12 +1359,12 @@ const BookingDetailModal = ({
                               )}
                             >
                               {isFullyRedeemed
-                                ? 'Redeemed'
+                                ? `${item.redeemedCount}/${item.totalSlots} Redeemed`
                                 : isPartial
                                 ? `${item.redeemedCount}/${item.totalSlots} Redeemed`
                                 : nfcSummary.written > 0
-                                ? 'Ready'
-                                : 'Awaiting Band'}
+                                ? `0/${item.totalSlots} Ready`
+                                : `${item.totalSlots} Awaiting Band`}
                             </span>
                           </div>
                         );
@@ -1283,21 +1379,65 @@ const BookingDetailModal = ({
 
                 {/* 5. NFC Band & Write NFC */}
                 <section className="space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 tabular-nums">
                       NFC Band ({nfcSummary.written}/{nfcSummary.required} written ·{' '}
                       {nfcSummary.redeemed}/{nfcSummary.required} redeemed)
                     </h3>
-                    {canWriteBooking && (
-                      <button
-                        type="button"
-                        onClick={() => setNfcWriteSlot(firstUnwrittenSlot?.slotIndex || 1)}
-                        className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
-                      >
-                        + Write NFC
-                      </button>
-                    )}
+                    <div className="inline-flex items-center gap-2">
+                      {canWriteBands && !isCancelled && bookingBands.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isSyncingBands}
+                          onClick={handleSyncBandItems}
+                          className={cn(
+                            'px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50',
+                            hasBandMismatch
+                              ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                          )}
+                        >
+                          <LucideIcons.RefreshCw
+                            className={cn('h-3 w-3', isSyncingBands && 'animate-spin')}
+                          />
+                          <span>{isSyncingBands ? 'Syncing...' : 'Sync Band Items'}</span>
+                        </button>
+                      )}
+                      {canWriteBooking && (
+                        <button
+                          type="button"
+                          onClick={() => setNfcWriteSlot(firstUnwrittenSlot?.slotIndex || 1)}
+                          className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
+                        >
+                          + Write NFC
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {hasBandMismatch && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <div className="text-xs text-amber-900">
+                        <span className="font-bold">Band items out of sync.</span> Written wristbands
+                        do not match this booking&apos;s per-guest items yet. Click{' '}
+                        <span className="font-bold">Sync Band Items</span> to align them.
+                      </div>
+                    </div>
+                  )}
+
+                  {bandSyncNotice && (
+                    <div
+                      className={cn(
+                        'rounded-xl border px-3.5 py-2 text-xs font-medium',
+                        bandSyncNotice.type === 'success'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-rose-50 border-rose-200 text-rose-800'
+                      )}
+                    >
+                      {bandSyncNotice.text}
+                    </div>
+                  )}
+
                   <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden tabular-nums">
                     {nfcSummary.slots.map((slot) => {
                       const slotCanWrite = canWriteBands && !isCancelled && !slot.written;
@@ -1309,15 +1449,20 @@ const BookingDetailModal = ({
                           className="px-3.5 py-2.5 flex items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span className="text-xs font-semibold text-slate-900">
                                 {slot.label}
                               </span>
                               <span className="text-[11px] font-mono text-slate-500">
                                 {slot.bandCode}
                               </span>
+                              {slot.assignedItemTitle && (
+                                <span className="text-[11px] font-semibold text-[#0F766E] truncate max-w-[220px]">
+                                  · {slot.assignedItemTitle}
+                                </span>
+                              )}
                               {slot.pointsBalance > 0 && (
-                                <span className="text-[11px] font-semibold text-[#0F766E]">
+                                <span className="text-[11px] font-semibold text-slate-700">
                                   · {slot.pointsBalance.toLocaleString()} pts
                                 </span>
                               )}

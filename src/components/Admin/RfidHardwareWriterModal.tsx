@@ -74,6 +74,13 @@ export default function RfidHardwareWriterModal({
   const entitlements: RfidEntitlementItem[] = selectedBooking
     ? buildEntitlementsFromBooking(selectedBooking, undefined, {
         perBand: true,
+        slotIndex: 1,
+        totalSlots: Math.max(
+          1,
+          Number(selectedBooking.participants?.adults || 0) +
+            Number(selectedBooking.participants?.children || 0) ||
+            Number(selectedBooking.nfcBandsRequired || 1)
+        ),
         catalogProducts,
       })
     : [];

@@ -23,7 +23,10 @@ import {
   getBandBookingId,
   recordBandUsageInInventory,
   resolveBandGuestTypeAndNumber,
+  resolveBookedItemsForSlot,
+  StoredWristbandDoc,
 } from '../components/Admin/nfcHubHelpers';
+export { resolveBookedItemsForSlot };
 import { evaluateBandRecognition } from '../lib/commissionEngine';
 import { CASPLA_V31_PARSED_IMPORT } from '../lib/casplaPdfCatalogData';
 
@@ -445,7 +448,12 @@ function resolveCheckpointsForBookedItem(
 export function buildEntitlementsFromBooking(
   booking: Partial<Booking>,
   extraStrings?: string[],
-  options?: { perBand?: boolean; catalogProducts?: CatalogCheckpointSource[] }
+  options?: {
+    perBand?: boolean;
+    slotIndex?: number;
+    totalSlots?: number;
+    catalogProducts?: CatalogCheckpointSource[];
+  }
 ): RfidEntitlementItem[] {
   const perBand = Boolean(options?.perBand);
   const pax = perBand
@@ -457,7 +465,12 @@ export function buildEntitlementsFromBooking(
 
   // 1. Unified Multi-Category Booked Items (Tour, Activity, Meal, Rental, Merchandise)
   if (Array.isArray(booking.bookedItems) && booking.bookedItems.length > 0) {
-    booking.bookedItems.forEach((bi, idx) => {
+    const sourceBookedItems =
+      perBand && options?.slotIndex
+        ? resolveBookedItemsForSlot(booking, options.slotIndex, options.totalSlots)
+        : booking.bookedItems;
+
+    sourceBookedItems.forEach((bi, idx) => {
       const dedupeKey = `${(bi.category || 'item').toLowerCase()}::${(bi.title || '').trim().toLowerCase()}::${(bi.packageName || '').trim().toLowerCase()}`;
       if (seenKeys.has(dedupeKey)) return;
       seenKeys.add(dedupeKey);
@@ -486,7 +499,7 @@ export function buildEntitlementsFromBooking(
             category: mapCheckpointCategory(cp.category, mappedCategory),
             checkpointCategory: cp.category || mappedCategory,
             sequence: sequenceCounter++,
-            quantity: perBand && bi.category === 'tour' ? 1 : Number(bi.quantity || 1),
+            quantity: perBand ? 1 : Number(bi.quantity || 1),
             active: true,
             status: 'active',
             ...(cp.categoryKey ? { categoryKey: cp.categoryKey } : {}),
@@ -500,14 +513,23 @@ export function buildEntitlementsFromBooking(
           });
         });
       } else {
-        const pkgSuffix = bi.packageName ? ` (${bi.packageName})` : bi.subtitle ? ` (${bi.subtitle})` : '';
+        const GENERIC_LABEL_RE =
+          /^(contract net rate|published rate|standard|standard publish package|watersport|tour|boat|f&b|package|activity|meal|add-on|addon|rental|merchandise)$/i;
+        const cleanPkg = (bi.packageName || '').trim();
+        const cleanSub = (bi.subtitle || '').trim();
+        const pkgSuffix =
+          cleanPkg && !GENERIC_LABEL_RE.test(cleanPkg)
+            ? ` (${cleanPkg})`
+            : cleanSub && !GENERIC_LABEL_RE.test(cleanSub)
+            ? ` (${cleanSub})`
+            : '';
         items.push({
           id: `item-${bi.category}-${bi.itemId || idx}`,
           name: `${bi.title}${pkgSuffix}${bi.timeSlot ? ` [${bi.timeSlot}]` : ''}`,
           category: mappedCategory,
           checkpointCategory: mappedCategory,
           sequence: sequenceCounter++,
-          quantity: perBand && bi.category === 'tour' ? 1 : Number(bi.quantity || 1),
+          quantity: perBand ? 1 : Number(bi.quantity || 1),
           active: true,
           status: 'active',
         });
@@ -802,9 +824,13 @@ export async function issueRfidAndSyncBookingToLedger(
     booking.paymentMethod
   );
 
-  // Per-band entitlements: each band holds its own 1-guest copy (never merged across bands)
+  // Per-band entitlements: each band holds ONLY the specific item(s) assigned to this slot
+  const slotBookedItems = resolveBookedItemsForSlot(booking, slotIndex, totalSlots);
+  const slotPrimaryItem = slotBookedItems[0];
   const defaultPerBandEntitlements = buildEntitlementsFromBooking(booking, options?.extraItems, {
     perBand: true,
+    slotIndex,
+    totalSlots,
     catalogProducts: options?.catalogProducts,
   });
   let entitlements: RfidEntitlementItem[];
@@ -1024,10 +1050,15 @@ export async function issueRfidAndSyncBookingToLedger(
       guestEmail: booking.customerData?.email || '',
       guestPhone: booking.customerData?.phone || '',
       guestCountry: booking.customerData?.country || booking.customerData?.nationality || '',
-      tourId: booking.tourId || '',
-      tourTitle: booking.tourTitle || 'Bundled Booking',
-      packageName: booking.packageName || 'Standard',
-      bookedItems: existingSlotData?.bookedItems || booking.bookedItems || [],
+      tourId: slotPrimaryItem?.itemId || booking.tourId || '',
+      tourTitle: slotPrimaryItem?.title || booking.tourTitle || 'Bundled Booking',
+      packageName: slotPrimaryItem?.packageName || booking.packageName || 'Standard',
+      bookedItems:
+        Array.isArray(existingSlotData?.bookedItems) && existingSlotData.bookedItems.length > 0
+          ? existingSlotData.bookedItems
+          : slotBookedItems.length > 0
+          ? slotBookedItems
+          : booking.bookedItems || [],
       bookingDate: booking.date || nowIso.split('T')[0],
       paxCount: 1,
       walletBalance,
@@ -1153,6 +1184,147 @@ export async function issueRfidAndSyncBookingToLedger(
     bandCode,
     pointsBalance: updatedPointsBalance,
   };
+}
+
+function normalizeBandItemSignature(names: string[]): string {
+  return names
+    .map((n) => String(n || '').trim().toLowerCase())
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
+/**
+ * Checks whether any active written wristband for a booking has package entitlements
+ * that do not match the expected per-slot entitlements from `booking.bookedItems`.
+ */
+export function detectBookingBandItemMismatch(
+  booking: Booking,
+  wristbands: StoredWristbandDoc[],
+  catalogProducts?: CatalogCheckpointSource[]
+): boolean {
+  if (!booking || !Array.isArray(booking.bookedItems) || booking.bookedItems.length === 0) {
+    return false;
+  }
+  const activeBands = wristbands.filter(
+    (w) => w.bookingId === booking.id && w.status !== 'returned' && w.status !== 'lost'
+  );
+  if (activeBands.length === 0) return false;
+
+  const adults = Math.max(0, Number(booking.participants?.adults || 0));
+  const children = Math.max(0, Number(booking.participants?.children || 0));
+  const totalSlots = Math.max(1, adults + children || Number(booking.nfcBandsRequired || 1));
+
+  for (let i = 0; i < activeBands.length; i++) {
+    const wb = activeBands[i];
+    const slotIdx = Math.max(1, Number(wb.slotIndex || i + 1));
+    const expected = buildEntitlementsFromBooking(booking, undefined, {
+      perBand: true,
+      slotIndex: slotIdx,
+      totalSlots,
+      catalogProducts,
+    });
+    const actualPackageEnts = (Array.isArray(wb.entitlements) ? wb.entitlements : []).filter(
+      (e) => (e as any).source !== 'pos_addon' && !String(e.id || '').startsWith('band-extra-')
+    );
+    const expectedSig = normalizeBandItemSignature(expected.map((e) => e.name));
+    const actualSig = normalizeBandItemSignature(actualPackageEnts.map((e) => e.name));
+    if (expectedSig !== actualSig) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Re-syncs all active wristbands of a booking so each slot holds ONLY its assigned
+ * per-slot booked item(s) & entitlements, while preserving any already-redeemed
+ * items and any POS add-ons purchased on the band.
+ */
+export async function syncBookingWristbandsFromBookedItems(
+  booking: Booking,
+  wristbands: StoredWristbandDoc[],
+  catalogProducts?: CatalogCheckpointSource[]
+): Promise<{ updatedCount: number }> {
+  const activeBands = wristbands.filter(
+    (w) => w.bookingId === booking.id && w.status !== 'returned' && w.status !== 'lost'
+  );
+  if (activeBands.length === 0) return { updatedCount: 0 };
+
+  const adults = Math.max(0, Number(booking.participants?.adults || 0));
+  const children = Math.max(0, Number(booking.participants?.children || 0));
+  const totalSlots = Math.max(1, adults + children || Number(booking.nfcBandsRequired || 1));
+
+  let updatedCount = 0;
+  for (let i = 0; i < activeBands.length; i++) {
+    const wb = activeBands[i];
+    const slotIdx = Math.max(1, Number(wb.slotIndex || i + 1));
+    const slotBookedItems = resolveBookedItemsForSlot(booking, slotIdx, totalSlots);
+    const slotPrimaryItem = slotBookedItems[0];
+
+    const freshPackageEnts = buildEntitlementsFromBooking(booking, undefined, {
+      perBand: true,
+      slotIndex: slotIdx,
+      totalSlots,
+      catalogProducts,
+    });
+
+    const existingEnts = Array.isArray(wb.entitlements) ? wb.entitlements : [];
+    const posAddonEnts = existingEnts.filter(
+      (e) => (e as any).source === 'pos_addon' || String(e.id || '').startsWith('band-extra-')
+    );
+    const existingPkgEnts = existingEnts.filter(
+      (e) => (e as any).source !== 'pos_addon' && !String(e.id || '').startsWith('band-extra-')
+    );
+
+    // Preserve redeemed status for any matching item already scanned on this band
+    const mergedPackageEnts = freshPackageEnts.map((fresh) => {
+      const prevMatch = existingPkgEnts.find(
+        (prev) =>
+          prev.id === fresh.id ||
+          String(prev.name || '').trim().toLowerCase() === fresh.name.trim().toLowerCase()
+      );
+      if (prevMatch && (prevMatch.active === false || prevMatch.status === 'inactive' || prevMatch.scannedAt)) {
+        return {
+          ...fresh,
+          active: false,
+          status: 'inactive' as const,
+          ...(prevMatch.scannedAt ? { scannedAt: prevMatch.scannedAt } : {}),
+          ...(prevMatch.scannedBy ? { scannedBy: prevMatch.scannedBy } : {}),
+        };
+      }
+      return fresh;
+    });
+
+    const preservedExtras = Array.isArray(wb.bookedItems)
+      ? wb.bookedItems.filter((it) => it.id?.startsWith('nfc-add-'))
+      : [];
+
+    const nextTourTitle =
+      slotBookedItems.length > 1
+        ? slotBookedItems.map((it) => it.title).join(' + ')
+        : slotPrimaryItem?.title || booking.tourTitle || wb.tourTitle || 'Bundled Booking';
+
+    const nextTourId = slotPrimaryItem?.itemId || booking.tourId || wb.tourId || '';
+    const nextPackageName =
+      slotPrimaryItem?.packageName || booking.packageName || wb.packageName || 'Standard';
+
+    await setDoc(
+      doc(db, 'rfid_wristbands', wb.id),
+      {
+        tourId: nextTourId,
+        tourTitle: nextTourTitle,
+        packageName: nextPackageName,
+        bookedItems: [...slotBookedItems, ...preservedExtras],
+        entitlements: [...mergedPackageEnts, ...posAddonEnts],
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    updatedCount += 1;
+  }
+
+  return { updatedCount };
 }
 
 /**
