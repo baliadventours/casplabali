@@ -322,9 +322,16 @@ export default function AccountingSectionOpsTax({
     e.preventDefault();
     setSavingSettings(true);
     try {
+      const nowIso = new Date().toISOString();
+      const cleanDraft: Record<string, any> = { updatedAt: nowIso };
+      for (const [key, value] of Object.entries(companyDraft)) {
+        if (value !== undefined) {
+          cleanDraft[key] = typeof value === 'string' ? value.trim() : value;
+        }
+      }
       await setDoc(
         doc(db, 'accounting_settings', 'primary'),
-        { ...companyDraft, updatedAt: serverTimestamp() },
+        cleanDraft,
         { merge: true }
       );
       onNotify('success', 'Saved Accounting Settings & Default Account mappings.');

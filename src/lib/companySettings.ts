@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { DEFAULT_ACCOUNTING_SETTINGS } from '../components/Admin/EnterpriseAccounting/accountingSchema';
 
@@ -64,18 +64,29 @@ export function resolveCompanyLogo(company: Partial<CompanyProfileSettings> | nu
 
 export function normalizeCompanySettings(raw?: Record<string, any> | null): CompanyProfileSettings {
   if (!raw) return { ...DEFAULT_COMPANY_PROFILE };
+  const rawTerms = raw.invoicePaymentTermsDays;
+  const parsedTerms = rawTerms === undefined || rawTerms === null || rawTerms === ''
+    ? DEFAULT_COMPANY_PROFILE.invoicePaymentTermsDays
+    : Number(rawTerms);
+
+  const rawLogo = raw.logoURL;
+  const logoURL =
+    rawLogo === undefined || rawLogo === null || String(rawLogo).includes('IMG_6607_382aab8b')
+      ? DEFAULT_COMPANY_PROFILE.logoURL
+      : String(rawLogo);
+
+  const rawInvoiceLogo = raw.invoiceLogoURL;
+  const invoiceLogoURL =
+    rawInvoiceLogo === undefined || rawInvoiceLogo === null || String(rawInvoiceLogo).includes('IMG_6607_382aab8b')
+      ? ''
+      : String(rawInvoiceLogo);
+
   return {
     companyLegalName: String(raw.companyLegalName ?? DEFAULT_COMPANY_PROFILE.companyLegalName),
     siteName: String(raw.siteName ?? DEFAULT_COMPANY_PROFILE.siteName),
     companyTagline: String(raw.companyTagline ?? DEFAULT_COMPANY_PROFILE.companyTagline),
-    logoURL:
-      !raw.logoURL || String(raw.logoURL).includes('IMG_6607_382aab8b')
-        ? DEFAULT_COMPANY_PROFILE.logoURL
-        : String(raw.logoURL),
-    invoiceLogoURL:
-      raw.invoiceLogoURL && !String(raw.invoiceLogoURL).includes('IMG_6607_382aab8b')
-        ? String(raw.invoiceLogoURL)
-        : '',
+    logoURL,
+    invoiceLogoURL,
     taxId: String(raw.taxId ?? DEFAULT_COMPANY_PROFILE.taxId),
     officeAddress: String(raw.officeAddress ?? DEFAULT_COMPANY_PROFILE.officeAddress),
     companyCity: String(raw.companyCity ?? DEFAULT_COMPANY_PROFILE.companyCity),
@@ -91,14 +102,29 @@ export function normalizeCompanySettings(raw?: Record<string, any> | null): Comp
     bankBranch: String(raw.bankBranch ?? DEFAULT_COMPANY_PROFILE.bankBranch),
     swiftCode: String(raw.swiftCode ?? DEFAULT_COMPANY_PROFILE.swiftCode),
     invoicePrefix: String(raw.invoicePrefix ?? DEFAULT_COMPANY_PROFILE.invoicePrefix),
-    invoicePaymentTermsDays: Math.max(
-      0,
-      Number(raw.invoicePaymentTermsDays ?? DEFAULT_COMPANY_PROFILE.invoicePaymentTermsDays) || 14
-    ),
+    invoicePaymentTermsDays:
+      Number.isFinite(parsedTerms) && parsedTerms >= 0
+        ? Math.round(parsedTerms)
+        : DEFAULT_COMPANY_PROFILE.invoicePaymentTermsDays,
     invoiceFooterNote: String(raw.invoiceFooterNote ?? DEFAULT_COMPANY_PROFILE.invoiceFooterNote),
     invoiceSignatureName: String(raw.invoiceSignatureName ?? DEFAULT_COMPANY_PROFILE.invoiceSignatureName),
     invoiceSignatureTitle: String(raw.invoiceSignatureTitle ?? DEFAULT_COMPANY_PROFILE.invoiceSignatureTitle),
   };
+}
+
+function sanitizePatch(patch: Partial<CompanyProfileSettings>): Record<string, any> {
+  const clean: Record<string, any> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (typeof value === 'string') {
+      clean[key] = value.trim();
+    } else if (typeof value === 'number') {
+      clean[key] = Number.isFinite(value) ? value : 0;
+    } else {
+      clean[key] = value;
+    }
+  }
+  return clean;
 }
 
 export function useCompanySettings(): {
@@ -132,8 +158,41 @@ export function useCompanySettings(): {
 
 export async function saveCompanySettings(
   patch: Partial<CompanyProfileSettings>
-): Promise<void> {
-  await setDoc(doc(db, 'settings', 'general'), patch, { merge: true });
+): Promise<CompanyProfileSettings> {
+  const nowIso = new Date().toISOString();
+  const cleanPatch = sanitizePatch(patch);
+  const docRef = doc(db, 'settings', 'general');
+
+  await setDoc(docRef, { ...cleanPatch, updatedAt: nowIso }, { merge: true });
+
+  // Mirror core legal entity fields into Accounting Settings so both stay consistent
+  const accPatch: Record<string, any> = {};
+  if (cleanPatch.companyLegalName) accPatch.companyName = cleanPatch.companyLegalName;
+  if (cleanPatch.taxId !== undefined) accPatch.npwp = cleanPatch.taxId;
+  if (cleanPatch.officeAddress !== undefined) accPatch.address = cleanPatch.officeAddress;
+  if (Object.keys(accPatch).length > 0) {
+    try {
+      await setDoc(
+        doc(db, 'accounting_settings', 'primary'),
+        { ...accPatch, updatedAt: nowIso },
+        { merge: true }
+      );
+    } catch {
+      // Non-fatal: settings/general is the primary source of truth
+    }
+  }
+
+  // Read back from database to verify persistence
+  try {
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      return normalizeCompanySettings(snap.data() as Record<string, any>);
+    }
+  } catch {
+    // Return normalized optimistic state if readback fails transiently
+  }
+
+  return normalizeCompanySettings({ ...DEFAULT_COMPANY_PROFILE, ...cleanPatch });
 }
 
 /**

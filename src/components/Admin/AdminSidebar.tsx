@@ -3,6 +3,7 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
+  Briefcase,
   Building2,
   CalendarCheck,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   FileText,
   HandCoins,
   Landmark,
+  Layers,
   LayoutDashboard,
   LogOut,
   Package,
@@ -138,6 +140,8 @@ export default function AdminSidebar({
     propEffectiveRole || resolvedRealRole;
 
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [operationExpanded, setOperationExpanded] = useState<boolean>(true);
+  const [productsExpanded, setProductsExpanded] = useState<boolean>(true);
   const [accountingExpanded, setAccountingExpanded] = useState<boolean>(
     () =>
       isAccountingSectionId(activeMenu) ||
@@ -147,6 +151,45 @@ export default function AdminSidebar({
   const [userMgmtExpanded, setUserMgmtExpanded] = useState<boolean>(true);
 
   useEffect(() => {
+    if (
+      [
+        'bookings',
+        'import-bookings',
+        'schedule',
+        'live-inventory',
+        'invoices',
+        'agent-payments',
+        'transactions',
+        'nfc-bands',
+        'nfc-write',
+        'nfc-activity',
+        'plugin-rfid',
+        'plugin-pos',
+        'nfc-station',
+        'nfc-read',
+        'agents',
+        'payouts',
+      ].includes(activeMenu)
+    ) {
+      setOperationExpanded(true);
+    }
+    if (
+      [
+        'module-package',
+        'module-tour',
+        'all-tours',
+        'tours',
+        'module-boat',
+        'module-watersport',
+        'inventory-activities',
+        'inventory-rentals',
+        'module-fnb',
+        'restaurant-fnb',
+        'inventory-meals',
+      ].includes(activeMenu)
+    ) {
+      setProductsExpanded(true);
+    }
     if (
       isAccountingSectionId(activeMenu) ||
       activeMenu === 'plugin-accounting' ||
@@ -249,6 +292,31 @@ export default function AdminSidebar({
         matchIds: ['nfc-write'],
       });
     }
+    if (allow('plugin-pos') && role !== 'accounting') {
+      operationItems.push({
+        id: 'plugin-pos',
+        label: role === 'fnb_staff' ? 'Restaurant POS' : 'Point of Sales',
+        icon: ShoppingCart,
+        matchIds: ['plugin-pos'],
+      });
+    }
+    // Only show Scan & Redeem inside Operation for dedicated field/counter roles;
+    // Super Admin, Manager & Wristband staff already have the header "Scan & Redeem" action.
+    if (
+      allow('nfc-station') &&
+      (role === 'counter' ||
+        role === 'boat_staff' ||
+        role === 'watersport_staff' ||
+        role === 'tour_staff' ||
+        role === 'fnb_staff')
+    ) {
+      operationItems.push({
+        id: 'nfc-station',
+        label: 'Scan & Redeem',
+        icon: ScanLine,
+        matchIds: ['nfc-station', 'nfc-read'],
+      });
+    }
     if ((allow('agents') || allow('payouts')) && role !== 'agent') {
       operationItems.push({
         id: 'agents',
@@ -319,26 +387,9 @@ export default function AdminSidebar({
       return allow(item.id);
     });
 
-    // 5. Point of Sales & Band Scanner
-    const posItem: FlatNavItem | null =
-      allow('plugin-pos') && role !== 'accounting'
-        ? {
-            id: 'plugin-pos',
-            label: role === 'fnb_staff' ? 'Restaurant POS' : 'Point of Sales',
-            icon: ShoppingCart,
-            matchIds: ['plugin-pos'],
-          }
-        : null;
-
-    const bandScannerItem: FlatNavItem | null =
-      allow('nfc-station') && role !== 'accounting'
-        ? {
-            id: 'nfc-station',
-            label: 'Band Scanner',
-            icon: ScanLine,
-            matchIds: ['nfc-station', 'nfc-read'],
-          }
-        : null;
+    // 5. Fallback target flags (Point of Sales & Scan & Redeem now live in Operation / Top bar)
+    const canOpenPos = allow('plugin-pos') && role !== 'accounting';
+    const canOpenScanner = allow('nfc-station') && role !== 'accounting';
 
     // 6. User Management (User List with filter + Role Management)
     const userManagementItems: FlatNavItem[] = [];
@@ -389,8 +440,8 @@ export default function AdminSidebar({
       productItems,
       showAccounting,
       visibleAccountingItems,
-      posItem,
-      bandScannerItem,
+      canOpenPos,
+      canOpenScanner,
       userManagementItems,
       settingItem,
     };
@@ -516,9 +567,9 @@ export default function AdminSidebar({
                   onSelectMenu(
                     sections.overviewItem
                       ? 'dashboard'
-                      : sections.posItem
+                      : sections.canOpenPos
                       ? 'plugin-pos'
-                      : sections.bandScannerItem
+                      : sections.canOpenScanner
                       ? 'nfc-station'
                       : sections.showAccounting
                       ? 'acc-dashboard'
@@ -642,32 +693,86 @@ export default function AdminSidebar({
             </div>
           )}
 
-          {/* 2. OPERATION */}
+          {/* 2. OPERATION (Collapsible) */}
           {sections.operationItems.length > 0 && (
             <>
               {sections.overviewItem && renderDivider()}
               <div className="space-y-0.5">
-                {isSidebarOpen && (
-                  <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    {resolvedEffectiveRole === 'accounting' ? 'Billing' : 'Operation'}
-                  </p>
+                {isSidebarOpen ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setOperationExpanded((prev) => !prev)}
+                      aria-expanded={operationExpanded}
+                      className={cn(
+                        'w-full min-h-[36px] flex items-center justify-between px-3 py-1.5 rounded-xl text-[13px] font-bold uppercase tracking-wider transition-colors cursor-pointer',
+                        sections.operationItems.some((item) => isNavItemActive(item))
+                          ? 'text-[#0F766E]'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-[#EFECE6]/70'
+                      )}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Briefcase className="h-4 w-4" />
+                        <span>{resolvedEffectiveRole === 'accounting' ? 'Billing' : 'Operation'}</span>
+                      </span>
+                      {operationExpanded ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    {operationExpanded && (
+                      <div className="pl-2 space-y-0.5 pt-0.5">
+                        {sections.operationItems.map((item) => renderNavItem(item, true))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  sections.operationItems.map((item) => renderNavItem(item))
                 )}
-                {sections.operationItems.map((item) => renderNavItem(item))}
               </div>
             </>
           )}
 
-          {/* 3. PRODUCTS */}
+          {/* 3. PRODUCTS (Collapsible) */}
           {sections.productItems.length > 0 && (
             <>
               {(sections.overviewItem || sections.operationItems.length > 0) && renderDivider()}
               <div className="space-y-0.5">
-                {isSidebarOpen && (
-                  <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Products
-                  </p>
+                {isSidebarOpen ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setProductsExpanded((prev) => !prev)}
+                      aria-expanded={productsExpanded}
+                      className={cn(
+                        'w-full min-h-[36px] flex items-center justify-between px-3 py-1.5 rounded-xl text-[13px] font-bold uppercase tracking-wider transition-colors cursor-pointer',
+                        sections.productItems.some((item) => isNavItemActive(item))
+                          ? 'text-[#0F766E]'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-[#EFECE6]/70'
+                      )}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Layers className="h-4 w-4" />
+                        <span>Products</span>
+                      </span>
+                      {productsExpanded ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    {productsExpanded && (
+                      <div className="pl-2 space-y-0.5 pt-0.5">
+                        {sections.productItems.map((item) => renderNavItem(item, true))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  sections.productItems.map((item) => renderNavItem(item))
                 )}
-                {sections.productItems.map((item) => renderNavItem(item))}
               </div>
             </>
           )}
@@ -735,26 +840,6 @@ export default function AdminSidebar({
                     </button>
                   </div>
                 )}
-              </div>
-            </>
-          )}
-
-          {/* 5. POINT OF SALES */}
-          {sections.posItem && (
-            <>
-              {renderDivider()}
-              <div className="space-y-0.5">
-                {renderNavItem(sections.posItem)}
-              </div>
-            </>
-          )}
-
-          {/* 6. BAND SCANNER */}
-          {sections.bandScannerItem && (
-            <>
-              {renderDivider()}
-              <div className="space-y-0.5">
-                {renderNavItem(sections.bandScannerItem)}
               </div>
             </>
           )}

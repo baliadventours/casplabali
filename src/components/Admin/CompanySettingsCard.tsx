@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Building2,
   Check,
   FileText,
@@ -21,13 +22,15 @@ import {
   saveCompanySettings,
   useCompanySettings,
 } from '../../lib/companySettings';
+import { uploadImage } from '../../lib/imgbb';
 import { cn } from '../../lib/utils';
 
 interface CompanySettingsCardProps {
   onSaved?: (updated: CompanyProfileSettings) => void;
+  onChange?: (draft: CompanyProfileSettings) => void;
 }
 
-export default function CompanySettingsCard({ onSaved }: CompanySettingsCardProps) {
+export default function CompanySettingsCard({ onSaved, onChange }: CompanySettingsCardProps) {
   const { company, loading } = useCompanySettings();
   const [form, setForm] = useState<CompanyProfileSettings>(DEFAULT_COMPANY_PROFILE);
   const [dirty, setDirty] = useState(false);
@@ -47,7 +50,9 @@ export default function CompanySettingsCard({ onSaved }: CompanySettingsCardProp
   ) => {
     setDirty(true);
     setFeedback(null);
-    setForm((prev) => ({ ...prev, [key]: value }));
+    const next = { ...form, [key]: value };
+    setForm(next);
+    onChange?.(next);
   };
 
   const activeLogoPreview = (form.invoiceLogoURL || form.logoURL || '').trim();
@@ -56,16 +61,23 @@ export default function CompanySettingsCard({ onSaved }: CompanySettingsCardProp
     setUploadingLogo(true);
     setFeedback(null);
     try {
-      const dataUrl = await compressLogoToDataUrl(file);
+      let nextLogoUrl = '';
+      try {
+        nextLogoUrl = await uploadImage(file);
+      } catch {
+        nextLogoUrl = await compressLogoToDataUrl(file);
+      }
       setDirty(true);
-      setForm((prev) => ({
-        ...prev,
-        logoURL: dataUrl,
-        invoiceLogoURL: dataUrl,
-      }));
+      const next = {
+        ...form,
+        logoURL: nextLogoUrl,
+        invoiceLogoURL: nextLogoUrl,
+      };
+      setForm(next);
+      onChange?.(next);
       setFeedback({
         type: 'success',
-        text: 'Logo loaded. Click Save Company Information to apply across invoices & portal.',
+        text: 'Logo uploaded. Click Save Company Info to persist across invoices & portal.',
       });
     } catch (err: any) {
       setFeedback({
@@ -87,18 +99,19 @@ export default function CompanySettingsCard({ onSaved }: CompanySettingsCardProp
         siteName: form.siteName.trim() || form.companyLegalName.trim() || DEFAULT_COMPANY_PROFILE.siteName,
         invoicePaymentTermsDays: Math.max(0, Math.round(Number(form.invoicePaymentTermsDays) || 0)),
       };
-      await saveCompanySettings(payload);
-      setForm(payload);
+      const persisted = await saveCompanySettings(payload);
+      setForm(persisted);
       setDirty(false);
-      onSaved?.(payload);
+      onSaved?.(persisted);
       setFeedback({
         type: 'success',
-        text: 'Company information & invoice branding saved. All invoices now reflect these details.',
+        text: 'Company information & invoice branding saved to the database.',
       });
     } catch (err: any) {
+      console.error('[CompanySettingsCard] Save failed:', err);
       setFeedback({
         type: 'error',
-        text: err?.message || 'Failed to save company information.',
+        text: err?.message || 'Failed to save company information to the database.',
       });
     } finally {
       setSaving(false);
@@ -143,7 +156,7 @@ export default function CompanySettingsCard({ onSaved }: CompanySettingsCardProp
       <div className="p-6 space-y-6">
         {feedback && (
           <div
-            role="status"
+            role={feedback.type === 'error' ? 'alert' : 'status'}
             className={cn(
               'rounded-lg px-4 py-2.5 border text-xs font-semibold flex items-center gap-2',
               feedback.type === 'success'
@@ -151,7 +164,11 @@ export default function CompanySettingsCard({ onSaved }: CompanySettingsCardProp
                 : 'bg-rose-50 border-rose-200 text-rose-700'
             )}
           >
-            <Check className="h-4 w-4 shrink-0" />
+            {feedback.type === 'success' ? (
+              <Check className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            )}
             <span>{feedback.text}</span>
           </div>
         )}
@@ -200,7 +217,9 @@ export default function CompanySettingsCard({ onSaved }: CompanySettingsCardProp
                   type="button"
                   onClick={() => {
                     setDirty(true);
-                    setForm((prev) => ({ ...prev, logoURL: '', invoiceLogoURL: '' }));
+                    const next = { ...form, logoURL: '', invoiceLogoURL: '' };
+                    setForm(next);
+                    onChange?.(next);
                   }}
                   title="Remove logo"
                   aria-label="Remove company logo"
@@ -214,12 +233,15 @@ export default function CompanySettingsCard({ onSaved }: CompanySettingsCardProp
               type="text"
               value={form.invoiceLogoURL || form.logoURL}
               onChange={(e) => {
+                const value = e.target.value;
                 setDirty(true);
-                setForm((prev) => ({
-                  ...prev,
-                  logoURL: e.target.value,
-                  invoiceLogoURL: e.target.value,
-                }));
+                const next = {
+                  ...form,
+                  logoURL: value,
+                  invoiceLogoURL: value,
+                };
+                setForm(next);
+                onChange?.(next);
               }}
               placeholder="Or paste logo image URL..."
               className="w-full h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"

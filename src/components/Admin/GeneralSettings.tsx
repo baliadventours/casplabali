@@ -4,6 +4,7 @@ import { db } from '../../lib/firebase';
 import { SiteSettings } from '../../types';
 import { uploadImage } from '../../lib/imgbb';
 import { 
+  AlertCircle,
   Save, 
   Globe, 
   Palette, 
@@ -128,7 +129,13 @@ export default function GeneralSettings() {
     setMessage(null);
 
     try {
-      await setDoc(doc(db, 'settings', 'general'), settings, { merge: true });
+      const cleanPayload: Record<string, any> = { updatedAt: new Date().toISOString() };
+      for (const [key, value] of Object.entries(settings)) {
+        if (value !== undefined) {
+          cleanPayload[key] = value;
+        }
+      }
+      await setDoc(doc(db, 'settings', 'general'), cleanPayload, { merge: true });
       if (settings.currency) {
         localStorage.setItem('site_default_currency', settings.currency);
         localStorage.setItem('preferred_currency', settings.currency);
@@ -136,7 +143,7 @@ export default function GeneralSettings() {
       }
       setMessage({ type: 'success', text: 'Settings saved successfully!' });
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message });
+      setMessage({ type: 'error', text: err?.message || 'Failed to save settings.' });
     } finally {
       setSaving(false);
     }
@@ -164,14 +171,17 @@ export default function GeneralSettings() {
       {message && (
         <div className={cn(
           "p-4 rounded-[12px] flex items-center gap-3",
-          message.type === 'success' ? "bg-orange-50 text-orange-700" : "bg-red-50 text-red-700"
+          message.type === 'success' ? "bg-emerald-50 text-emerald-800 border border-emerald-200" : "bg-red-50 text-red-700 border border-red-200"
         )}>
-          {message.type === 'success' ? <Check className="h-5 w-5" /> : <Loader2 className="h-5 w-5" />}
+          {message.type === 'success' ? <Check className="h-5 w-5 shrink-0" /> : <AlertCircle className="h-5 w-5 shrink-0" />}
           <span className="font-semibold text-sm">{message.text}</span>
         </div>
       )}
 
       <CompanySettingsCard
+        onChange={(draft) =>
+          setSettings((s) => (s ? { ...s, ...draft } : null))
+        }
         onSaved={(updated) =>
           setSettings((s) => (s ? { ...s, ...updated } : null))
         }

@@ -9970,6 +9970,7 @@ export default function Admin() {
                   'communication',
                   'plugin-marketplace',
                   'enterprise-plugins',
+                  'system-logs',
                   'backup',
                 ],
                 tabs: [
@@ -9978,6 +9979,7 @@ export default function Admin() {
                   { id: 'payment-settings', label: 'Payment Gateways' },
                   { id: 'communication', label: 'Email & WhatsApp' },
                   { id: 'plugin-marketplace', label: 'Modules' },
+                  { id: 'system-logs', label: 'Audit & Approvals' },
                   ...(effectiveRole === 'boss' && isBossRole(currentUserProfile?.role, currentUserProfile?.email)
                     ? [{ id: 'backup' as MenuId, label: 'Backup & Reset' }]
                     : []),
@@ -10737,50 +10739,6 @@ export default function Admin() {
              <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
                 <CompanyProfile userData={currentUserProfile} />
              </div>
-          )}
-          {[
-            'general-settings',
-            'ota-settings',
-            'payment-settings',
-            'communication',
-            'system-logs',
-            'backup',
-            'plugin-marketplace',
-          ].includes(activeMenu) && (
-            <div className="mb-5 flex flex-wrap items-center gap-1.5 bg-white border border-[#EBE9E2] rounded-2xl p-1.5">
-              {[
-                { id: 'general-settings' as MenuId, label: 'General & Currency' },
-                { id: 'ota-settings' as MenuId, label: 'OTA Channels' },
-                { id: 'payment-settings' as MenuId, label: 'Payments' },
-                { id: 'communication' as MenuId, label: 'Email & WhatsApp' },
-                { id: 'system-logs' as MenuId, label: 'Audit & Approvals' },
-                { id: 'backup' as MenuId, label: 'Backup & Reset', superadminOnly: true },
-              ]
-                .filter((tab) => {
-                  if (tab.superadminOnly && (effectiveRole !== 'boss' || !isBossRole(currentUserProfile?.role, currentUserProfile?.email))) return false;
-                  const isPreview = Boolean(viewAsRole && viewAsRole !== realRole);
-                  return canAccessMenu(
-                    tab.id,
-                    isPreview ? effectiveRole : currentUserProfile,
-                    isPreview ? undefined : currentUserProfile?.email
-                  );
-                })
-                .map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveMenu(tab.id)}
-                    className={cn(
-                      'px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer',
-                      activeMenu === tab.id
-                        ? 'bg-[#0F766E] text-white'
-                        : 'text-slate-600 hover:bg-[#F3F2EE] hover:text-slate-900'
-                    )}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-            </div>
           )}
           {activeMenu === 'general-settings' && (
              <div className="space-y-8 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
