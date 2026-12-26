@@ -30,6 +30,7 @@ import {
   TrendingUp,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -126,6 +127,18 @@ interface FinancialLedgerFeed {
   loaded: boolean;
 }
 
+interface EnrichedExecutiveBooking {
+  booking: Booking;
+  serviceYmd: string;
+  createdYmd: string;
+  grossIDR: number;
+  redeemedIDR: number;
+  commissionTotal: number;
+  pax: number;
+  channel: CustomerChannelType;
+  normalizedSource: string;
+}
+
 interface PeriodBucketSummary {
   id: ExecutivePeriod;
   label: string;
@@ -139,6 +152,11 @@ interface PeriodBucketSummary {
   revenueIDR: number;
   expensesIDR: number;
   netProfitIDR: number;
+  paidIDR: number;
+  unpaidIDR: number;
+  paidCount: number;
+  unpaidCount: number;
+  items: EnrichedExecutiveBooking[];
 }
 
 function toLocalYmd(d: Date = new Date()): string {
@@ -257,6 +275,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
   const [graphRange, setGraphRange] = useState<GraphRange>('month');
   const [topListScope, setTopListScope] = useState<'selected' | 'all'>('selected');
   const [activityTab, setActivityTab] = useState<'recent' | 'today'>('recent');
+  const [detailPeriod, setDetailPeriod] = useState<ExecutivePeriod | null>(null);
 
   const now = useMemo(() => new Date(), []);
   const todayYmd = useMemo(() => toLocalYmd(now), [now]);
@@ -621,6 +640,25 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
       const expensesIDR = sumDayMap(ledgerFeed.dailyExpensesMap, id);
       const revenueIDR = totalBookingValueIDR + posRevenueIDR;
 
+      let paidIDR = 0;
+      let unpaidIDR = 0;
+      let paidCount = 0;
+      let unpaidCount = 0;
+      for (const it of items) {
+        if (it.booking.paymentStatus === 'paid') {
+          paidIDR += it.grossIDR;
+          paidCount += 1;
+        } else if (it.booking.paymentStatus === 'partially_paid') {
+          const paidPart = Math.min(it.grossIDR, Math.max(0, Number(it.booking.paidAmount || 0)));
+          paidIDR += paidPart;
+          unpaidIDR += Math.max(0, it.grossIDR - paidPart);
+          unpaidCount += 1;
+        } else {
+          unpaidIDR += it.grossIDR;
+          unpaidCount += 1;
+        }
+      }
+
       return {
         id,
         label,
@@ -634,6 +672,11 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         revenueIDR,
         expensesIDR,
         netProfitIDR: revenueIDR - expensesIDR,
+        paidIDR,
+        unpaidIDR,
+        paidCount,
+        unpaidCount,
+        items: [...items].sort((a, b) => b.serviceYmd.localeCompare(a.serviceYmd)),
       };
     };
 
@@ -1143,16 +1186,24 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
               card.totalBookingValueIDR > 0
                 ? Math.round((card.redeemedValueIDR / card.totalBookingValueIDR) * 100)
                 : 0;
+            const selectCardPeriod = () => {
+              setPeriod(card.id);
+              setTopListScope('selected');
+            };
             return (
-              <button
+              <div
                 key={card.id}
-                type="button"
-                onClick={() => {
-                  setPeriod(card.id);
-                  setTopListScope('selected');
+                role="button"
+                tabIndex={0}
+                onClick={selectCardPeriod}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    selectCardPeriod();
+                  }
                 }}
                 className={cn(
-                  'text-left bg-white rounded-2xl p-5 flex flex-col justify-between transition-all cursor-pointer border',
+                  'text-left bg-white rounded-2xl p-5 flex flex-col justify-between transition-all cursor-pointer border focus-visible:outline-2 focus-visible:outline-[#0F766E]',
                   isSelected
                     ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20 shadow-xs'
                     : 'border-slate-200 hover:border-slate-300'
@@ -1166,14 +1217,27 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                         {card.label}
                       </div>
                       <div className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
-                        {card.subtitle}
+                        <span>{card.subtitle}</span>
+                        {isSelected && (
+                          <>
+                            <span className="mx-1 text-slate-300">·</span>
+                            <span className="font-bold text-[#0F766E]">Active</span>
+                          </>
+                        )}
                       </div>
                     </div>
-                    {isSelected && (
-                      <span className="text-[11px] font-bold text-[#0F766E] shrink-0">
-                        Active
-                      </span>
-                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectCardPeriod();
+                        setDetailPeriod(card.id);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-[#0F766E] text-slate-700 hover:text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <span>Details</span>
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
                   </div>
 
                   {/* Primary Revenue Hero inside card */}
@@ -1234,7 +1298,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                     {formatCompactMoney(card.netProfitIDR, currency)}
                   </span>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -1299,6 +1363,15 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('acc-reports')}
+              className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+            >
+              <span>Details</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
@@ -1861,51 +1934,71 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
             </div>
 
             <div className="divide-y divide-slate-100 text-xs">
-              <div className="py-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('invoices')}
+                className="w-full py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 -mx-2 px-2 rounded-lg transition-colors cursor-pointer text-left"
+              >
                 <span className="text-slate-500 inline-flex items-center gap-1.5">
                   <CreditCard className="h-3.5 w-3.5 text-[#0F766E]" />
                   <span>Paid / Unpaid</span>
                 </span>
-                <span className="font-bold text-slate-900">
+                <span className="font-bold text-slate-900 inline-flex items-center gap-1">
                   <span className="text-emerald-700">
                     {formatCompactMoney(analytics.paidRevenueIDR, currency)}
                   </span>
-                  <span className="text-slate-300 mx-1">/</span>
+                  <span className="text-slate-300">/</span>
                   <span className={analytics.unpaidBookingsCount > 0 ? 'text-rose-600' : 'text-slate-600'}>
                     {formatCompactMoney(analytics.unpaidRevenueIDR, currency)}
                   </span>
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                 </span>
-              </div>
+              </button>
 
-              <div className="py-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('nfc-bands')}
+                className="w-full py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 -mx-2 px-2 rounded-lg transition-colors cursor-pointer text-left"
+              >
                 <span className="text-slate-500 inline-flex items-center gap-1.5">
                   <Radio className="h-3.5 w-3.5 text-[#0F766E]" />
                   <span>Wristbands</span>
                 </span>
-                <span className="font-bold text-slate-900">
-                  {projectedActiveBands.length} active · {warehouseStats.ready} ready
+                <span className="font-bold text-slate-900 inline-flex items-center gap-1">
+                  <span>{projectedActiveBands.length} active · {warehouseStats.ready} ready</span>
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                 </span>
-              </div>
+              </button>
 
-              <div className="py-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('bookings')}
+                className="w-full py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 -mx-2 px-2 rounded-lg transition-colors cursor-pointer text-left"
+              >
                 <span className="text-slate-500 inline-flex items-center gap-1.5">
                   <Calendar className="h-3.5 w-3.5 text-[#0F766E]" />
                   <span>Tomorrow</span>
                 </span>
-                <span className="font-bold text-slate-900">
-                  {analytics.tomorrowBookings} bookings · {analytics.tomorrowPax} pax
+                <span className="font-bold text-slate-900 inline-flex items-center gap-1">
+                  <span>{analytics.tomorrowBookings} bookings · {analytics.tomorrowPax} pax</span>
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                 </span>
-              </div>
+              </button>
 
-              <div className="py-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('transactions')}
+                className="w-full py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 -mx-2 px-2 rounded-lg transition-colors cursor-pointer text-left"
+              >
                 <span className="text-slate-500 inline-flex items-center gap-1.5">
                   <TrendingUp className="h-3.5 w-3.5 text-[#0F766E]" />
                   <span>Coin Liability</span>
                 </span>
-                <span className="font-bold text-[#0F766E]">
-                  {ops.activeCoinsTotal.toLocaleString()} pts ({formatCompactMoney(ops.activeCoinLiabilityIDR, currency)})
+                <span className="font-bold text-[#0F766E] inline-flex items-center gap-1">
+                  <span>{ops.activeCoinsTotal.toLocaleString()} pts ({formatCompactMoney(ops.activeCoinLiabilityIDR, currency)})</span>
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                 </span>
-              </div>
+              </button>
             </div>
 
             <div className="grid grid-cols-2 gap-2 pt-1">
@@ -1943,6 +2036,239 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
           </div>
         </section>
       </div>
+
+      {/* Period Details Slide-Over Drawer */}
+      {detailPeriod && (() => {
+        const activeCard = analytics.summaryCards.find((c) => c.id === detailPeriod);
+        if (!activeCard) return null;
+        const deferredIDR = Math.max(0, activeCard.totalBookingValueIDR - activeCard.redeemedValueIDR);
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/40 backdrop-blur-[2px] flex justify-end"
+            onClick={() => setDetailPeriod(null)}
+          >
+            <div
+              className="bg-white w-full max-w-2xl h-full flex flex-col shadow-xl border-l border-slate-200 tabular-nums"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Drawer Header */}
+              <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-[#0F766E]">
+                    Business Summary Breakdown
+                  </div>
+                  <h3 className="text-lg font-bold text-slate-950 tracking-tight mt-0.5">
+                    {activeCard.label} · {activeCard.subtitle}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailPeriod(null)}
+                  aria-label="Close period details"
+                  className="h-9 w-9 rounded-lg border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-500 hover:text-slate-950 cursor-pointer shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Period Quick Switcher */}
+              <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5">
+                {analytics.summaryCards.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      setDetailPeriod(c.id);
+                      setPeriod(c.id);
+                    }}
+                    className={cn(
+                      'px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                      c.id === detailPeriod
+                        ? 'bg-[#0F766E] text-white'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                    )}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Drawer Body */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                {/* Financial Breakdown Grid */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <div className="text-[11px] font-semibold text-slate-500">Total Revenue (Booking + POS)</div>
+                    <div className="text-lg font-bold text-slate-950 mt-1">
+                      {formatAccountingPrice(activeCard.revenueIDR, currency)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      Booking {formatAccountingPrice(activeCard.bookingRevenueIDR, currency)} · POS {formatAccountingPrice(activeCard.posRevenueIDR, currency)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <div className="text-[11px] font-semibold text-slate-500">Payment Collection</div>
+                    <div className="text-lg font-bold text-emerald-700 mt-1">
+                      {formatAccountingPrice(activeCard.paidIDR, currency)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      {activeCard.paidCount} paid · Unpaid {formatAccountingPrice(activeCard.unpaidIDR, currency)} ({activeCard.unpaidCount})
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <div className="text-[11px] font-semibold text-slate-500">Redeemed vs Deferred</div>
+                    <div className="text-lg font-bold text-[#0F766E] mt-1">
+                      {formatAccountingPrice(activeCard.redeemedValueIDR, currency)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      Deferred unredeemed: {formatAccountingPrice(deferredIDR, currency)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <div className="text-[11px] font-semibold text-slate-500">Global Expenses &amp; Net</div>
+                    <div
+                      className={cn(
+                        'text-lg font-bold mt-1',
+                        activeCard.netProfitIDR >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                      )}
+                    >
+                      {activeCard.netProfitIDR >= 0 ? '+' : ''}
+                      {formatAccountingPrice(activeCard.netProfitIDR, currency)}
+                    </div>
+                    <div className="text-[11px] text-rose-600 mt-1">
+                      Expenses: {formatAccountingPrice(activeCard.expensesIDR, currency)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bookings List for This Period */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-slate-950">
+                      Bookings in {activeCard.label} ({activeCard.items.length})
+                    </h4>
+                    <span className="text-xs font-medium text-slate-500">
+                      {activeCard.guestsCount} guest{activeCard.guestsCount === 1 ? '' : 's'}
+                    </span>
+                  </div>
+
+                  {activeCard.items.length === 0 ? (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 py-10 px-4 text-center">
+                      <p className="text-sm font-semibold text-slate-700">
+                        No bookings scheduled in {activeCard.label.toLowerCase()}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Switch periods above or open the full booking list.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                      {activeCard.items.map((it) => {
+                        const b = it.booking;
+                        const summary = getBookingNfcSummary(b, wristbands);
+                        const payStatus = b.paymentStatus || 'pending';
+                        const isPaid = payStatus === 'paid';
+                        const isInvoiced = payStatus === 'invoiced';
+                        return (
+                          <div
+                            key={b.id}
+                            className="p-3.5 hover:bg-slate-50 flex flex-wrap items-center justify-between gap-3 transition-colors"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-bold text-slate-950 truncate">
+                                  {b.customerData?.fullName || 'Guest'}
+                                </span>
+                                <span className="text-xs font-mono text-slate-400 shrink-0">
+                                  #{b.id.slice(-6).toUpperCase()}
+                                </span>
+                              </div>
+                              <div className="text-xs text-slate-500 truncate mt-0.5">
+                                {b.tourTitle || 'Tour Package'} · {it.serviceYmd} · {it.pax} pax · {it.normalizedSource}
+                              </div>
+                              <div className="text-[11px] font-semibold mt-1">
+                                <span className={isPaid ? 'text-emerald-700' : isInvoiced ? 'text-sky-700' : 'text-rose-600'}>
+                                  {isPaid ? 'Paid' : isInvoiced ? 'Invoiced' : payStatus === 'partially_paid' ? 'Partial' : 'Unpaid'}
+                                </span>
+                                <span className="text-slate-300"> · </span>
+                                <span className="text-slate-500">
+                                  {summary.written}/{summary.required} bands
+                                </span>
+                                {it.redeemedIDR > 0 && (
+                                  <>
+                                    <span className="text-slate-300"> · </span>
+                                    <span className="text-[#0F766E]">
+                                      Redeemed {formatCompactMoney(it.redeemedIDR, currency)}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <div className="text-right">
+                                <div className="text-sm font-bold text-slate-950">
+                                  {formatAccountingPrice(it.grossIDR, currency)}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDetailPeriod(null);
+                                  onNavigate('bookings', { bookingId: b.id });
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-[#0F766E] text-slate-800 hover:text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                View
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Drawer Footer */}
+              <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailPeriod(null);
+                      onNavigate('bookings');
+                    }}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    All Bookings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailPeriod(null);
+                      onNavigate('invoices');
+                    }}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    Invoices
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailPeriod(null);
+                    onNavigate('acc-reports');
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span>Open Accounting Reports</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

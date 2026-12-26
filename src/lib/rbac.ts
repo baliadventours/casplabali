@@ -253,14 +253,14 @@ export const STAFF_ROLES_META: RoleDefinitionMeta[] = [
     label: 'Accounting',
     shortLabel: 'Accounting',
     category: 'staff',
-    description: 'Full Accounting suite, booking invoices, agents, payouts & budgets',
+    description: 'Accounting Overview, GL, Cash & Bank, AR/Invoices, AP, Fixed Assets, Tax, Reports & Agent Payouts',
     badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200',
-    landingMenu: 'acc-dashboard',
+    landingMenu: 'dashboard',
     permissions: [
-      'Full Indonesian Accounting Suite (GL, Cash & Bank, AR/Invoices, AP, Inventory, Fixed Assets, Tax, Budgets & Reports)',
-      'View Bookings & generate/settle Booking Invoices',
-      'Manage Agents and settle Agent Payouts',
-      'Cannot edit/delete bookings, reset accounting to Rp 0, or write wristbands',
+      'Real-time Accounting Overview with drill-down card details',
+      'Indonesian Accounting Suite (General Ledger, Cash & Bank, Sales & AR, Purchases & AP, Fixed Assets, Taxation & Reports)',
+      'View Bookings, settle Booking Invoices, inspect Transactions & manage Agent Payouts',
+      'Cannot edit/delete bookings, access Warehouse Inventory/Settings, reset accounting to Rp 0, or write wristbands',
     ],
   },
   {
@@ -1134,6 +1134,22 @@ export function canAccessMenu(
     return fnbAllowed.has(menuId);
   }
 
+  // Accounting role: hide unnecessary warehouse inventory, system accounting settings, and wristband/POS tools
+  if (norm === 'accounting') {
+    if (
+      menuId === 'acc-inventory' ||
+      menuId === 'acc-settings' ||
+      menuId === 'nfc-bands' ||
+      menuId === 'nfc-write' ||
+      menuId === 'nfc-station' ||
+      menuId === 'nfc-read' ||
+      menuId === 'nfc-activity' ||
+      menuId === 'plugin-pos'
+    ) {
+      return false;
+    }
+  }
+
   // Check if user has per-user custom module overrides
   if (
     typeof profileOrRole === 'object' &&
@@ -1164,7 +1180,7 @@ export function getDefaultMenuForRole(
   if (norm === 'tour_staff') return 'nfc-station';
   if (norm === 'fnb_staff') return 'restaurant-fnb';
   if (norm === 'counter') return 'plugin-pos';
-  if (norm === 'accounting') return 'acc-dashboard';
+  if (norm === 'accounting') return 'dashboard';
   if (norm === 'agent') return 'dashboard';
   if (norm === 'customer') return 'dashboard';
   return 'dashboard';

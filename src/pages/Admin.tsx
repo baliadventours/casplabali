@@ -9580,12 +9580,16 @@ export default function Admin() {
           <div className="hidden md:flex flex-1 max-w-xs lg:max-w-sm mx-4">
             <button
               type="button"
-              onClick={() => setActiveMenu('bookings')}
+              onClick={() => setActiveMenu(effectiveRole === 'accounting' ? 'invoices' : 'bookings')}
               className="w-full h-9 px-3.5 rounded-full bg-white border border-[#E6E4DD] hover:border-slate-300 shadow-2xs flex items-center justify-between gap-2 text-xs text-slate-500 transition-colors cursor-pointer"
             >
               <span className="flex items-center gap-2 truncate">
                 <Icons.Sparkles className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                <span className="truncate">Quick search booking, band...</span>
+                <span className="truncate">
+                  {effectiveRole === 'accounting'
+                    ? 'Quick search invoice, booking...'
+                    : 'Quick search booking, band...'}
+                </span>
               </span>
               <span className="text-[11px] font-medium text-slate-400 shrink-0">⌘K</span>
             </button>
@@ -9658,39 +9662,68 @@ export default function Admin() {
               <PWAInstallButton compact />
             </div>
 
-            {/* + Write Pill */}
-            <button
-              type="button"
-              onClick={() => {
-                setBookingInitialNfcFilter('not_written');
-                setBookingNfcFilterToken((t) => t + 1);
-                setActiveMenu('bookings');
-              }}
-              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-white hover:bg-[#EEEDE8] border border-[#E6E4DD] text-xs font-semibold text-slate-800 shadow-2xs transition-colors cursor-pointer"
-            >
-              <Icons.Plus className="h-3.5 w-3.5 text-slate-600" />
-              <span>Write Band</span>
-            </button>
+            {/* + Write Pill (only for roles permitted to write bands) */}
+            {canWriteBand(
+              effectiveRole,
+              viewAsRole && viewAsRole !== realRole ? undefined : currentUserProfile?.email
+            ) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBookingInitialNfcFilter('not_written');
+                  setBookingNfcFilterToken((t) => t + 1);
+                  setActiveMenu('bookings');
+                }}
+                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-white hover:bg-[#EEEDE8] border border-[#E6E4DD] text-xs font-semibold text-slate-800 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Icons.Plus className="h-3.5 w-3.5 text-slate-600" />
+                <span>Write Band</span>
+              </button>
+            )}
 
-            {/* Scan & Redeem Pill */}
-            <button
-              type="button"
-              onClick={() => setActiveMenu('nfc-station')}
-              className="hidden lg:inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-white hover:bg-[#EEEDE8] border border-[#E6E4DD] text-xs font-semibold text-slate-800 shadow-2xs transition-colors cursor-pointer"
-            >
-              <Icons.ScanLine className="h-3.5 w-3.5 text-[#0F766E]" />
-              <span>Scan &amp; Redeem</span>
-            </button>
+            {/* Scan & Redeem Pill (only for roles permitted to access Band Scanner) */}
+            {effectiveRole !== 'accounting' &&
+              canAccessMenu(
+                'nfc-station',
+                viewAsRole && viewAsRole !== realRole ? effectiveRole : currentUserProfile,
+                viewAsRole && viewAsRole !== realRole ? undefined : currentUserProfile?.email
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => setActiveMenu('nfc-station')}
+                  className="hidden lg:inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-white hover:bg-[#EEEDE8] border border-[#E6E4DD] text-xs font-semibold text-slate-800 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Icons.ScanLine className="h-3.5 w-3.5 text-[#0F766E]" />
+                  <span>Scan &amp; Redeem</span>
+                </button>
+              )}
 
-            {/* Primary Dark Pill: + Booking */}
-            <button
-              type="button"
-              onClick={() => setActiveMenu('bookings')}
-              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
-            >
-              <Icons.CalendarPlus className="h-3.5 w-3.5" />
-              <span>Bookings</span>
-            </button>
+            {/* Primary Dark Pill: Invoices (for Accounting) or Bookings */}
+            {effectiveRole === 'accounting' ? (
+              <button
+                type="button"
+                onClick={() => setActiveMenu('invoices')}
+                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Icons.FileText className="h-3.5 w-3.5" />
+                <span>Invoices</span>
+              </button>
+            ) : (
+              canAccessMenu(
+                'bookings',
+                viewAsRole && viewAsRole !== realRole ? effectiveRole : currentUserProfile,
+                viewAsRole && viewAsRole !== realRole ? undefined : currentUserProfile?.email
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => setActiveMenu('bookings')}
+                  className="hidden sm:inline-flex items-center gap-1.5 h-8 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Icons.CalendarPlus className="h-3.5 w-3.5" />
+                  <span>Bookings</span>
+                </button>
+              )
+            )}
 
             {/* Unified Notification Center */}
             <div className="relative">
@@ -10097,6 +10130,15 @@ export default function Admin() {
                       }
                       setActiveMenu('bookings');
                       return;
+                    }
+                    if (menuId === 'bookings' && opts?.bookingId) {
+                      const targetBooking = bookings.find((b) => b.id === opts.bookingId);
+                      if (targetBooking) {
+                        setGlobalSelectedBooking(targetBooking);
+                        setOriginalBooking(targetBooking);
+                        setIsBookingDetailOpen(true);
+                        return;
+                      }
                     }
                     setActiveMenu(menuId as MenuId);
                   }}

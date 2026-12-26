@@ -296,8 +296,16 @@ export default function AdminSidebar({
       });
     }
 
-    // 4. Accounting (10 modules)
+    // 4. Accounting (filtered by role — remove duplicate Dashboard, Inventory & Settings for Accounting role)
     const showAccounting = allow('acc-dashboard') || allow('plugin-accounting');
+    const visibleAccountingItems = ACCOUNTING_ITEMS.filter((item) => {
+      if (role === 'accounting') {
+        if (item.id === 'acc-dashboard' || item.id === 'acc-inventory' || item.id === 'acc-settings') {
+          return false;
+        }
+      }
+      return allow(item.id);
+    });
 
     // 5. Point of Sales & Band Scanner
     const posItem: FlatNavItem | null =
@@ -368,6 +376,7 @@ export default function AdminSidebar({
       operationItems,
       productItems,
       showAccounting,
+      visibleAccountingItems,
       posItem,
       bandScannerItem,
       userManagementItems,
@@ -628,7 +637,7 @@ export default function AdminSidebar({
               <div className="space-y-0.5">
                 {isSidebarOpen && (
                   <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Operation
+                    {resolvedEffectiveRole === 'accounting' ? 'Billing' : 'Operation'}
                   </p>
                 )}
                 {sections.operationItems.map((item) => renderNavItem(item))}
@@ -661,9 +670,11 @@ export default function AdminSidebar({
                     <button
                       type="button"
                       onClick={() => {
+                        const defaultAccTarget =
+                          sections.visibleAccountingItems[0]?.id || 'acc-gl';
                         if (!accountingExpanded) {
                           setAccountingExpanded(true);
-                          if (!isAnyAccountingActive) onSelectMenu('acc-dashboard', null);
+                          if (!isAnyAccountingActive) onSelectMenu(defaultAccTarget, null);
                         } else {
                           setAccountingExpanded(false);
                         }
@@ -688,7 +699,7 @@ export default function AdminSidebar({
 
                     {accountingExpanded && (
                       <div className="pl-2 space-y-0.5 pt-0.5">
-                        {ACCOUNTING_ITEMS.map((item) => renderNavItem(item, true))}
+                        {sections.visibleAccountingItems.map((item) => renderNavItem(item, true))}
                       </div>
                     )}
                   </>
@@ -696,7 +707,9 @@ export default function AdminSidebar({
                   <div className="flex justify-center">
                     <button
                       type="button"
-                      onClick={() => onSelectMenu('acc-dashboard', null)}
+                      onClick={() =>
+                        onSelectMenu(sections.visibleAccountingItems[0]?.id || 'acc-gl', null)
+                      }
                       title="Accounting"
                       aria-label="Accounting"
                       className={cn(

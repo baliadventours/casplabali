@@ -166,25 +166,43 @@ function KpiCard({
   value,
   subtext,
   tone = 'default',
+  onDetails,
+  detailsLabel = 'Details',
 }: {
   label: string;
   value: string;
   subtext: string;
   tone?: 'default' | 'accent' | 'good' | 'warn';
+  onDetails?: () => void;
+  detailsLabel?: string;
 }) {
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
-      <div className="text-xs font-bold uppercase tracking-wider text-slate-500">{label}</div>
-      <div
-        className={cn(
-          'text-xl sm:text-[22px] font-bold tracking-tight tabular-nums mt-1.5 leading-tight truncate',
-          tone === 'accent' && 'text-[#0F766E]',
-          tone === 'good' && 'text-emerald-700',
-          tone === 'warn' && 'text-red-600',
-          tone === 'default' && 'text-slate-950'
-        )}
-      >
-        {value}
+    <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col justify-between">
+      <div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">{label}</div>
+          {onDetails && (
+            <button
+              type="button"
+              onClick={onDetails}
+              className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-[#0F766E] text-slate-700 hover:text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <span>{detailsLabel}</span>
+              <ChevronRight className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+        <div
+          className={cn(
+            'text-xl sm:text-[22px] font-bold tracking-tight tabular-nums mt-1.5 leading-tight truncate',
+            tone === 'accent' && 'text-[#0F766E]',
+            tone === 'good' && 'text-emerald-700',
+            tone === 'warn' && 'text-red-600',
+            tone === 'default' && 'text-slate-950'
+          )}
+        >
+          {value}
+        </div>
       </div>
       <div className="text-xs font-medium text-slate-500 mt-1.5 tabular-nums truncate">{subtext}</div>
     </div>
@@ -581,6 +599,22 @@ export default function RoleHomeWorkspaces({
   const [todayTopUpIDR, setTodayTopUpIDR] = useState(0);
   const [todayPosIDR, setTodayPosIDR] = useState(0);
   const [todayAddOnIDR, setTodayAddOnIDR] = useState(0);
+  const [accountingFeed, setAccountingFeed] = useState<{
+    totalPosIDR: number;
+    totalTopUpIDR: number;
+    totalExpensesIDR: number;
+    posOrderCount: number;
+    expenseEntries: Array<{ id: string; date: string; label: string; category: string; amountIDR: number }>;
+  }>({
+    totalPosIDR: 0,
+    totalTopUpIDR: 0,
+    totalExpensesIDR: 0,
+    posOrderCount: 0,
+    expenseEntries: [],
+  });
+  const [accountingDetailTab, setAccountingDetailTab] = useState<
+    'collected' | 'receivables' | 'revenue' | 'commissions' | 'pos' | 'expenses' | 'deposits' | null
+  >(null);
   const [loyaltyStats, setLoyaltyStats] = useState({
     pointsIssued: 0,
     pointsRedeemed: 0,
@@ -675,6 +709,139 @@ export default function RoleHomeWorkspaces({
                 if (hr !== null) hourBuckets[hr] = (hourBuckets[hr] || 0) + 1;
               }
             });
+          }
+
+          if (effectiveRole === 'accounting') {
+            const [billsSnap, accTxSnap, accJrnSnap] = await Promise.all([
+              getDocs(query(collection(db, 'accounting_bills'), limit(250))).catch(() => null),
+              getDocs(query(collection(db, 'accounting_transactions'), limit(250))).catch(() => null),
+              getDocs(query(collection(db, 'accounting_journals'), limit(200))).catch(() => null),
+            ]);
+
+            let allPosSum = 0;
+            let posOrderCount = 0;
+            if (posSnap) {
+              posSnap.docs.forEach((d) => {
+                const data = d.data() as any;
+                const status = String(data.status || '').toLowerCase();
+                if (['cancelled', 'canceled', 'void', 'voided', 'refunded'].includes(status)) return;
+                if (data.isDemo === true || data.isSimulated === true) return;
+                const amt = data.revenueStatus
+                  ? Number(data.recognizedRevenueIDR || 0)
+                  : Number(data.totalIDR ?? data.totalAmount ?? 0);
+                if (amt > 0) {
+                  allPosSum += amt;
+                  posOrderCount += 1;
+                }
+              });
+            }
+
+            let allTopUpSum = 0;
+            if (nfcTxSnap) {
+              nfcTxSnap.docs.forEach((d) => {
+                const data = d.data() as any;
+                if (data.isDemo === true || data.isSimulated === true) return;
+                const status = String(data.status || '').toUpperCase();
+                if (['CANCELLED', 'FAILED', 'VOID', 'REVERSED'].includes(status)) return;
+                const pts = Number(data.points || 0);
+                const amount = Number(data.amountIDR ?? Math.abs(pts) * NFC_COIN_VALUE_IDR);
+                if (amount > 0 && (data.category === 'MANUAL_TOPUP' || data.category === 'TOPUP')) {
+                  allTopUpSum += amount;
+                }
+              });
+            }
+
+            let totalExpensesIDR = 0;
+            const expenseEntries: Array<{
+              id: string;
+              date: string;
+              label: string;
+              category: string;
+              amountIDR: number;
+            }> = [];
+            const billedIds = new Set<string>();
+
+            if (billsSnap) {
+              billsSnap.docs.forEach((d) => {
+                const data = d.data() as any;
+                if (data.isDemo === true || data.isSimulated === true) return;
+                const status = String(data.status || '').toLowerCase();
+                if (['void', 'voided', 'cancelled', 'canceled', 'draft'].includes(status)) return;
+                const amount = Number(data.amountIDR ?? data.totalAmount ?? 0);
+                if (amount <= 0) return;
+                totalExpensesIDR += amount;
+                billedIds.add(d.id);
+                expenseEntries.push({
+                  id: d.id,
+                  date: String(data.date || data.billDate || data.dueDate || '').slice(0, 10),
+                  label: String(data.vendorName || data.description || data.billNumber || 'Vendor Bill'),
+                  category: 'Vendor Bill',
+                  amountIDR: amount,
+                });
+              });
+            }
+
+            if (accTxSnap) {
+              accTxSnap.docs.forEach((d) => {
+                const data = d.data() as any;
+                if (data.isDemo === true || data.isSimulated === true) return;
+                if (data.type !== 'outgoing') return;
+                if (d.id.startsWith('tx_pay_') && billedIds.has(d.id.replace(/^tx_pay_/, ''))) return;
+                if (data.billId && billedIds.has(String(data.billId))) return;
+                const amount = Number(data.amountIDR || 0);
+                if (amount <= 0) return;
+                totalExpensesIDR += amount;
+                expenseEntries.push({
+                  id: d.id,
+                  date: String(data.date || '').slice(0, 10),
+                  label: String(data.description || data.party || data.category || 'Outgoing Cash'),
+                  category: String(data.category || 'Cash Out'),
+                  amountIDR: amount,
+                });
+              });
+            }
+
+            if (accJrnSnap) {
+              accJrnSnap.docs.forEach((d) => {
+                const data = d.data() as any;
+                if (data.isDemo === true || data.isSimulated === true) return;
+                const status = String(data.status || '').toLowerCase();
+                if (['void', 'voided', 'cancelled', 'reversed', 'draft'].includes(status)) return;
+                const src = String(data.sourceType || data.sourceModule || '').toLowerCase();
+                if (src.includes('booking') || src.includes('bill') || src.includes('commission')) return;
+                const lines: any[] = Array.isArray(data.lines) ? data.lines : [];
+                let jrnExp = 0;
+                lines.forEach((ln) => {
+                  const code = String(ln?.accountCode || ln?.code || '').trim();
+                  if (code.startsWith('5') || code.startsWith('6') || code.startsWith('7') || code.startsWith('8')) {
+                    const diff = Number(ln?.debit || 0) - Number(ln?.credit || 0);
+                    if (diff > 0) jrnExp += diff;
+                  }
+                });
+                if (jrnExp > 0) {
+                  totalExpensesIDR += jrnExp;
+                  expenseEntries.push({
+                    id: d.id,
+                    date: String(data.date || data.journalDate || '').slice(0, 10),
+                    label: String(data.description || data.reference || 'Expense Journal'),
+                    category: 'Journal Entry',
+                    amountIDR: jrnExp,
+                  });
+                }
+              });
+            }
+
+            expenseEntries.sort((a, b) => b.date.localeCompare(a.date));
+
+            if (!cancelled) {
+              setAccountingFeed({
+                totalPosIDR: Math.max(allPosSum, posSum),
+                totalTopUpIDR: Math.max(allTopUpSum, topupSum),
+                totalExpensesIDR,
+                posOrderCount,
+                expenseEntries: expenseEntries.slice(0, 25),
+              });
+            }
           }
 
           if (!cancelled) {
@@ -3639,136 +3806,395 @@ export default function RoleHomeWorkspaces({
   }
 
   // =========================================================================
-  // 3. ACCOUNTING SUMMARY HOME
+  // 3. ACCOUNTING SUMMARY HOME (MATCHED TO REAL LIVE DATA + CARD DETAILS)
   // =========================================================================
   if (effectiveRole === 'accounting') {
-    const cashInTodayIDR = todayTopUpIDR + todayPosIDR;
+    const userLabelById = new Map<string, string>();
+    users.forEach((u) => {
+      const label = u.companyName || (u as { agencyName?: string }).agencyName || u.displayName || '';
+      if (u.uid && label) userLabelById.set(u.uid, label);
+    });
+
+    const activeAccountingBookings = bookings
+      .filter((b) => b.status !== 'cancelled' && b.status !== 'no_show' && !isSimulatedBookingRecord(b))
+      .map((b) => {
+        const slots = buildGuestWristbandSlots(b, wristbands);
+        let slotGrossSum = 0;
+        let redeemedIDR = 0;
+        let slotCommissionSum = 0;
+        for (const slot of slots) {
+          const share = calculateBandRevenueShare(b, {
+            slotIndex: slot.slotIndex,
+            guestType: slot.guestType,
+            bandSuffix: slot.suffix,
+            bandBookingId: slot.bandBookingId,
+          });
+          slotGrossSum += share.bandGrossIDR;
+          slotCommissionSum += share.bandCommission;
+          const rec = evaluateBandRecognition(b, slot);
+          if (rec.isRecognized) {
+            redeemedIDR += share.bandGrossIDR;
+          }
+        }
+        const grossIDR = slotGrossSum > 0 ? slotGrossSum : Math.max(0, Number(b.totalAmount || 0));
+        const payStatus = b.paymentStatus || 'pending';
+        const paidIDR =
+          payStatus === 'paid'
+            ? grossIDR
+            : payStatus === 'partially_paid'
+            ? Math.min(grossIDR, Math.max(0, Number(b.paidAmount || 0)))
+            : 0;
+        const outstandingIDR = Math.max(0, grossIDR - paidIDR);
+        const deferredIDR = Math.max(0, grossIDR - redeemedIDR);
+        const pax = Math.max(1, Number(b.participants?.adults || 0) + Number(b.participants?.children || 0));
+        const rawAgentName =
+          (b.agentName || '').trim() ||
+          (b.agentId ? userLabelById.get(b.agentId) || '' : '');
+        const isAgentBooking = Boolean(rawAgentName) || classifyBookingChannel(b) === 'agent';
+        const commissionIDR = Math.max(0, Number(b.agentCommissionAmount || slotCommissionSum || 0));
+
+        return {
+          booking: b,
+          grossIDR,
+          paidIDR,
+          outstandingIDR,
+          redeemedIDR,
+          deferredIDR,
+          payStatus,
+          pax,
+          agentName: rawAgentName || (isAgentBooking ? 'Partner Agent' : ''),
+          isAgentBooking,
+          commissionIDR,
+          isToday: (b.date || '').slice(0, 10) === todayYmd,
+        };
+      })
+      .sort((a, b) => (b.booking.date || '').localeCompare(a.booking.date || ''));
+
+    const totalBookingGrossIDR = activeAccountingBookings.reduce((s, r) => s + r.grossIDR, 0);
+    const paidBookingsList = activeAccountingBookings.filter((r) => r.paidIDR > 0);
+    const unpaidBookingsList = activeAccountingBookings.filter((r) => r.outstandingIDR > 0);
+    const paidBookingsIDR = activeAccountingBookings.reduce((s, r) => s + r.paidIDR, 0);
+    const receivablesIDR = activeAccountingBookings.reduce((s, r) => s + r.outstandingIDR, 0);
+    const totalRecognizedIDR = activeAccountingBookings.reduce((s, r) => s + r.redeemedIDR, 0);
+    const totalDeferredIDR = Math.max(0, totalBookingGrossIDR - totalRecognizedIDR);
+    const todayBookedIDR = activeAccountingBookings
+      .filter((r) => r.isToday)
+      .reduce((s, r) => s + r.grossIDR, 0);
+    const todayPaidBookingIDR = activeAccountingBookings
+      .filter((r) => r.isToday)
+      .reduce((s, r) => s + r.paidIDR, 0);
+
+    const totalPosAllIDR = Math.max(accountingFeed.totalPosIDR, todayPosIDR);
+    const totalTopUpAllIDR = Math.max(accountingFeed.totalTopUpIDR, todayTopUpIDR);
+    const totalExpensesIDR = accountingFeed.totalExpensesIDR;
+    const totalCollectedIDR = paidBookingsIDR + totalPosAllIDR + totalTopUpAllIDR;
+    const totalRevenueIDR = totalBookingGrossIDR + totalPosAllIDR;
+    const netPositionIDR = totalRevenueIDR - totalExpensesIDR;
+
+    // Group agent partner bookings & commissions
+    const agentMap = new Map<
+      string,
+      {
+        name: string;
+        bookingsCount: number;
+        pax: number;
+        grossIDR: number;
+        paidIDR: number;
+        unpaidIDR: number;
+        commissionIDR: number;
+      }
+    >();
+    let agentBookingCount = 0;
+    let totalCommissionIDR = 0;
+    for (const row of activeAccountingBookings) {
+      if (!row.isAgentBooking) continue;
+      agentBookingCount += 1;
+      totalCommissionIDR += row.commissionIDR;
+      const key = row.agentName.toLowerCase();
+      const cur = agentMap.get(key) || {
+        name: row.agentName,
+        bookingsCount: 0,
+        pax: 0,
+        grossIDR: 0,
+        paidIDR: 0,
+        unpaidIDR: 0,
+        commissionIDR: 0,
+      };
+      cur.bookingsCount += 1;
+      cur.pax += row.pax;
+      cur.grossIDR += row.grossIDR;
+      cur.paidIDR += row.paidIDR;
+      cur.unpaidIDR += row.outstandingIDR;
+      cur.commissionIDR += row.commissionIDR;
+      agentMap.set(key, cur);
+    }
+    const agentSummaries = Array.from(agentMap.values()).sort(
+      (a, b) => b.grossIDR - a.grossIDR || b.bookingsCount - a.bookingsCount
+    );
+
+    const todayDisplay = new Date().toLocaleDateString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+    });
+
+    const detailModalMeta: Record<
+      NonNullable<typeof accountingDetailTab>,
+      { title: string; subtitle: string; ctaLabel: string; ctaTarget: string }
+    > = {
+      collected: {
+        title: 'Collected Payments & Cash In',
+        subtitle: `Paid bookings, POS sales & wristband deposits (${formatAccountingPrice(totalCollectedIDR, currency)})`,
+        ctaLabel: 'Open Cash & Bank',
+        ctaTarget: 'acc-cashbank',
+      },
+      receivables: {
+        title: 'Accounts Receivable (Unpaid / Invoiced)',
+        subtitle: `${unpaidBookingsList.length} booking${unpaidBookingsList.length === 1 ? '' : 's'} totaling ${formatAccountingPrice(receivablesIDR, currency)} awaiting settlement`,
+        ctaLabel: 'Open Invoices',
+        ctaTarget: 'invoices',
+      },
+      revenue: {
+        title: 'Total Booking Revenue Breakdown',
+        subtitle: `${activeAccountingBookings.length} active bookings · Recognized ${formatAccountingPrice(totalRecognizedIDR, currency)} · Deferred ${formatAccountingPrice(totalDeferredIDR, currency)}`,
+        ctaLabel: 'Open All Bookings',
+        ctaTarget: 'bookings',
+      },
+      commissions: {
+        title: 'Agent Partners & Commissions',
+        subtitle: `${agentBookingCount} agent booking${agentBookingCount === 1 ? '' : 's'} across ${agentSummaries.length} partner${agentSummaries.length === 1 ? '' : 's'}`,
+        ctaLabel: 'Open Agents & Payouts',
+        ctaTarget: 'agents',
+      },
+      pos: {
+        title: 'POS & Field Add-Ons',
+        subtitle: `Total POS ${formatAccountingPrice(totalPosAllIDR, currency)} · Today POS ${formatAccountingPrice(todayPosIDR, currency)} · Add-Ons ${formatAccountingPrice(todayAddOnIDR, currency)}`,
+        ctaLabel: 'Open Transactions',
+        ctaTarget: 'transactions',
+      },
+      expenses: {
+        title: 'Global Expenses Breakdown',
+        subtitle: `Bills, outgoing cash & expense journals (${formatAccountingPrice(totalExpensesIDR, currency)})`,
+        ctaLabel: 'Open Purchases & AP',
+        ctaTarget: 'acc-purchases-ap',
+      },
+      deposits: {
+        title: 'Unspent Band Deposit Liability',
+        subtitle: `${projectedActiveBands.length} active band${projectedActiveBands.length === 1 ? '' : 's'} holding ${formatAccountingPrice(ops.activeCoinLiabilityIDR, currency)} refundable balance`,
+        ctaLabel: 'Open General Ledger',
+        ctaTarget: 'acc-gl',
+      },
+    };
 
     return (
-      <div className="max-w-6xl mx-auto space-y-5">
+      <div className="max-w-6xl mx-auto space-y-5 tabular-nums">
         {sharedBanners}
 
-        {/* Top 4 Financial KPIs */}
+        {/* Accounting Header */}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-slate-500">
+              Accounting Financial Summary · {todayDisplay}
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-950 mt-0.5">
+              Accounting Overview
+            </h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('acc-reports')}
+              className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-700 hover:text-slate-950 inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-[#0F766E]" />
+              <span>Financial Reports</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('invoices')}
+              className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <Wallet className="h-3.5 w-3.5" />
+              <span>Invoices &amp; AR</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Top 4 Real-Data Financial KPIs (each with Details action) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <KpiCard
-            label="Cash & POS Today"
-            value={formatAccountingPrice(cashInTodayIDR, currency)}
-            subtext={`Deposits ${formatAccountingPrice(todayTopUpIDR, currency)} · POS ${formatAccountingPrice(todayPosIDR, currency)}`}
+            label="Collected (Paid & POS)"
+            value={formatAccountingPrice(totalCollectedIDR, currency)}
+            subtext={`${paidBookingsList.length} paid (${formatAccountingPrice(paidBookingsIDR, currency)}) · POS ${formatAccountingPrice(totalPosAllIDR, currency)}`}
             tone="accent"
+            onDetails={() => setAccountingDetailTab('collected')}
           />
           <KpiCard
-            label="Recognized Revenue"
-            value={formatAccountingPrice(ops.earnedRevenueIDR, currency)}
-            subtext={`Unredeemed deferred: ${formatAccountingPrice(ops.pendingRevenueIDR, currency)}`}
+            label="Receivables (Unpaid)"
+            value={formatAccountingPrice(receivablesIDR, currency)}
+            subtext={`${unpaidBookingsList.length} unpaid / invoiced booking${unpaidBookingsList.length === 1 ? '' : 's'}`}
+            tone={receivablesIDR > 0 ? 'warn' : 'good'}
+            onDetails={() => setAccountingDetailTab('receivables')}
+          />
+          <KpiCard
+            label="Total Booking Value"
+            value={formatAccountingPrice(totalBookingGrossIDR, currency)}
+            subtext={`${activeAccountingBookings.length} active · Recognized ${formatAccountingPrice(totalRecognizedIDR, currency)}`}
             tone="good"
-          />
-          <KpiCard
-            label="Deposit Liability Held"
-            value={formatAccountingPrice(ops.activeCoinLiabilityIDR, currency)}
-            subtext={`${ops.activeCoinsTotal.toLocaleString()} unspent points on active bands`}
-            tone="warn"
+            onDetails={() => setAccountingDetailTab('revenue')}
           />
           <KpiCard
             label="Agent Commissions"
-            value={formatAccountingPrice(ops.earnedCommissionIDR, currency)}
-            subtext="Payable to verified partners"
+            value={formatAccountingPrice(totalCommissionIDR, currency)}
+            subtext={`${agentBookingCount} agent booking${agentBookingCount === 1 ? '' : 's'} · ${agentSummaries.length} partner${agentSummaries.length === 1 ? '' : 's'}`}
+            onDetails={() => setAccountingDetailTab('commissions')}
           />
         </div>
 
-        {/* Revenue & Deposit Summary */}
+        {/* Revenue, Expenses & Deposit Summary (every cell has Details) */}
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold tracking-tight text-slate-950">
-                Revenue &amp; Deposit Summary
+              <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-950">
+                Revenue, Expenses &amp; Deposit Summary
               </h2>
-              <p className="text-sm font-medium text-slate-600 mt-0.5">
-                Live breakdown across Tickets, F&amp;B POS, Field Add-Ons, and Refundable Band Deposits
+              <p className="text-xs sm:text-sm font-medium text-slate-500 mt-0.5">
+                Live totals across Paid Bookings, POS &amp; Add-Ons, Global Expenses, and Refundable Band Deposits
               </p>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => onNavigate('plugin-accounting')}
-                className="min-h-[42px] px-4 py-2 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-2 transition-colors"
+                onClick={() => onNavigate('acc-gl')}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
               >
-                <Wallet className="h-4 w-4" />
-                <span>Open Full Ledger</span>
+                <Wallet className="h-3.5 w-3.5" />
+                <span>General Ledger</span>
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('payouts')}
-                className="min-h-[42px] px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-sm font-bold text-slate-900 cursor-pointer whitespace-nowrap inline-flex items-center gap-2 transition-colors"
+                onClick={() => onNavigate('agents')}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-900 cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
               >
-                <HandCoins className="h-4 w-4 text-slate-500" />
+                <HandCoins className="h-3.5 w-3.5 text-slate-500" />
                 <span>Agent Payouts</span>
               </button>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-slate-200 tabular-nums">
-            <div className="p-5">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Ticket &amp; Package Sales</div>
-              <div className="text-lg sm:text-xl font-bold tracking-tight text-slate-950 mt-1.5">
-                {formatAccountingPrice(ops.earnedRevenueIDR, currency)}
+            <div className="p-5 flex flex-col justify-between gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Paid Bookings</div>
+                <button
+                  type="button"
+                  onClick={() => setAccountingDetailTab('collected')}
+                  className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                >
+                  <span>Details</span>
+                  <ChevronRight className="h-3 w-3" />
+                </button>
               </div>
-              <div className="text-xs font-medium text-slate-500 mt-1">Recognized on NFC scan</div>
-            </div>
-            <div className="p-5">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">F&amp;B POS Sales</div>
-              <div className="text-lg sm:text-xl font-bold tracking-tight text-emerald-700 mt-1.5">
-                {formatAccountingPrice(todayPosIDR, currency)}
+              <div className="text-lg sm:text-xl font-bold tracking-tight text-slate-950">
+                {formatAccountingPrice(paidBookingsIDR, currency)}
               </div>
-              <div className="text-xs font-medium text-slate-500 mt-1">Cafe &amp; Merchandise today</div>
-            </div>
-            <div className="p-5">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Field Add-Ons</div>
-              <div className="text-lg sm:text-xl font-bold tracking-tight text-slate-950 mt-1.5">
-                {formatAccountingPrice(todayAddOnIDR, currency)}
+              <div className="text-xs font-medium text-slate-500">
+                Today paid {formatAccountingPrice(todayPaidBookingIDR, currency)} · Scheduled {formatAccountingPrice(todayBookedIDR, currency)}
               </div>
-              <div className="text-xs font-medium text-slate-500 mt-1">Added on location</div>
             </div>
-            <div className="p-5">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Unspent Band Deposits</div>
-              <div className="text-lg sm:text-xl font-bold tracking-tight text-[#0F766E] mt-1.5">
+
+            <div className="p-5 flex flex-col justify-between gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">POS &amp; Add-Ons</div>
+                <button
+                  type="button"
+                  onClick={() => setAccountingDetailTab('pos')}
+                  className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                >
+                  <span>Details</span>
+                  <ChevronRight className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="text-lg sm:text-xl font-bold tracking-tight text-emerald-700">
+                {formatAccountingPrice(totalPosAllIDR + todayAddOnIDR, currency)}
+              </div>
+              <div className="text-xs font-medium text-slate-500">
+                Today POS {formatAccountingPrice(todayPosIDR, currency)} · Add-Ons {formatAccountingPrice(todayAddOnIDR, currency)}
+              </div>
+            </div>
+
+            <div className="p-5 flex flex-col justify-between gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Global Expenses</div>
+                <button
+                  type="button"
+                  onClick={() => setAccountingDetailTab('expenses')}
+                  className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                >
+                  <span>Details</span>
+                  <ChevronRight className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="text-lg sm:text-xl font-bold tracking-tight text-rose-600">
+                {formatAccountingPrice(totalExpensesIDR, currency)}
+              </div>
+              <div className="text-xs font-medium text-slate-500">
+                Net position {netPositionIDR >= 0 ? '+' : ''}{formatAccountingPrice(netPositionIDR, currency)}
+              </div>
+            </div>
+
+            <div className="p-5 flex flex-col justify-between gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Band Deposits</div>
+                <button
+                  type="button"
+                  onClick={() => setAccountingDetailTab('deposits')}
+                  className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                >
+                  <span>Details</span>
+                  <ChevronRight className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="text-lg sm:text-xl font-bold tracking-tight text-[#0F766E]">
                 {formatAccountingPrice(ops.activeCoinLiabilityIDR, currency)}
               </div>
-              <div className="text-xs font-medium text-slate-500 mt-1">Refundable at check-out</div>
+              <div className="text-xs font-medium text-slate-500">
+                {ops.activeCoinsTotal.toLocaleString()} unspent pts · {projectedActiveBands.length} active band{projectedActiveBands.length === 1 ? '' : 's'}
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Daily Closing Checklist */}
+        {/* Daily Accounting Checklist (Finance-Focused) */}
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-950">Daily Closing Checklist</h2>
+            <h2 className="text-base font-bold tracking-tight text-slate-950">Daily Accounting Checklist</h2>
           </div>
           <div className="divide-y divide-slate-200">
             {[
               {
-                id: 'unredeemed',
-                label: 'Unredeemed Bookings',
-                detail: `${ops.unredeemedBookingsCount} bookings still waiting for field redemption`,
+                id: 'receivables',
+                label: 'Unpaid & Invoiced Bookings (AR)',
+                detail:
+                  unpaidBookingsList.length > 0
+                    ? `${unpaidBookingsList.length} booking${unpaidBookingsList.length === 1 ? '' : 's'} totaling ${formatAccountingPrice(receivablesIDR, currency)} awaiting payment settlement`
+                    : 'All active bookings are fully paid',
+                action: 'Open Invoices',
+                onClick: () => onNavigate('invoices'),
+              },
+              {
+                id: 'deferred',
+                label: 'Deferred Unredeemed Bookings',
+                detail: `${ops.unredeemedBookingsCount} booking${ops.unredeemedBookingsCount === 1 ? '' : 's'} (${formatAccountingPrice(totalDeferredIDR, currency)}) awaiting field service redemption`,
                 action: 'Check Bookings',
                 onClick: () => onNavigate('bookings'),
               },
               {
-                id: 'active-refunds',
-                label: 'Active Bands Holding Deposit Balance',
-                detail: `${projectedActiveBands.length} bands currently holding ${formatAccountingPrice(ops.activeCoinLiabilityIDR, currency)}`,
-                action: 'Check-Out Band',
-                onClick: () => setShowCheckoutPicker(true),
-              },
-              {
-                id: 'offline',
-                label: 'Station Sync Status',
-                detail:
-                  pendingCount > 0
-                    ? `${pendingCount} offline items waiting to sync`
-                    : 'All terminals synced to cloud ledger',
-                action: pendingCount > 0 ? 'Sync Now' : 'View Activity',
-                onClick: () =>
-                  pendingCount > 0 && isOnline ? syncNow() : onNavigate('nfc-activity'),
+                id: 'reports',
+                label: 'Profit & Loss and Tax Reporting',
+                detail: `Total revenue ${formatAccountingPrice(totalRevenueIDR, currency)} · Expenses ${formatAccountingPrice(totalExpensesIDR, currency)} · Net ${netPositionIDR >= 0 ? '+' : ''}${formatAccountingPrice(netPositionIDR, currency)}`,
+                action: 'Open Reports',
+                onClick: () => onNavigate('acc-reports'),
               },
             ].map((row) => (
               <div
@@ -3776,13 +4202,13 @@ export default function RoleHomeWorkspaces({
                 className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
               >
                 <div>
-                  <div className="text-base font-bold text-slate-950">{row.label}</div>
-                  <div className="text-sm font-medium text-slate-600 mt-0.5 tabular-nums">{row.detail}</div>
+                  <div className="text-sm sm:text-base font-bold text-slate-950">{row.label}</div>
+                  <div className="text-xs sm:text-sm font-medium text-slate-600 mt-0.5 tabular-nums">{row.detail}</div>
                 </div>
                 <button
                   type="button"
                   onClick={row.onClick}
-                  className="min-h-[42px] px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-sm font-bold text-slate-900 cursor-pointer whitespace-nowrap transition-colors"
+                  className="min-h-[38px] px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs sm:text-sm font-bold text-slate-900 cursor-pointer whitespace-nowrap transition-colors"
                 >
                   {row.action}
                 </button>
@@ -3790,7 +4216,320 @@ export default function RoleHomeWorkspaces({
             ))}
           </div>
         </div>
-        {sharedCheckoutModals}
+
+        {/* Accounting Card Details Slide-Over Drawer */}
+        {accountingDetailTab && (() => {
+          const meta = detailModalMeta[accountingDetailTab];
+          const bookingRows =
+            accountingDetailTab === 'collected'
+              ? paidBookingsList
+              : accountingDetailTab === 'receivables'
+              ? unpaidBookingsList
+              : activeAccountingBookings;
+
+          return (
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/40 backdrop-blur-[2px] flex justify-end"
+              onClick={() => setAccountingDetailTab(null)}
+            >
+              <div
+                className="bg-white w-full max-w-2xl h-full flex flex-col shadow-xl border-l border-slate-200 tabular-nums"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-[#0F766E]">
+                      Accounting Overview Details
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-950 tracking-tight mt-0.5">
+                      {meta.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">{meta.subtitle}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAccountingDetailTab(null)}
+                    aria-label="Close accounting details"
+                    className="h-9 w-9 rounded-lg border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-500 hover:text-slate-950 cursor-pointer shrink-0"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Quick Drawer Section Switcher */}
+                <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'collected', label: 'Collected' },
+                      { id: 'receivables', label: 'Receivables' },
+                      { id: 'revenue', label: 'All Revenue' },
+                      { id: 'commissions', label: 'Agents' },
+                      { id: 'pos', label: 'POS' },
+                      { id: 'expenses', label: 'Expenses' },
+                      { id: 'deposits', label: 'Band Deposits' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setAccountingDetailTab(t.id)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                        accountingDetailTab === t.id
+                          ? 'bg-[#0F766E] text-white'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                      )}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                  {(accountingDetailTab === 'collected' ||
+                    accountingDetailTab === 'receivables' ||
+                    accountingDetailTab === 'revenue') && (
+                    <>
+                      {bookingRows.length === 0 ? (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 py-10 px-4 text-center">
+                          <CheckCircle2 className="h-7 w-7 text-emerald-600 mx-auto mb-2" />
+                          <p className="text-sm font-semibold text-slate-700">
+                            No matching bookings in this category
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                          {bookingRows.map((row) => {
+                            const b = row.booking;
+                            const isPaid = row.payStatus === 'paid';
+                            const isInvoiced = row.payStatus === 'invoiced';
+                            return (
+                              <div
+                                key={b.id}
+                                className="p-3.5 hover:bg-slate-50 flex flex-wrap items-center justify-between gap-3 transition-colors"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-sm font-bold text-slate-950 truncate">
+                                      {b.customerData?.fullName || 'Guest'}
+                                    </span>
+                                    <span className="text-xs font-mono text-slate-400 shrink-0">
+                                      #{b.id.slice(-6).toUpperCase()}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs text-slate-500 truncate mt-0.5">
+                                    {b.tourTitle || 'Tour Package'} · {b.date} · {row.pax} pax
+                                    {row.agentName ? ` · Agent: ${row.agentName}` : ''}
+                                  </div>
+                                  <div className="text-[11px] font-semibold mt-1">
+                                    <span
+                                      className={
+                                        isPaid
+                                          ? 'text-emerald-700'
+                                          : isInvoiced
+                                          ? 'text-sky-700'
+                                          : 'text-rose-600'
+                                      }
+                                    >
+                                      {isPaid
+                                        ? 'Paid'
+                                        : isInvoiced
+                                        ? 'Invoiced'
+                                        : row.payStatus === 'partially_paid'
+                                        ? 'Partially Paid'
+                                        : 'Unpaid'}
+                                    </span>
+                                    <span className="text-slate-300"> · </span>
+                                    <span className="text-slate-500">
+                                      {row.redeemedIDR > 0
+                                        ? `Recognized ${formatAccountingPrice(row.redeemedIDR, currency)}`
+                                        : 'Deferred (not yet redeemed)'}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-3 shrink-0">
+                                  <div className="text-right">
+                                    <div className="text-sm font-bold text-slate-950">
+                                      {formatAccountingPrice(
+                                        accountingDetailTab === 'receivables'
+                                          ? row.outstandingIDR
+                                          : accountingDetailTab === 'collected'
+                                          ? row.paidIDR
+                                          : row.grossIDR,
+                                        currency
+                                      )}
+                                    </div>
+                                    {accountingDetailTab === 'receivables' && row.paidIDR > 0 && (
+                                      <div className="text-[11px] text-emerald-700">
+                                        Paid {formatAccountingPrice(row.paidIDR, currency)}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAccountingDetailTab(null);
+                                      onNavigate('bookings', { bookingId: b.id });
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-[#0F766E] text-slate-800 hover:text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    View
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {accountingDetailTab === 'commissions' && (
+                    agentSummaries.length === 0 ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 py-10 px-4 text-center">
+                        <p className="text-sm font-semibold text-slate-700">No agent partner bookings recorded yet</p>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                        {agentSummaries.map((ag) => (
+                          <div
+                            key={ag.name}
+                            className="p-4 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-slate-950">{ag.name}</div>
+                              <div className="text-xs text-slate-500 mt-0.5">
+                                {ag.bookingsCount} booking{ag.bookingsCount === 1 ? '' : 's'} · {ag.pax} pax · Paid {formatAccountingPrice(ag.paidIDR, currency)} · Unpaid {formatAccountingPrice(ag.unpaidIDR, currency)}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="text-sm font-bold text-slate-950">
+                                {formatAccountingPrice(ag.grossIDR, currency)}
+                              </div>
+                              <div className="text-[11px] font-semibold text-[#0F766E]">
+                                Comm: {formatAccountingPrice(ag.commissionIDR, currency)}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  )}
+
+                  {accountingDetailTab === 'pos' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="rounded-xl border border-slate-200 p-4">
+                        <div className="text-xs font-semibold text-slate-500">All POS Sales</div>
+                        <div className="text-lg font-bold text-emerald-700 mt-1">
+                          {formatAccountingPrice(totalPosAllIDR, currency)}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1">{accountingFeed.posOrderCount} order(s)</div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 p-4">
+                        <div className="text-xs font-semibold text-slate-500">Today POS</div>
+                        <div className="text-lg font-bold text-slate-950 mt-1">
+                          {formatAccountingPrice(todayPosIDR, currency)}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1">F&amp;B &amp; Counter</div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 p-4">
+                        <div className="text-xs font-semibold text-slate-500">Today Field Add-Ons</div>
+                        <div className="text-lg font-bold text-slate-950 mt-1">
+                          {formatAccountingPrice(todayAddOnIDR, currency)}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1">Added on location</div>
+                      </div>
+                    </div>
+                  )}
+
+                  {accountingDetailTab === 'expenses' && (
+                    accountingFeed.expenseEntries.length === 0 ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 py-10 px-4 text-center">
+                        <p className="text-sm font-semibold text-slate-700">No global expenses recorded yet</p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Vendor bills, outgoing cash vouchers, and expense journals will appear here automatically.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                        {accountingFeed.expenseEntries.map((exp) => (
+                          <div key={exp.id} className="p-3.5 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-slate-950 truncate">{exp.label}</div>
+                              <div className="text-xs text-slate-500 mt-0.5">
+                                {exp.category} {exp.date ? `· ${exp.date}` : ''}
+                              </div>
+                            </div>
+                            <div className="text-sm font-bold text-rose-600 shrink-0">
+                              {formatAccountingPrice(exp.amountIDR, currency)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  )}
+
+                  {accountingDetailTab === 'deposits' && (
+                    projectedActiveBands.length === 0 ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 py-10 px-4 text-center">
+                        <p className="text-sm font-semibold text-slate-700">No active bands holding deposit balances</p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Unspent refundable wristband balances appear here while guests are active on site.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                        {projectedActiveBands.map((band) => {
+                          const pts = getBandCoinBalance(band);
+                          return (
+                            <div key={band.id} className="p-3.5 flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="text-sm font-bold text-slate-950 truncate">
+                                  {band.guestName || 'Guest'}
+                                </div>
+                                <div className="text-xs text-slate-500 mt-0.5">
+                                  {(band as any).bandCode || band.uid} · {band.tourTitle || 'Tour Guest'}
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div className="text-sm font-bold text-[#0F766E]">
+                                  {formatAccountingPrice(pts * NFC_COIN_VALUE_IDR, currency)}
+                                </div>
+                                <div className="text-[11px] text-slate-500">{pts.toLocaleString()} pts</div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )
+                  )}
+                </div>
+
+                <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAccountingDetailTab(null)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = meta.ctaTarget;
+                      setAccountingDetailTab(null);
+                      onNavigate(target);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <span>{meta.ctaLabel}</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }

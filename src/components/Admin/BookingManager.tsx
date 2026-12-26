@@ -355,6 +355,9 @@ export default function BookingManager({
         if (filterStatus === 'paid') {
           return b.paymentStatus === 'paid' && b.status !== 'cancelled' && b.status !== 'no_show';
         }
+        if (filterStatus === 'unpaid') {
+          return b.paymentStatus !== 'paid' && b.status !== 'cancelled' && b.status !== 'no_show';
+        }
         if (filterStatus === 'pending') {
           return (b.paymentStatus || 'pending') === 'pending' && b.status !== 'cancelled' && b.status !== 'no_show';
         }
@@ -703,6 +706,11 @@ export default function BookingManager({
         0
       );
 
+    const paidList = activeScoped.filter((b) => b.paymentStatus === 'paid');
+    const unpaidList = activeScoped.filter((b) => b.paymentStatus !== 'paid');
+    const sumAmount = (arr: Booking[]) =>
+      arr.reduce((s, b) => s + Math.max(0, Number(b.totalAmount || 0)), 0);
+
     return {
       todayCount: todayList.length,
       todayPax: sumPax(todayList),
@@ -718,6 +726,10 @@ export default function BookingManager({
         (s, b) => s + getBookingNfcSummary(b, wristbands).written,
         0
       ),
+      paidCount: paidList.length,
+      paidAmountIDR: sumAmount(paidList),
+      unpaidCount: unpaidList.length,
+      unpaidAmountIDR: sumAmount(unpaidList),
     };
   }, [bookings, wristbands, currentUserProfile, resolvedRole]);
 
@@ -1459,64 +1471,123 @@ export default function BookingManager({
                 if (viewMode === 'calendar') setViewMode('list');
               },
             },
-            {
-              id: 'not_written',
-              label: 'Unwritten',
-              count: summaryCardStats.unwrittenCount,
-              caption: `${summaryCardStats.unwrittenBands} bands need writing`,
-              icon: Icons.Radio,
-              active:
-                filterNfcStatus === 'not_written' &&
-                quickShortcut === 'all' &&
-                filterStatus === 'all' &&
-                filterSource === 'all',
-              onClick: () => {
-                const alreadyActive =
-                  filterNfcStatus === 'not_written' &&
-                  quickShortcut === 'all' &&
-                  filterStatus === 'all' &&
-                  filterSource === 'all';
-                setQuickShortcut('all');
-                setFilterStatus('all');
-                setFilterSource('all');
-                setFilterTourId('all');
-                setSelectedYear('all');
-                setSelectedMonth('all');
-                setSelectedDay('all');
-                setCustomRange({ start: '', end: '' });
-                setFilterNfcStatus(alreadyActive ? 'all' : 'not_written');
-                if (viewMode === 'calendar') setViewMode('list');
-              },
-            },
-            {
-              id: 'written',
-              label: 'Written',
-              count: summaryCardStats.writtenCount,
-              caption: `${summaryCardStats.writtenBands} bands ready`,
-              icon: Icons.CheckCircle2,
-              active:
-                filterNfcStatus === 'written' &&
-                quickShortcut === 'all' &&
-                filterStatus === 'all' &&
-                filterSource === 'all',
-              onClick: () => {
-                const alreadyActive =
-                  filterNfcStatus === 'written' &&
-                  quickShortcut === 'all' &&
-                  filterStatus === 'all' &&
-                  filterSource === 'all';
-                setQuickShortcut('all');
-                setFilterStatus('all');
-                setFilterSource('all');
-                setFilterTourId('all');
-                setSelectedYear('all');
-                setSelectedMonth('all');
-                setSelectedDay('all');
-                setCustomRange({ start: '', end: '' });
-                setFilterNfcStatus(alreadyActive ? 'all' : 'written');
-                if (viewMode === 'calendar') setViewMode('list');
-              },
-            },
+            ...(resolvedRole === 'accounting'
+              ? [
+                  {
+                    id: 'paid_card',
+                    label: 'Paid',
+                    count: summaryCardStats.paidCount,
+                    caption: formatPrice(summaryCardStats.paidAmountIDR),
+                    icon: Icons.CheckCircle2,
+                    active:
+                      filterStatus === 'paid' &&
+                      quickShortcut === 'all' &&
+                      filterSource === 'all',
+                    onClick: () => {
+                      const alreadyActive =
+                        filterStatus === 'paid' &&
+                        quickShortcut === 'all' &&
+                        filterSource === 'all';
+                      setQuickShortcut('all');
+                      setFilterNfcStatus('all');
+                      setFilterSource('all');
+                      setFilterTourId('all');
+                      setSelectedYear('all');
+                      setSelectedMonth('all');
+                      setSelectedDay('all');
+                      setCustomRange({ start: '', end: '' });
+                      setFilterStatus(alreadyActive ? 'all' : 'paid');
+                      if (viewMode === 'calendar') setViewMode('list');
+                    },
+                  },
+                  {
+                    id: 'not_written',
+                    label: 'Unpaid / Invoiced',
+                    count: summaryCardStats.unpaidCount,
+                    caption: formatPrice(summaryCardStats.unpaidAmountIDR),
+                    icon: Icons.Clock,
+                    active:
+                      filterStatus === 'unpaid' &&
+                      quickShortcut === 'all' &&
+                      filterSource === 'all',
+                    onClick: () => {
+                      const alreadyActive =
+                        filterStatus === 'unpaid' &&
+                        quickShortcut === 'all' &&
+                        filterSource === 'all';
+                      setQuickShortcut('all');
+                      setFilterNfcStatus('all');
+                      setFilterSource('all');
+                      setFilterTourId('all');
+                      setSelectedYear('all');
+                      setSelectedMonth('all');
+                      setSelectedDay('all');
+                      setCustomRange({ start: '', end: '' });
+                      setFilterStatus(alreadyActive ? 'all' : 'unpaid');
+                      if (viewMode === 'calendar') setViewMode('list');
+                    },
+                  },
+                ]
+              : [
+                  {
+                    id: 'not_written',
+                    label: 'Unwritten',
+                    count: summaryCardStats.unwrittenCount,
+                    caption: `${summaryCardStats.unwrittenBands} bands need writing`,
+                    icon: Icons.Radio,
+                    active:
+                      filterNfcStatus === 'not_written' &&
+                      quickShortcut === 'all' &&
+                      filterStatus === 'all' &&
+                      filterSource === 'all',
+                    onClick: () => {
+                      const alreadyActive =
+                        filterNfcStatus === 'not_written' &&
+                        quickShortcut === 'all' &&
+                        filterStatus === 'all' &&
+                        filterSource === 'all';
+                      setQuickShortcut('all');
+                      setFilterStatus('all');
+                      setFilterSource('all');
+                      setFilterTourId('all');
+                      setSelectedYear('all');
+                      setSelectedMonth('all');
+                      setSelectedDay('all');
+                      setCustomRange({ start: '', end: '' });
+                      setFilterNfcStatus(alreadyActive ? 'all' : 'not_written');
+                      if (viewMode === 'calendar') setViewMode('list');
+                    },
+                  },
+                  {
+                    id: 'written',
+                    label: 'Written',
+                    count: summaryCardStats.writtenCount,
+                    caption: `${summaryCardStats.writtenBands} bands ready`,
+                    icon: Icons.CheckCircle2,
+                    active:
+                      filterNfcStatus === 'written' &&
+                      quickShortcut === 'all' &&
+                      filterStatus === 'all' &&
+                      filterSource === 'all',
+                    onClick: () => {
+                      const alreadyActive =
+                        filterNfcStatus === 'written' &&
+                        quickShortcut === 'all' &&
+                        filterStatus === 'all' &&
+                        filterSource === 'all';
+                      setQuickShortcut('all');
+                      setFilterStatus('all');
+                      setFilterSource('all');
+                      setFilterTourId('all');
+                      setSelectedYear('all');
+                      setSelectedMonth('all');
+                      setSelectedDay('all');
+                      setCustomRange({ start: '', end: '' });
+                      setFilterNfcStatus(alreadyActive ? 'all' : 'written');
+                      if (viewMode === 'calendar') setViewMode('list');
+                    },
+                  },
+                ]),
           ] as const
         ).map((card) => {
           const CardIcon = card.icon;
@@ -1699,7 +1770,11 @@ export default function BookingManager({
             <Icons.Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search guest, booking ID, band UID, or tour..."
+              placeholder={
+                resolvedRole === 'accounting'
+                  ? 'Search guest, booking ID, agent, or tour...'
+                  : 'Search guest, booking ID, band UID, or tour...'
+              }
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full h-9 pl-9 pr-8 bg-slate-50/70 focus:bg-white rounded-[8px] text-[13px] font-medium text-slate-900 placeholder:text-slate-400 border border-slate-200 focus:border-slate-400 outline-none transition-colors"
@@ -1774,6 +1849,7 @@ export default function BookingManager({
             >
               <option value="all">Status: All</option>
               <option value="paid">Paid</option>
+              <option value="unpaid">All Unpaid / Invoiced</option>
               <option value="pending">Unpaid</option>
               <option value="invoiced">Invoiced</option>
               <option value="partially_paid">Partially Paid</option>
@@ -1785,24 +1861,26 @@ export default function BookingManager({
             <Icons.ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none absolute right-2.5" />
           </div>
 
-          <div className="relative inline-flex items-center">
-            <select
-              aria-label="Filter by band status"
-              value={filterNfcStatus}
-              onChange={(e) => setFilterNfcStatus(e.target.value as 'all' | 'written' | 'not_written')}
-              className={cn(
-                "appearance-none h-9 pl-3 pr-8 bg-white border rounded-[8px] text-[13px] font-medium outline-none cursor-pointer transition-colors",
-                filterNfcStatus !== 'all'
-                  ? "border-[#99F6E4] bg-[#F0FDFA]/60 text-[#0F766E] font-semibold"
-                  : "border-slate-200 hover:border-slate-300 text-slate-700"
-              )}
-            >
-              <option value="all">Band: All</option>
-              <option value="written">Written</option>
-              <option value="not_written">Need Written</option>
-            </select>
-            <Icons.ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none absolute right-2.5" />
-          </div>
+          {resolvedRole !== 'accounting' && (
+            <div className="relative inline-flex items-center">
+              <select
+                aria-label="Filter by band status"
+                value={filterNfcStatus}
+                onChange={(e) => setFilterNfcStatus(e.target.value as 'all' | 'written' | 'not_written')}
+                className={cn(
+                  "appearance-none h-9 pl-3 pr-8 bg-white border rounded-[8px] text-[13px] font-medium outline-none cursor-pointer transition-colors",
+                  filterNfcStatus !== 'all'
+                    ? "border-[#99F6E4] bg-[#F0FDFA]/60 text-[#0F766E] font-semibold"
+                    : "border-slate-200 hover:border-slate-300 text-slate-700"
+                )}
+              >
+                <option value="all">Band: All</option>
+                <option value="written">Written</option>
+                <option value="not_written">Need Written</option>
+              </select>
+              <Icons.ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none absolute right-2.5" />
+            </div>
+          )}
 
           {(filterStatus !== 'all' || filterSource !== 'all' || filterNfcStatus !== 'all' || filterTourId !== 'all' || quickShortcut !== 'all' || selectedYear !== 'all' || selectedMonth !== 'all' || selectedDay !== 'all' || searchQuery || customRange.start) && (
             <button
