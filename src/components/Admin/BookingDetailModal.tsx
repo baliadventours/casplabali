@@ -509,22 +509,32 @@ const BookingDetailModal = ({
           tourSrc?.packages?.find((p) => p.name === (bi.packageName || booking.packageName)) ||
           tourSrc?.packages?.[0];
 
-        const resolved = pkg
-          ? resolvePackagePricing(
-              pkg,
-              nextTotalPax,
-              bi.adultPrice ?? bi.unitPrice,
-              nextAdults,
-              nextChildren
-            )
-          : {
-              adultPrice: Number(
-                bi.adultPrice ?? booking.pricingBreakdown?.adultRate ?? bi.unitPrice ?? 0
-              ),
-              childPrice: Number(
-                bi.childPrice ?? booking.pricingBreakdown?.childRate ?? bi.unitPrice ?? 0
-              ),
-            };
+        const isContractNetRate =
+          booking.agentContractMode === 'net_rate' ||
+          bi.packageName === 'Contract Net Rate' ||
+          booking.packageName === 'Contract Net Rate';
+
+        const resolved =
+          pkg && !isContractNetRate
+            ? resolvePackagePricing(
+                pkg,
+                nextTotalPax,
+                bi.adultPrice ?? bi.unitPrice,
+                nextAdults,
+                nextChildren
+              )
+            : {
+                adultPrice: Number(
+                  bi.adultPrice ?? booking.pricingBreakdown?.adultRate ?? bi.unitPrice ?? 0
+                ),
+                childPrice: Number(
+                  bi.childPrice ??
+                    booking.pricingBreakdown?.childRate ??
+                    bi.adultPrice ??
+                    bi.unitPrice ??
+                    0
+                ),
+              };
 
         const aRate = Number(resolved.adultPrice || 0);
         const cRate = Number(resolved.childPrice ?? aRate);
@@ -574,6 +584,7 @@ const BookingDetailModal = ({
     setBooking({
       ...booking,
       participants: { adults: nextAdults, children: nextChildren },
+      nfcBandsRequired: nextTotalPax,
       ...(updatedBookedItems ? { bookedItems: updatedBookedItems } : {}),
       totalAmount: nextGross,
       agentCommissionAmount: nextComm,

@@ -319,9 +319,10 @@ export function buildGuestWristbandSlots(
 ): GuestWristbandSlot[] {
   const adults = Math.max(0, Number(booking.participants?.adults || 0));
   const children = Math.max(0, Number(booking.participants?.children || 0));
+  const paxTotal = adults + children;
   const totalRequired = Math.max(
     1,
-    Number(booking.nfcBandsRequired || 0) || adults + children || 1
+    paxTotal > 0 ? paxTotal : Number(booking.nfcBandsRequired || 0) || 1
   );
 
   const recordedBands = Array.isArray(booking.nfcBands) ? booking.nfcBands : [];

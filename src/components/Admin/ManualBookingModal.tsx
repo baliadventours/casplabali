@@ -1043,30 +1043,60 @@ export default function ManualBookingModal({
   };
 
   const handleUpdateItemQuantity = (id: string, delta: number) => {
+    const targetItem = bookedItems.find((item) => item.id === id);
+    if (!targetItem) return;
+
+    const nextQty = targetItem.quantity + delta;
+    if (nextQty <= 0) {
+      setBookedItems((prev) => prev.filter((item) => item.id !== id));
+      return;
+    }
+
+    const isPaxBased =
+      targetItem.category === 'tour' ||
+      targetItem.category === 'activity' ||
+      targetItem.category === 'meal';
+
+    // Keep Participants (Adults/Children) and NFC Wristbands strictly in sync with pax-based item quantity
+    if (isPaxBased) {
+      const safeChildren = Math.max(0, Number(children) || 0);
+      if (nextQty <= safeChildren) {
+        setAdults(1);
+        setChildren(Math.max(0, nextQty - 1));
+      } else {
+        setAdults(Math.max(1, nextQty - safeChildren));
+      }
+      return;
+    }
+
     setBookedItems((prev) =>
-      prev
-        .map((item) => {
-          if (item.id !== id) return item;
-          const nextQty = item.quantity + delta;
-          if (nextQty <= 0) return null;
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const src = allCatalogItems.find((x) => x.category === item.category && x.id === item.itemId);
+        const pkg = src?.packages?.find((p) => p.name === item.packageName) || src?.packages?.[0];
 
-          const src = allCatalogItems.find((x) => x.category === item.category && x.id === item.itemId);
-          const pkg = src?.packages?.find((p) => p.name === item.packageName) || src?.packages?.[0];
-          const nextUnitPrice = pkg
-            ? resolvePackagePricing(pkg, nextQty, item.unitPrice).adultPrice
-            : item.unitPrice;
+        const nextUnitPrice = src
+          ? resolveAgentAwareItemPrices(
+              src,
+              pkg,
+              nextQty,
+              nextQty,
+              0,
+              effectiveAttributionMode,
+              activeAgentObj
+            ).adultPrice
+          : item.unitPrice;
 
-          return {
-            ...item,
-            quantity: nextQty,
-            adultQty: nextQty,
-            childQty: 0,
-            unitPrice: nextUnitPrice,
-            adultPrice: nextUnitPrice,
-            subtotal: Number((nextQty * nextUnitPrice).toFixed(2)),
-          };
-        })
-        .filter(Boolean) as BookedLineItem[]
+        return {
+          ...item,
+          quantity: nextQty,
+          adultQty: nextQty,
+          childQty: 0,
+          unitPrice: nextUnitPrice,
+          adultPrice: nextUnitPrice,
+          subtotal: Number((nextQty * nextUnitPrice).toFixed(2)),
+        };
+      })
     );
   };
 
@@ -1351,7 +1381,22 @@ export default function ManualBookingModal({
           : otaChannelName;
 
       const bookingRef = `BK-${Date.now().toString().slice(-6)}`;
-      const totalRequiredBands = Math.max(1, (Number(adults) || 1) + (Number(children) || 0));
+      const baseAdults = Math.max(1, Number(adults) || 1);
+      const baseChildren = Math.max(0, Number(children) || 0);
+      const primaryIsPax =
+        primaryItem.category === 'tour' ||
+        primaryItem.category === 'activity' ||
+        primaryItem.category === 'meal';
+      const primaryQty = Math.max(1, Number(primaryItem.quantity) || baseAdults + baseChildren);
+      const finalChildren =
+        primaryIsPax && primaryQty !== baseAdults + baseChildren
+          ? Math.min(baseChildren, Math.max(0, primaryQty - 1))
+          : baseChildren;
+      const finalAdults =
+        primaryIsPax && primaryQty !== baseAdults + baseChildren
+          ? Math.max(1, primaryQty - finalChildren)
+          : baseAdults;
+      const totalRequiredBands = Math.max(1, finalAdults + finalChildren);
 
       const bookingData: Omit<Booking, 'id'> = {
         customerId: lockedReferral?.customerId || finalCustomerId,
@@ -1376,8 +1421,8 @@ export default function ManualBookingModal({
         time: tourTime,
         timeSlot: tourTime,
         participants: {
-          adults: Math.max(1, Number(adults) || 1),
-          children: Math.max(0, Number(children) || 0),
+          adults: finalAdults,
+          children: finalChildren,
         },
         packageName: primaryItem.packageName || 'Standard',
         bookedItems: sanitizedBookedItems,
