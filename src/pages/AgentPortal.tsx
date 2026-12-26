@@ -22,6 +22,8 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   CreditCard,
   Download,
@@ -34,6 +36,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  Minus,
   Package,
   Plus,
   Printer,
@@ -42,6 +45,7 @@ import {
   Search,
   Send,
   Settings,
+  Trash2,
   Upload,
   Users,
   Wallet,
@@ -310,14 +314,16 @@ export default function AgentPortal() {
   const [invoiceSubTab, setInvoiceSubTab] = useState<'invoices' | 'payment-history'>('invoices');
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | 'unpaid' | 'paid'>('all');
 
-  // New Booking Form State
+  // New Booking Form State (multi-product cart; Guest Name is the only required field)
   const [bookingProductSearch, setBookingProductSearch] = useState('');
   const [bookingCategoryFilter, setBookingCategoryFilter] = useState<'all' | CategoryModuleKey>('all');
-  const [selectedProductId, setSelectedProductId] = useState<string>('');
+  const [selectedBookingLines, setSelectedBookingLines] = useState<
+    Array<{ productId: string; adults: number; children: number }>
+  >([]);
+  const [showOptionalBookingFields, setShowOptionalBookingFields] = useState(false);
+  const [expandedChildLines, setExpandedChildLines] = useState<Record<string, boolean>>({});
   const [bookingDate, setBookingDate] = useState<string>(tomorrowYmd());
   const [bookingTimeSlot, setBookingTimeSlot] = useState<string>('08:00');
-  const [adults, setAdults] = useState<number>(2);
-  const [children, setChildren] = useState<number>(0);
   const [guestName, setGuestName] = useState('');
   const [guestEmail, setGuestEmail] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
@@ -784,69 +790,136 @@ export default function AgentPortal() {
     return items.sort((a, b) => a.name.localeCompare(b.name));
   }, [agentProfile, categoryProducts, legacyTours]);
 
-  // Select first catalog item automatically if none selected
-  useEffect(() => {
-    if (!selectedProductId && catalogRates.length > 0) {
-      setSelectedProductId(catalogRates[0].id);
-    }
-  }, [selectedProductId, catalogRates]);
+  // Multi-product booking line helpers
+  const addBookingProduct = (productId: string) => {
+    setSelectedBookingLines((prev) =>
+      prev.some((l) => l.productId === productId)
+        ? prev
+        : [...prev, { productId, adults: 1, children: 0 }]
+    );
+  };
 
-  const selectedCatalogProduct = useMemo(
-    () => catalogRates.find((c) => c.id === selectedProductId) || null,
-    [catalogRates, selectedProductId]
-  );
+  const updateBookingLine = (
+    productId: string,
+    patch: Partial<{ adults: number; children: number }>
+  ) => {
+    setSelectedBookingLines((prev) =>
+      prev
+        .map((l) => {
+          if (l.productId !== productId) return l;
+          const nextAdults =
+            patch.adults !== undefined ? Math.max(0, Math.min(100, patch.adults)) : l.adults;
+          const nextChildren =
+            patch.children !== undefined ? Math.max(0, Math.min(100, patch.children)) : l.children;
+          return { ...l, adults: nextAdults, children: nextChildren };
+        })
+        .filter((l) => l.adults + l.children > 0)
+    );
+  };
 
-  // Live booking price calculation for Make Booking
+  const removeBookingLine = (productId: string) => {
+    setSelectedBookingLines((prev) => prev.filter((l) => l.productId !== productId));
+    setExpandedChildLines((prev) => {
+      if (!prev[productId]) return prev;
+      const copy = { ...prev };
+      delete copy[productId];
+      return copy;
+    });
+  };
+
+  // Live multi-product booking price calculation
   const bookingCalc = useMemo(() => {
-    if (!selectedCatalogProduct) {
-      return {
-        grossAdult: 0,
-        grossChild: 0,
-        grossTotal: 0,
-        commissionTotal: 0,
-        netPayableTotal: 0,
-        agencyMarginTotal: 0,
-        pricingBasis: agentProfile?.contractMode || 'commission',
-        commissionPct: agentProfile?.commissionRatePct || 0,
-      };
-    }
-    const safeAdults = Math.max(1, adults);
-    const safeChildren = Math.max(0, children);
-    const pubTotal =
-      safeAdults * selectedCatalogProduct.publishedPrice +
-      safeChildren * selectedCatalogProduct.childPublishedPrice;
+    const resolvedLines = selectedBookingLines
+      .map((line) => {
+        const product = catalogRates.find((c) => c.id === line.productId);
+        if (!product) return null;
+        const safeAdults = Math.max(0, line.adults);
+        const safeChildren = Math.max(0, line.children);
+        const linePax = safeAdults + safeChildren;
+        if (linePax <= 0) return null;
+        const pubTotal =
+          safeAdults * product.publishedPrice + safeChildren * product.childPublishedPrice;
 
-    if (selectedCatalogProduct.pricingBasis === 'net_rate') {
-      const netTotal =
-        safeAdults * selectedCatalogProduct.payablePerAdultIDR +
-        safeChildren * selectedCatalogProduct.payablePerChildIDR;
-      return {
-        grossAdult: selectedCatalogProduct.payablePerAdultIDR,
-        grossChild: selectedCatalogProduct.payablePerChildIDR,
-        grossTotal: netTotal,
-        publishedRefTotal: pubTotal,
-        commissionTotal: 0,
-        netPayableTotal: netTotal,
-        agencyMarginTotal: Math.max(0, pubTotal - netTotal),
-        pricingBasis: 'net_rate' as const,
-        commissionPct: 0,
-      };
-    }
+        if (product.pricingBasis === 'net_rate') {
+          const netTotal =
+            safeAdults * product.payablePerAdultIDR + safeChildren * product.payablePerChildIDR;
+          return {
+            product,
+            adults: safeAdults,
+            children: safeChildren,
+            pax: linePax,
+            grossAdult: product.payablePerAdultIDR,
+            grossChild: product.payablePerChildIDR,
+            grossTotal: netTotal,
+            publishedRefTotal: pubTotal,
+            commissionPct: 0,
+            commissionTotal: 0,
+            netPayableTotal: netTotal,
+            agencyMarginTotal: Math.max(0, pubTotal - netTotal),
+            pricingBasis: 'net_rate' as const,
+          };
+        }
 
-    const commTotal = Math.round(pubTotal * (selectedCatalogProduct.commissionPct / 100));
-    const netTotal = Math.max(0, pubTotal - commTotal);
+        const commTotal = Math.round(pubTotal * (product.commissionPct / 100));
+        const netTotal = Math.max(0, pubTotal - commTotal);
+        return {
+          product,
+          adults: safeAdults,
+          children: safeChildren,
+          pax: linePax,
+          grossAdult: product.publishedPrice,
+          grossChild: product.childPublishedPrice,
+          grossTotal: pubTotal,
+          publishedRefTotal: pubTotal,
+          commissionPct: product.commissionPct,
+          commissionTotal: commTotal,
+          netPayableTotal: netTotal,
+          agencyMarginTotal: commTotal,
+          pricingBasis: 'commission' as const,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const totalAdults = resolvedLines.reduce((s, l) => s + l.adults, 0);
+    const totalChildren = resolvedLines.reduce((s, l) => s + l.children, 0);
+    const totalPax = totalAdults + totalChildren;
+    const grossTotal = resolvedLines.reduce((s, l) => s + l.grossTotal, 0);
+    const publishedRefTotal = resolvedLines.reduce((s, l) => s + l.publishedRefTotal, 0);
+    const commissionTotal = resolvedLines.reduce((s, l) => s + l.commissionTotal, 0);
+    const netPayableTotal = resolvedLines.reduce((s, l) => s + l.netPayableTotal, 0);
+    const agencyMarginTotal = resolvedLines.reduce((s, l) => s + l.agencyMarginTotal, 0);
+
+    const allNetRate =
+      resolvedLines.length > 0 && resolvedLines.every((l) => l.pricingBasis === 'net_rate');
+    const pricingBasis: 'net_rate' | 'commission' =
+      resolvedLines.length > 0
+        ? allNetRate
+          ? 'net_rate'
+          : 'commission'
+        : agentProfile?.contractMode || 'commission';
+    const commissionPct =
+      pricingBasis === 'net_rate'
+        ? 0
+        : resolvedLines.length === 1
+        ? resolvedLines[0].commissionPct
+        : publishedRefTotal > 0
+        ? Math.round((commissionTotal / publishedRefTotal) * 100)
+        : agentProfile?.commissionRatePct || 0;
+
     return {
-      grossAdult: selectedCatalogProduct.publishedPrice,
-      grossChild: selectedCatalogProduct.childPublishedPrice,
-      grossTotal: pubTotal,
-      publishedRefTotal: pubTotal,
-      commissionTotal: commTotal,
-      netPayableTotal: netTotal,
-      agencyMarginTotal: commTotal,
-      pricingBasis: 'commission' as const,
-      commissionPct: selectedCatalogProduct.commissionPct,
+      lines: resolvedLines,
+      totalAdults,
+      totalChildren,
+      totalPax,
+      grossTotal,
+      publishedRefTotal,
+      commissionTotal,
+      netPayableTotal,
+      agencyMarginTotal,
+      pricingBasis,
+      commissionPct,
     };
-  }, [selectedCatalogProduct, adults, children, agentProfile]);
+  }, [selectedBookingLines, catalogRates, agentProfile]);
 
   // Financial & Operational KPIs
   const summaryStats = useMemo(() => {
@@ -934,29 +1007,35 @@ export default function AgentPortal() {
     selectTab('payment-form');
   };
 
-  // Helper: Jump to Make Booking pre-selecting a product from Contract Rates
+  // Helper: Jump to Make Booking adding a product from Contract Rates
   const openBookingWithProduct = (productId: string) => {
-    setSelectedProductId(productId);
+    addBookingProduct(productId);
     selectTab('new-booking');
   };
 
   // =========================================================================
-  // HANDLER 1: SUBMIT NEW AGENT BOOKING (LOCKED CONTRACT RATE / COMMISSION)
+  // HANDLER 1: SUBMIT NEW AGENT BOOKING (MULTI-PRODUCT, LOCKED CONTRACT RATE)
   // =========================================================================
   const handleCreateAgentBooking = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!agentProfile || !user || !selectedCatalogProduct) return;
+    if (!agentProfile || !user) return;
     if (agentProfile.status === 'paused') {
       showToast('error', 'Your partner contract is currently paused. Contact Caspla Reservations.');
       return;
     }
-    if (!guestName.trim() || !bookingDate) {
-      showToast('error', 'Please enter guest full name and travel date.');
+    if (bookingCalc.lines.length === 0) {
+      showToast('error', 'Please select at least one product.');
+      return;
+    }
+    if (!guestName.trim()) {
+      showToast('error', 'Please enter guest name.');
       return;
     }
 
-    const totalPax = Math.max(1, adults + children);
-    const isCreditMethod = bookingPaymentChoice.toLowerCase().includes('credit') ||
+    const safeDate = bookingDate || tomorrowYmd();
+    const totalPax = Math.max(1, bookingCalc.totalPax);
+    const isCreditMethod =
+      bookingPaymentChoice.toLowerCase().includes('credit') ||
       bookingPaymentChoice.toLowerCase().includes('invoice');
 
     // Enforce credit limit if configured on agent contract
@@ -976,36 +1055,44 @@ export default function AgentPortal() {
     const nowIso = new Date().toISOString();
 
     try {
-      const bookedItem: BookedLineItem = {
-        id: `line-${selectedCatalogProduct.id}`,
-        itemId: selectedCatalogProduct.id,
+      const bookedItems: BookedLineItem[] = bookingCalc.lines.map((line) => ({
+        id: `line-${line.product.id}`,
+        itemId: line.product.id,
         category:
-          selectedCatalogProduct.categoryKey === 'fnb'
+          line.product.categoryKey === 'fnb'
             ? 'meal'
-            : selectedCatalogProduct.categoryKey === 'watersport' ||
-              selectedCatalogProduct.categoryKey === 'boat'
+            : line.product.categoryKey === 'watersport' || line.product.categoryKey === 'boat'
             ? 'activity'
             : 'tour',
-        title: selectedCatalogProduct.name,
-        packageName: selectedCatalogProduct.name,
-        unitPrice: bookingCalc.grossAdult,
-        quantity: totalPax,
-        adultQty: adults,
-        childQty: children,
-        adultPrice: bookingCalc.grossAdult,
-        childPrice: bookingCalc.grossChild,
-        subtotal: bookingCalc.grossTotal,
-        ...(Array.isArray(selectedCatalogProduct.redeemableItems) &&
-        selectedCatalogProduct.redeemableItems.length > 0
-          ? { redeemableItems: selectedCatalogProduct.redeemableItems }
+        title: line.product.name,
+        packageName: line.product.name,
+        unitPrice: line.grossAdult,
+        quantity: line.pax,
+        adultQty: line.adults,
+        childQty: line.children,
+        adultPrice: line.grossAdult,
+        childPrice: line.grossChild,
+        subtotal: line.grossTotal,
+        ...(Array.isArray(line.product.redeemableItems) && line.product.redeemableItems.length > 0
+          ? { redeemableItems: line.product.redeemableItems }
           : {}),
-      };
+      }));
+
+      const firstLine = bookingCalc.lines[0];
+      const summaryTitle =
+        bookingCalc.lines.length === 1
+          ? firstLine.product.name
+          : `${firstLine.product.name} + ${bookingCalc.lines.length - 1} more`;
+      const summaryPackage =
+        bookingCalc.lines.length === 1
+          ? firstLine.product.name
+          : `${bookingCalc.lines.length} Products`;
 
       const initialPaymentStatus: Booking['paymentStatus'] = isCreditMethod ? 'invoiced' : 'pending';
       const bookingPayload: Omit<Booking, 'id'> = {
-        tourId: selectedCatalogProduct.id,
-        tourTitle: selectedCatalogProduct.name,
-        packageName: selectedCatalogProduct.name,
+        tourId: firstLine.product.id,
+        tourTitle: summaryTitle,
+        packageName: summaryPackage,
         userId: user.uid,
         createdAt: nowIso,
         customerData: {
@@ -1017,13 +1104,13 @@ export default function AgentPortal() {
           pickupAddress: pickupAddress.trim() || '',
           specialRequirements: specialNotes.trim() || '',
         },
-        date: bookingDate,
+        date: safeDate,
         timeSlot: bookingTimeSlot,
         participants: {
-          adults: Math.max(1, adults),
-          children: Math.max(0, children),
+          adults: Math.max(1, bookingCalc.totalAdults),
+          children: Math.max(0, bookingCalc.totalChildren),
         },
-        bookedItems: [bookedItem],
+        bookedItems,
         selectedAddOns: [],
         isWalkIn: false,
         agentId: agentProfile.id,
@@ -1053,8 +1140,8 @@ export default function AgentPortal() {
         nfcBandsRequired: totalPax,
         nfcBandsWritten: 0,
         pricingBreakdown: {
-          adultRate: bookingCalc.grossAdult,
-          childRate: bookingCalc.grossChild,
+          adultRate: firstLine.grossAdult,
+          childRate: firstLine.grossChild,
           packageTotal: bookingCalc.grossTotal,
         },
         bookedBy: {
@@ -1068,6 +1155,8 @@ export default function AgentPortal() {
             timestamp: nowIso,
             type: 'system',
             message: `Booked via Agent Portal by ${agentProfile.companyName} (${
+              bookingCalc.lines.length
+            } product${bookingCalc.lines.length === 1 ? '' : 's'} · ${
               bookingCalc.pricingBasis === 'net_rate'
                 ? `Net Rate Contract · ${formatIDR(bookingCalc.netPayableTotal)}`
                 : `Commission Contract ${bookingCalc.commissionPct}% · Gross ${formatIDR(bookingCalc.grossTotal)} / Net ${formatIDR(bookingCalc.netPayableTotal)}`
@@ -1099,6 +1188,9 @@ export default function AgentPortal() {
         // Invoice preview still builds deterministically from booking fields
       }
 
+      setSelectedBookingLines([]);
+      setExpandedChildLines({});
+      setShowOptionalBookingFields(false);
       setGuestName('');
       setGuestEmail('');
       setGuestPhone('');
@@ -1109,7 +1201,7 @@ export default function AgentPortal() {
 
       showToast(
         'success',
-        `Booking #${docRef.id.slice(-6).toUpperCase()} confirmed (${invNumber}) · Net Payable ${formatIDR(bookingCalc.netPayableTotal)}`
+        `Booking #${docRef.id.slice(-6).toUpperCase()} confirmed (${invNumber}) · ${formatIDR(bookingCalc.netPayableTotal)}`
       );
       selectTab('bookings');
     } catch (err: any) {
@@ -1981,301 +2073,501 @@ export default function AgentPortal() {
           )}
 
           {/* =============================================================== */}
-          {/* TAB 2: MAKE BOOKING (CONTRACT RATE / COMMISSION ENGINE)         */}
+          {/* TAB 2: QUICK MULTI-PRODUCT BOOKING                              */}
           {/* =============================================================== */}
           {activeTab === 'new-booking' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* Left: Product Selection with Live Contract Pricing */}
-              <div className="lg:col-span-7 space-y-4">
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <div className="relative flex-1">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={bookingProductSearch}
-                        onChange={(e) => setBookingProductSearch(e.target.value)}
-                        placeholder="Search packages, boat tickets, tours, watersports..."
-                        className="w-full min-h-[40px] pl-9 pr-3 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                      />
-                    </div>
-                    <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl overflow-x-auto">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
+              {/* Left: Product Picker with inline participant steppers */}
+              <div className="lg:col-span-7 space-y-3">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3 sm:p-3.5 space-y-2.5">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={bookingProductSearch}
+                      onChange={(e) => setBookingProductSearch(e.target.value)}
+                      placeholder="Search product..."
+                      className="w-full min-h-[40px] pl-9 pr-3 text-xs sm:text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl overflow-x-auto">
+                    <button
+                      type="button"
+                      onClick={() => setBookingCategoryFilter('all')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                        bookingCategoryFilter === 'all'
+                          ? 'bg-white text-[#0F172A] shadow-xs'
+                          : 'text-[#64748B] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      All
+                    </button>
+                    {CATEGORY_MODULES.map((m) => (
                       <button
+                        key={m.key}
                         type="button"
-                        onClick={() => setBookingCategoryFilter('all')}
+                        onClick={() => setBookingCategoryFilter(m.key)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                          bookingCategoryFilter === 'all'
+                          bookingCategoryFilter === m.key
                             ? 'bg-white text-[#0F172A] shadow-xs'
                             : 'text-[#64748B] hover:text-[#0F172A]'
                         }`}
                       >
-                        All
+                        {m.label}
                       </button>
-                      {CATEGORY_MODULES.map((m) => (
-                        <button
-                          key={m.key}
-                          type="button"
-                          onClick={() => setBookingCategoryFilter(m.key)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                            bookingCategoryFilter === m.key
-                              ? 'bg-white text-[#0F172A] shadow-xs'
-                              : 'text-[#64748B] hover:text-[#0F172A]'
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
-                    </div>
+                    ))}
                   </div>
                 </div>
 
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl divide-y divide-[#F1F5F9] max-h-[620px] overflow-y-auto">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl divide-y divide-[#F1F5F9] max-h-[540px] overflow-y-auto">
                   {filteredBookingProducts.length === 0 ? (
                     <div className="p-8 text-center text-xs text-[#64748B]">
                       No active products match your search.
                     </div>
                   ) : (
                     filteredBookingProducts.map((item) => {
-                      const isSelected = item.id === selectedProductId;
+                      const line = selectedBookingLines.find((l) => l.productId === item.id);
+                      const isAdded = Boolean(line);
+                      const linePax = line ? line.adults + line.children : 0;
+
                       return (
-                        <button
+                        <div
                           key={item.id}
-                          type="button"
-                          onClick={() => setSelectedProductId(item.id)}
-                          className={`w-full px-5 py-4 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer ${
-                            isSelected ? 'bg-[#F0FDFA]' : 'hover:bg-[#F8FAFC]'
+                          onClick={() => {
+                            if (!isAdded) addBookingProduct(item.id);
+                          }}
+                          className={`px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                            isAdded
+                              ? 'bg-[#F0FDFA]'
+                              : 'hover:bg-[#F8FAFC] cursor-pointer'
                           }`}
                         >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-bold text-[#0F172A] truncate">
-                                {item.name}
-                              </span>
-                              {isSelected && (
-                                <Check className="w-4 h-4 text-[#0F766E] shrink-0" />
-                              )}
+                          <div className="min-w-0">
+                            <div className="text-[13px] sm:text-sm font-semibold text-[#0F172A] truncate">
+                              {item.name}
                             </div>
-                            <div className="text-xs text-[#64748B] tabular-nums">
-                              {CATEGORY_LABELS[item.categoryKey]} · SKU {item.sku} · Published{' '}
-                              {formatIDR(item.publishedPrice)}/{item.unitLabel}
+                            <div className="text-[11px] sm:text-xs text-[#64748B] tabular-nums mt-0.5 truncate">
+                              {CATEGORY_LABELS[item.categoryKey]} ·{' '}
+                              <span className="font-semibold text-[#0F766E]">
+                                {formatIDR(item.payablePerAdultIDR)}
+                              </span>
+                              /{item.unitLabel}
                             </div>
                           </div>
 
-                          <div className="text-right shrink-0 tabular-nums">
-                            <div className="text-sm font-bold text-[#0F766E]">
-                              {formatIDR(item.payablePerAdultIDR)}
+                          {!isAdded ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addBookingProduct(item.id);
+                              }}
+                              className="min-h-[38px] px-3.5 rounded-xl border border-[#99F6E4] bg-white hover:bg-[#F0FDFA] text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add</span>
+                            </button>
+                          ) : (
+                            <div
+                              className="flex items-center gap-1 bg-white border border-[#99F6E4] rounded-xl p-0.5 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                aria-label={`Decrease participants for ${item.name}`}
+                                onClick={() =>
+                                  updateBookingLine(item.id, {
+                                    adults: Math.max(0, (line?.adults || 0) - 1),
+                                  })
+                                }
+                                className="min-w-[34px] min-h-[34px] rounded-lg hover:bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="min-w-[26px] text-center text-xs font-bold text-[#0F172A] tabular-nums">
+                                {linePax}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Increase participants for ${item.name}`}
+                                onClick={() =>
+                                  updateBookingLine(item.id, {
+                                    adults: (line?.adults || 0) + 1,
+                                  })
+                                }
+                                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white flex items-center justify-center cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
                             </div>
-                            <div className="text-[11px] text-[#64748B]">
-                              {item.pricingBasis === 'net_rate'
-                                ? `Net Rate (Save ${formatIDR(item.agencyMarginPerAdultIDR)})`
-                                : `Less ${item.commissionPct}% comm. (${formatIDR(item.commissionAmountIDR)})`}
-                            </div>
-                          </div>
-                        </button>
+                          )}
+                        </div>
                       );
                     })
                   )}
                 </div>
               </div>
 
-              {/* Right: Guest Details & Live Contract Pricing Breakdown */}
+              {/* Right: Selected Products + Guest Name (only required) + Collapsed Optional */}
               <form
+                id="agent-booking-checkout"
                 onSubmit={handleCreateAgentBooking}
-                className="lg:col-span-5 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6 space-y-5"
+                className="lg:col-span-5 bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 space-y-4 lg:sticky lg:top-20"
               >
-                <div className="pb-4 border-b border-[#F1F5F9]">
-                  <div className="text-xs font-semibold text-[#0F766E]">
-                    {bookingCalc.pricingBasis === 'net_rate'
-                      ? 'Contract Net Rate Applied'
-                      : `Contract Commission Applied (${bookingCalc.commissionPct}%)`}
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F1F5F9]">
+                  <div>
+                    <h2 className="text-sm sm:text-base font-bold text-[#0F172A]">
+                      Selected Products ({bookingCalc.lines.length})
+                    </h2>
+                    <div className="text-[11px] text-[#64748B] tabular-nums">
+                      {bookingCalc.totalPax} participant{bookingCalc.totalPax === 1 ? '' : 's'} total
+                    </div>
                   </div>
-                  <h2 className="text-base font-bold text-[#0F172A] mt-0.5">
-                    {selectedCatalogProduct?.name || 'Select a product on the left'}
-                  </h2>
+                  {bookingCalc.lines.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBookingLines([]);
+                        setExpandedChildLines({});
+                      }}
+                      className="text-xs font-semibold text-[#64748B] hover:text-red-600 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
 
-                {/* Date, Slot & Pax */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Travel Date</label>
-                    <input
-                      type="date"
-                      required
-                      min={todayYmd()}
-                      value={bookingDate}
-                      onChange={(e) => setBookingDate(e.target.value)}
-                      className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
-                    />
+                {/* Selected Line Items */}
+                {bookingCalc.lines.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-center text-xs text-[#64748B]">
+                    Tap <span className="font-semibold text-[#0F766E]">+ Add</span> on one or more products to start.
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Time Slot</label>
-                    <select
-                      value={bookingTimeSlot}
-                      onChange={(e) => setBookingTimeSlot(e.target.value)}
-                      className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
-                    >
-                      {TIME_SLOTS.map((t) => (
-                        <option key={t} value={t}>
-                          {t} WITA
-                        </option>
-                      ))}
-                    </select>
+                ) : (
+                  <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-0.5">
+                    {bookingCalc.lines.map((line, idx) => {
+                      const showChild =
+                        Boolean(expandedChildLines[line.product.id]) || line.children > 0;
+                      return (
+                        <div
+                          key={line.product.id}
+                          className="p-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#0F172A] truncate">
+                                {idx + 1}. {line.product.name}
+                              </div>
+                              <div className="text-[11px] text-[#64748B] tabular-nums">
+                                {formatIDR(line.product.payablePerAdultIDR)}/pax
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeBookingLine(line.product.id)}
+                              aria-label={`Remove ${line.product.name}`}
+                              className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-0.5 bg-white border border-[#E2E8F0] rounded-lg p-0.5">
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease adults for ${line.product.name}`}
+                                  onClick={() =>
+                                    updateBookingLine(line.product.id, {
+                                      adults: Math.max(0, line.adults - 1),
+                                    })
+                                  }
+                                  className="min-w-[28px] min-h-[28px] rounded hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="min-w-[22px] text-center text-xs font-bold tabular-nums">
+                                  {line.adults}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Increase adults for ${line.product.name}`}
+                                  onClick={() =>
+                                    updateBookingLine(line.product.id, {
+                                      adults: line.adults + 1,
+                                    })
+                                  }
+                                  className="min-w-[28px] min-h-[28px] rounded hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <span className="text-[11px] text-[#64748B]">
+                                {showChild ? 'Adult' : 'Pax'}
+                              </span>
+                              {!showChild && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedChildLines((prev) => ({
+                                      ...prev,
+                                      [line.product.id]: true,
+                                    }))
+                                  }
+                                  className="text-[11px] font-semibold text-[#0F766E] hover:underline ml-1 cursor-pointer"
+                                >
+                                  + Child
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="text-xs font-bold text-[#0F172A] tabular-nums">
+                              {formatIDR(line.netPayableTotal)}
+                            </div>
+                          </div>
+
+                          {showChild && (
+                            <div className="flex items-center gap-1.5 pt-1 border-t border-[#E2E8F0]">
+                              <div className="flex items-center gap-0.5 bg-white border border-[#E2E8F0] rounded-lg p-0.5">
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease children for ${line.product.name}`}
+                                  onClick={() =>
+                                    updateBookingLine(line.product.id, {
+                                      children: Math.max(0, line.children - 1),
+                                    })
+                                  }
+                                  className="min-w-[28px] min-h-[28px] rounded hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="min-w-[22px] text-center text-xs font-bold tabular-nums">
+                                  {line.children}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Increase children for ${line.product.name}`}
+                                  onClick={() =>
+                                    updateBookingLine(line.product.id, {
+                                      children: line.children + 1,
+                                    })
+                                  }
+                                  className="min-w-[28px] min-h-[28px] rounded hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <span className="text-[11px] text-[#64748B] tabular-nums">
+                                Child ({formatIDR(line.product.payablePerChildIDR)})
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Adults</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={adults}
-                      onChange={(e) => setAdults(Math.max(1, Number(e.target.value) || 1))}
-                      className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Children</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={children}
-                      onChange={(e) => setChildren(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
-                    />
-                  </div>
+                )}
+
+                {/* ONLY Required Field: Guest Name */}
+                <div className="space-y-1.5 pt-2 border-t border-[#F1F5F9]">
+                  <label className="text-xs font-bold text-[#0F172A]">
+                    Guest Name <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={guestName}
+                    onChange={(e) => setGuestName(e.target.value)}
+                    placeholder="Enter lead guest name"
+                    className="w-full min-h-[44px] px-3.5 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                  />
                 </div>
 
-                {/* Guest Info */}
-                <div className="space-y-3 pt-2 border-t border-[#F1F5F9]">
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">
-                      Lead Guest Full Name *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={guestName}
-                      onChange={(e) => setGuestName(e.target.value)}
-                      placeholder="e.g. Sarah Jenkins"
-                      className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-xs font-semibold text-[#475569]">
-                        Guest WhatsApp / Phone
-                      </label>
-                      <input
-                        type="tel"
-                        value={guestPhone}
-                        onChange={(e) => setGuestPhone(e.target.value)}
-                        placeholder="+62 812..."
-                        className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                      />
+                {/* Collapsible Optional Fields */}
+                <div className="border border-[#E2E8F0] rounded-xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalBookingFields((v) => !v)}
+                    aria-expanded={showOptionalBookingFields}
+                    className="w-full px-3.5 py-3 bg-[#F8FAFC] hover:bg-slate-100/80 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#0F172A]">
+                        Optional details
+                      </div>
+                      <div className="text-[11px] text-[#64748B] tabular-nums truncate">
+                        {bookingDate} · {bookingTimeSlot} ·{' '}
+                        {guestPhone || guestEmail || guestCountry
+                          ? 'Contact added'
+                          : 'Phone, email, country, notes'}
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-xs font-semibold text-[#475569]">Guest Email</label>
-                      <input
-                        type="email"
-                        value={guestEmail}
-                        onChange={(e) => setGuestEmail(e.target.value)}
-                        placeholder="guest@email.com"
-                        className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                      />
+                    {showOptionalBookingFields ? (
+                      <ChevronUp className="w-4 h-4 text-[#64748B] shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-[#64748B] shrink-0" />
+                    )}
+                  </button>
+
+                  {showOptionalBookingFields && (
+                    <div className="p-3.5 space-y-3 border-t border-[#E2E8F0] bg-white">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-[#475569]">
+                            Travel Date
+                          </label>
+                          <input
+                            type="date"
+                            min={todayYmd()}
+                            value={bookingDate}
+                            onChange={(e) => setBookingDate(e.target.value)}
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-[#475569]">
+                            Time Slot
+                          </label>
+                          <select
+                            value={bookingTimeSlot}
+                            onChange={(e) => setBookingTimeSlot(e.target.value)}
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                          >
+                            {TIME_SLOTS.map((t) => (
+                              <option key={t} value={t}>
+                                {t} WITA
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-[#475569]">
+                            Phone / WhatsApp
+                          </label>
+                          <input
+                            type="tel"
+                            value={guestPhone}
+                            onChange={(e) => setGuestPhone(e.target.value)}
+                            placeholder="+62 812..."
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-[#475569]">Email</label>
+                          <input
+                            type="email"
+                            value={guestEmail}
+                            onChange={(e) => setGuestEmail(e.target.value)}
+                            placeholder="guest@email.com"
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-[#475569]">
+                            Country
+                          </label>
+                          <input
+                            type="text"
+                            value={guestCountry}
+                            onChange={(e) => setGuestCountry(e.target.value)}
+                            placeholder="e.g. Australia"
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-[#475569]">
+                            Voucher / Ref #
+                          </label>
+                          <input
+                            type="text"
+                            value={agentVoucherRef}
+                            onChange={(e) => setAgentVoucherRef(e.target.value)}
+                            placeholder="Agency ref"
+                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-[#475569]">
+                          Hotel / Pickup
+                        </label>
+                        <input
+                          type="text"
+                          value={pickupAddress}
+                          onChange={(e) => setPickupAddress(e.target.value)}
+                          placeholder="Hotel name & area"
+                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-[#475569]">
+                          Settlement Terms
+                        </label>
+                        <select
+                          value={bookingPaymentChoice}
+                          onChange={(e) => setBookingPaymentChoice(e.target.value)}
+                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none"
+                        >
+                          <option value="Agent Credit Invoice">Agent Credit Invoice (Net Terms)</option>
+                          <option value="Prepaid Bank Transfer">Prepaid Bank Transfer</option>
+                          <option value="Deposit + Balance Invoice">Deposit + Balance Invoice</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-[#475569]">
+                          Notes
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={specialNotes}
+                          onChange={(e) => setSpecialNotes(e.target.value)}
+                          placeholder="Dietary or schedule notes..."
+                          className="w-full p-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none resize-none"
+                        />
+                      </div>
                     </div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-xs font-semibold text-[#475569]">
-                        Your Voucher / Ref #
-                      </label>
-                      <input
-                        type="text"
-                        value={agentVoucherRef}
-                        onChange={(e) => setAgentVoucherRef(e.target.value)}
-                        placeholder="Optional agency ref"
-                        className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-xs font-semibold text-[#475569]">Nationality</label>
-                      <input
-                        type="text"
-                        value={guestCountry}
-                        onChange={(e) => setGuestCountry(e.target.value)}
-                        placeholder="e.g. Australia"
-                        className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">
-                      Hotel / Pickup Address (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={pickupAddress}
-                      onChange={(e) => setPickupAddress(e.target.value)}
-                      placeholder="Hotel name & area (Seminyak, Sanur, Ubud...)"
-                      className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">
-                      Settlement Terms
-                    </label>
-                    <select
-                      value={bookingPaymentChoice}
-                      onChange={(e) => setBookingPaymentChoice(e.target.value)}
-                      className="w-full min-h-[40px] px-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                    >
-                      <option value="Agent Credit Invoice">Agent Credit Invoice (Net Terms)</option>
-                      <option value="Prepaid Bank Transfer">Prepaid Bank Transfer</option>
-                      <option value="Deposit + Balance Invoice">Deposit + Balance Invoice</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#475569]">Special Notes</label>
-                    <textarea
-                      rows={2}
-                      value={specialNotes}
-                      onChange={(e) => setSpecialNotes(e.target.value)}
-                      placeholder="Dietary notes, boat return schedule, etc."
-                      className="w-full p-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none resize-none"
-                    />
-                  </div>
+                  )}
                 </div>
 
                 {/* Live Contract Price Breakdown */}
-                <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2 text-xs tabular-nums">
+                <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-1.5 text-xs tabular-nums">
                   {bookingCalc.pricingBasis === 'net_rate' ? (
                     <>
                       <div className="flex justify-between text-[#64748B]">
-                        <span>Published Reference ({adults + children} pax)</span>
+                        <span>Published Ref ({bookingCalc.totalPax} pax)</span>
                         <span className="line-through">
-                          {formatIDR(bookingCalc.publishedRefTotal || 0)}
+                          {formatIDR(bookingCalc.publishedRefTotal)}
                         </span>
                       </div>
                       <div className="flex justify-between text-[#0F766E] font-medium">
-                        <span>Your Agency Margin (Net Contract)</span>
+                        <span>Agency Margin</span>
                         <span>{formatIDR(bookingCalc.agencyMarginTotal)}</span>
                       </div>
                     </>
                   ) : (
                     <>
                       <div className="flex justify-between text-[#475569]">
-                        <span>Published Gross ({adults + children} pax)</span>
+                        <span>Gross ({bookingCalc.totalPax} pax)</span>
                         <span>{formatIDR(bookingCalc.grossTotal)}</span>
                       </div>
                       <div className="flex justify-between text-[#0F766E] font-medium">
-                        <span>Agent Commission ({bookingCalc.commissionPct}%)</span>
+                        <span>Commission ({bookingCalc.commissionPct}%)</span>
                         <span>- {formatIDR(bookingCalc.commissionTotal)}</span>
                       </div>
                     </>
                   )}
-                  <div className="pt-2 border-t border-[#E2E8F0] flex justify-between items-baseline">
-                    <span className="font-bold text-[#0F172A]">Net Payable to Caspla</span>
-                    <span className="text-lg font-bold text-[#0F172A]">
+                  <div className="pt-1.5 border-t border-[#E2E8F0] flex justify-between items-baseline">
+                    <span className="font-bold text-[#0F172A]">Net Payable</span>
+                    <span className="text-base sm:text-lg font-bold text-[#0F172A]">
                       {formatIDR(bookingCalc.netPayableTotal)}
                     </span>
                   </div>
@@ -2283,44 +2575,73 @@ export default function AgentPortal() {
 
                 <button
                   type="submit"
-                  disabled={submittingBooking || !selectedCatalogProduct}
+                  disabled={submittingBooking || bookingCalc.lines.length === 0}
                   className="w-full min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {submittingBooking ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <>
-                      <span>Confirm Booking &amp; Generate Invoice</span>
+                      <span>
+                        Confirm Booking
+                        {bookingCalc.netPayableTotal > 0
+                          ? ` · ${formatIDR(bookingCalc.netPayableTotal)}`
+                          : ''}
+                      </span>
                       <ArrowRight className="w-4 h-4" />
                     </>
                   )}
                 </button>
               </form>
+
+              {/* Mobile quick-jump strip when products are selected */}
+              {bookingCalc.lines.length > 0 && (
+                <div className="lg:hidden fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] inset-x-3.5 z-30">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      document
+                        .getElementById('agent-booking-checkout')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                    className="w-full min-h-[46px] px-4 rounded-xl bg-[#0F172A] text-white shadow-lg flex items-center justify-between gap-3 text-xs font-semibold cursor-pointer tabular-nums"
+                  >
+                    <span>
+                      {bookingCalc.lines.length} item{bookingCalc.lines.length === 1 ? '' : 's'} ·{' '}
+                      {bookingCalc.totalPax} pax
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-[#5EEAD4]">
+                      <span>{formatIDR(bookingCalc.netPayableTotal)}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
           {/* =============================================================== */}
-          {/* TAB 3: BOOKINGS TRACKER                                         */}
+          {/* TAB 3: BOOKINGS TRACKER (COMPACT VIEW)                          */}
           {/* =============================================================== */}
           {activeTab === 'bookings' && (
-            <div className="space-y-4">
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-3 sm:space-y-4">
+              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="relative flex-1 max-w-md">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={bookingSearch}
                     onChange={(e) => setBookingSearch(e.target.value)}
-                    placeholder="Search guest, #booking code, invoice #, or voucher ref..."
-                    className="w-full min-h-[40px] pl-9 pr-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                    placeholder="Search guest or #code..."
+                    className="w-full min-h-[38px] pl-9 pr-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
                   />
                 </div>
-                <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl">
+                <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl overflow-x-auto">
                   {(
                     [
                       { id: 'all', label: 'All' },
                       { id: 'active', label: 'Upcoming' },
-                      { id: 'completed', label: 'Completed' },
+                      { id: 'completed', label: 'Done' },
                       { id: 'cancelled', label: 'Cancelled' },
                     ] as const
                   ).map((f) => (
@@ -2342,19 +2663,18 @@ export default function AgentPortal() {
 
               <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
                 {filteredBookings.length === 0 ? (
-                  <div className="p-10 text-center text-sm text-[#64748B]">
-                    No bookings found for this filter.
+                  <div className="p-8 text-center text-xs sm:text-sm text-[#64748B]">
+                    No bookings found.
                   </div>
                 ) : (
                   <div className="divide-y divide-[#F1F5F9]">
-                    {/* Clean Header Row (Desktop) */}
-                    <div className="hidden md:grid md:grid-cols-12 gap-3 px-5 py-3 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                      <div className="col-span-2">Booking / Date</div>
-                      <div className="col-span-3">Guest &amp; Product</div>
-                      <div className="col-span-2">Band / Ops Status</div>
-                      <div className="col-span-2 text-right">Net Payable</div>
-                      <div className="col-span-1">Payment</div>
-                      <div className="col-span-2 text-right">Actions</div>
+                    {/* Compact Desktop Header Row */}
+                    <div className="hidden md:grid md:grid-cols-12 gap-3 px-4 py-2.5 bg-[#F8FAFC] text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                      <div className="col-span-2">Date / Code</div>
+                      <div className="col-span-3">Guest</div>
+                      <div className="col-span-4">Product</div>
+                      <div className="col-span-2 text-right">Total</div>
+                      <div className="col-span-1 text-right">Inv</div>
                     </div>
 
                     {filteredBookings.map((b) => {
@@ -2363,88 +2683,85 @@ export default function AgentPortal() {
                       const pax =
                         Number(b.participants?.adults || 0) +
                         Number(b.participants?.children || 0);
-                      const linkedBands = bandsByBookingId[b.id] || [];
-                      const writtenCount = Math.max(
-                        Number(b.nfcBandsWritten || 0),
-                        linkedBands.length
-                      );
-                      const redeemedCount = linkedBands.filter(
-                        (w) =>
-                          Array.isArray((w as any).entitlements) &&
-                          (w as any).entitlements.some((e: any) => e.redeemed)
-                      ).length;
+                      const itemsCount = Array.isArray(b.bookedItems) ? b.bookedItems.length : 0;
+                      const productLabel =
+                        b.tourTitle ||
+                        (itemsCount > 1
+                          ? `${b.bookedItems[0]?.title || b.packageName} + ${itemsCount - 1}`
+                          : b.packageName);
 
                       return (
                         <div
                           key={b.id}
-                          className="px-5 py-3.5 hover:bg-[#F8FAFC] grid grid-cols-1 md:grid-cols-12 gap-3 items-center transition-colors"
+                          onClick={() => setDetailBooking(b)}
+                          className="px-3.5 sm:px-4 py-2.5 hover:bg-[#F8FAFC] active:bg-slate-50 cursor-pointer transition-colors"
                         >
-                          <div className="md:col-span-2 tabular-nums">
-                            <div className="text-xs font-bold text-[#0F172A]">
-                              #{b.id.slice(-6).toUpperCase()}
+                          {/* Compact Mobile 2-Line Row */}
+                          <div className="md:hidden space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[13px] font-semibold text-[#0F172A] truncate">
+                                {b.customerData?.fullName || 'Guest'}
+                              </span>
+                              <span className="text-[13px] font-bold text-[#0F172A] tabular-nums shrink-0">
+                                {formatIDR(inv.billableTotal)}
+                              </span>
                             </div>
-                            <div className="text-xs text-[#64748B]">
-                              {b.date || '—'} {b.timeSlot ? `· ${b.timeSlot}` : ''}
-                            </div>
-                          </div>
-
-                          <div className="md:col-span-3 min-w-0">
-                            <div className="text-sm font-semibold text-[#0F172A] truncate">
-                              {b.customerData?.fullName || 'Guest'}
-                            </div>
-                            <div className="text-xs text-[#64748B] truncate">
-                              {b.tourTitle || b.packageName} · {pax} Pax
-                              {b.agentBookingId ? ` · Ref ${b.agentBookingId}` : ''}
-                            </div>
-                          </div>
-
-                          <div className="md:col-span-2 text-xs tabular-nums">
-                            <div className="font-semibold text-[#0F172A] capitalize">
-                              {b.status || 'confirmed'}
-                            </div>
-                            <div className="text-[#64748B]">
-                              {writtenCount > 0
-                                ? `Bands ${writtenCount}/${pax}${
-                                    redeemedCount > 0 ? ` · ${redeemedCount} redeemed` : ''
-                                  }`
-                                : 'Awaiting check-in'}
+                            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                              <span className="text-[#64748B] truncate">
+                                {b.date || '—'} · {productLabel} · {pax}p
+                              </span>
+                              <span className={`font-semibold shrink-0 ${payMeta.textClass}`}>
+                                {payMeta.shortLabel}
+                              </span>
                             </div>
                           </div>
 
-                          <div className="md:col-span-2 md:text-right tabular-nums">
-                            <div className="text-sm font-bold text-[#0F172A]">
-                              {formatIDR(inv.billableTotal)}
+                          {/* Compact Desktop Single-Row */}
+                          <div className="hidden md:grid md:grid-cols-12 gap-3 items-center">
+                            <div className="col-span-2 tabular-nums leading-tight">
+                              <div className="text-xs font-semibold text-[#0F172A]">
+                                {b.date || '—'}
+                              </div>
+                              <div className="text-[11px] text-[#64748B]">
+                                #{b.id.slice(-6).toUpperCase()}
+                              </div>
                             </div>
-                            <div className="text-[11px] text-[#64748B]">
-                              {b.agentContractMode === 'net_rate'
-                                ? 'Net Rate'
-                                : inv.comm > 0
-                                ? `Comm. ${formatIDR(inv.comm)}`
-                                : 'Published'}
+
+                            <div className="col-span-3 min-w-0">
+                              <div className="text-xs font-semibold text-[#0F172A] truncate">
+                                {b.customerData?.fullName || 'Guest'}
+                              </div>
                             </div>
-                          </div>
 
-                          <div className="md:col-span-1">
-                            <span className={`text-xs font-semibold ${payMeta.textClass}`}>
-                              {payMeta.shortLabel}
-                            </span>
-                          </div>
+                            <div className="col-span-4 min-w-0">
+                              <div className="text-xs text-[#475569] truncate tabular-nums">
+                                {productLabel} · {pax} pax
+                              </div>
+                            </div>
 
-                          <div className="md:col-span-2 flex items-center md:justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setDetailBooking(b)}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F172A] cursor-pointer"
-                            >
-                              Details
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setInvoiceModalBooking(b)}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-semibold text-[#0F766E] cursor-pointer"
-                            >
-                              Invoice
-                            </button>
+                            <div className="col-span-2 text-right tabular-nums leading-tight">
+                              <div className="text-xs font-bold text-[#0F172A]">
+                                {formatIDR(inv.billableTotal)}
+                              </div>
+                              <div className={`text-[10px] font-semibold ${payMeta.textClass}`}>
+                                {payMeta.shortLabel}
+                              </div>
+                            </div>
+
+                            <div className="col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                aria-label={`View invoice for ${b.customerData?.fullName || 'Guest'}`}
+                                title="View Invoice"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setInvoiceModalBooking(b);
+                                }}
+                                className="min-w-[32px] min-h-[32px] rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#F0FDFA] hover:border-[#99F6E4] text-[#0F766E] flex items-center justify-center cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         </div>
                       );
@@ -3586,6 +3903,34 @@ export default function AgentPortal() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Itemized Products Breakdown */}
+                  {Array.isArray(detailBooking.bookedItems) && detailBooking.bookedItems.length > 0 && (
+                    <div className="rounded-xl border border-[#E2E8F0] divide-y divide-[#F1F5F9] overflow-hidden text-xs tabular-nums">
+                      <div className="px-3.5 py-2 bg-[#F8FAFC] text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                        Booked Products ({detailBooking.bookedItems.length})
+                      </div>
+                      {detailBooking.bookedItems.map((line, i) => (
+                        <div
+                          key={line.id || `${line.itemId}-${i}`}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#0F172A] truncate">
+                              {line.title || line.packageName}
+                            </div>
+                            <div className="text-[11px] text-[#64748B]">
+                              {line.adultQty || 0} adult
+                              {line.childQty ? `, ${line.childQty} child` : ''}
+                            </div>
+                          </div>
+                          <div className="font-bold text-[#0F172A] shrink-0">
+                            {formatIDR(line.subtotal || 0)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Contract Pricing & Payment Summary */}
                   <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2 text-xs tabular-nums">
