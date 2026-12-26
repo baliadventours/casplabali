@@ -276,9 +276,6 @@ export async function confirmD1PasswordReset(
   return { user };
 }
 
-// Keep legacy export name alias so any cached imports remain compatible
-export const confirmConvexPasswordReset = confirmD1PasswordReset;
-
 export async function updateProfile(
   user: User,
   updates: { displayName?: string | null; photoURL?: string | null }

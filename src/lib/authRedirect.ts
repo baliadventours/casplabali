@@ -94,10 +94,8 @@ export function formatAuthErrorMessage(err: any): string {
     return 'Signed in, but profile access is restricted. Please ask a Manager or Superadmin to verify your role.';
   }
 
-  const cleanedConvex = rawMessage
-    .replace(/\[CONVEX[^\]]*\]\s*/gi, '')
+  const cleanedMessage = rawMessage
     .replace(/\[Request ID:[^\]]*\]\s*/gi, '')
-    .replace(/Uncaught ConvexError:\s*/gi, '')
     .replace(/Uncaught Error:\s*/gi, '')
     .replace(/Server Error\s*/gi, '')
     .replace(/Called by client\s*/gi, '')
@@ -106,11 +104,11 @@ export function formatAuthErrorMessage(err: any): string {
     .replace(/\s*\(auth\/[^)]+\)\.?/i, '')
     .trim();
 
-  if (!cleanedConvex) {
+  if (!cleanedMessage) {
     return 'Sign-in could not be completed. If this is a new account, click "Sign up" first or double-check your email and password.';
   }
 
-  return cleanedConvex;
+  return cleanedMessage;
 }
 
 /**

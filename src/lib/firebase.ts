@@ -78,10 +78,6 @@ try {
 export const db = firestoreDb;
 export const auth = getAuth(app);
 
-export function bindConvexAuthToken() {
-  // Sessions authenticate automatically via server-issued HttpOnly cookies & in-memory tokens.
-}
-
 /**
  * Provisions a real email/password user inside Cloudflare D1 Auth (`auth_accounts` + `users`)
  * so the active Superadmin session is never interrupted and no double signup is required.
@@ -129,7 +125,7 @@ export async function provisionAuthUserBySuperadmin(params: {
 }
 
 /**
- * Triggers branded password reset email via Convex Auth + Worker HTTP Email delivery.
+ * Triggers branded password reset email via Worker HTTP Email delivery.
  */
 export async function sendUserPasswordReset(email: string): Promise<void> {
   const cleanEmail = email.trim();

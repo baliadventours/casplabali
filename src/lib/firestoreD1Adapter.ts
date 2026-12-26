@@ -242,10 +242,7 @@ function rehydrateFromD1(val: any): any {
   if (val === null || val === undefined) return val;
   if (Array.isArray(val)) return val.map(rehydrateFromD1);
   if (typeof val === 'object') {
-    if (
-      (val.__d1Type === 'Timestamp' || val.__convexType === 'Timestamp') &&
-      typeof val.seconds === 'number'
-    ) {
+    if (val.__d1Type === 'Timestamp' && typeof val.seconds === 'number') {
       return new Timestamp(val.seconds, val.nanoseconds || 0);
     }
     const out: Record<string, any> = {};

@@ -62,7 +62,7 @@ Sistem ini dirancang dengan bahasa dan alur kerja yang sederhana agar langsung m
 ### 6. Modul Pendukung (*Overview, Hak Akses & Cloud PWA*)
 - **Executive Overview:** Layar ringkasan performa harian & bulanan bagi pemilik/manajemen untuk memantau omzet, jumlah tamu, dan transaksi aktif secara *real-time*.
 - **User & Role Management (10 Peran):** Pembagian akses yang jelas dan aman sesuai tugas masing-masing staf (**Super Admin, Manager, Reservation, Boat, Watersport, F&B, Tour, Accounting, Counter, Agent**, serta portal **Customer**), lengkap dengan audit log aktivitas.
-- **Berbasis Cloud & PWA:** Data tersimpan aman di database cloud *real-time* (Convex) dan aplikasi dapat dibuka lancar dari komputer kantor, tablet kasir, maupun smartphone petugas lapangan.
+- **Berbasis Cloud & PWA:** Data tersimpan aman di database cloud *real-time* (Cloudflare D1 / Firestore) dan aplikasi dapat dibuka lancar dari komputer kantor, tablet kasir, maupun smartphone petugas lapangan.
 
 ---
 
