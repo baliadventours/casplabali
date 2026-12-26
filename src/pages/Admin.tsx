@@ -5377,6 +5377,7 @@ export default function Admin() {
 
   const [tours, setTours] = useState<Tour[]>([]);
   const [inquiries, setInquiries] = useState<Inquiry[]>([]);
+  const [pendingAgentPaymentsCount, setPendingAgentPaymentsCount] = useState<number>(0);
   const [categories, setCategories] = useState<Category[]>([]);
   const [tourTypes, setTourTypes] = useState<TourType[]>([]);
   const [locations, setLocations] = useState<LocationMeta[]>([]);
@@ -5854,6 +5855,27 @@ export default function Admin() {
       cacheActiveWristbands(wristbands);
     }
   }, [wristbands]);
+
+  // Live pending badge count for agent-submitted payment confirmations
+  useEffect(() => {
+    if (!canAccessMenu('agent-payments', effectiveRole, currentUserProfile?.email)) {
+      setPendingAgentPaymentsCount(0);
+      return;
+    }
+    const qSubs = query(collection(db, 'agent_payment_submissions'), limit(250));
+    const unsub = onSnapshot(
+      qSubs,
+      (snap) => {
+        const count = snap.docs.filter((d) => {
+          const s = String((d.data() as any)?.status || '').toLowerCase();
+          return !s || s === 'pending' || s === 'pending_verification';
+        }).length;
+        setPendingAgentPaymentsCount(count);
+      },
+      () => setPendingAgentPaymentsCount(0)
+    );
+    return () => unsub();
+  }, [effectiveRole, currentUserProfile?.email]);
 
   const [rbacVersion, setRbacVersion] = useState(0);
 
@@ -9532,6 +9554,7 @@ export default function Admin() {
         pendingApprovalsCount={pendingDeleteRequests.length}
         newInquiriesCount={inquiries.filter((i) => i.status === 'new').length}
         pendingBookingsCount={bookings.filter((b) => b.status === 'pending').length}
+        pendingAgentPaymentsCount={pendingAgentPaymentsCount}
         availableRoleViews={canSwitchRoleView ? availableRoleViews : undefined}
         onSelectRoleView={
           canSwitchRoleView

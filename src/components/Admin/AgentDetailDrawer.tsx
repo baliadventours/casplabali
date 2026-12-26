@@ -847,7 +847,10 @@ export default function AgentDetailDrawer({
   }, [agentPaymentSubs, agent]);
 
   const pendingPaymentSubCount = useMemo(
-    () => matchedPaymentSubmissions.filter((s) => s.status === 'pending').length,
+    () =>
+      matchedPaymentSubmissions.filter(
+        (s) => s.status === 'pending' || s.status === 'pending_verification'
+      ).length,
     [matchedPaymentSubmissions]
   );
 
@@ -872,7 +875,11 @@ export default function AgentDetailDrawer({
         await recordBookingInvoicePayment(b, {
           amountIDR: applyAmt,
           paymentMethod: sub.paymentMethod || 'Bank Transfer',
-          reference: sub.referenceNumber || `AGT-${agent?.code || 'PAY'}`,
+          reference:
+            sub.transferReference ||
+            sub.referenceCode ||
+            sub.referenceNumber ||
+            `AGT-${agent?.code || 'PAY'}`,
         });
         remaining -= applyAmt;
         recordedCount += 1;
@@ -1605,9 +1612,19 @@ export default function AgentDetailDrawer({
                   </div>
                   <div className="space-y-2">
                     {matchedPaymentSubmissions.slice(0, 8).map((sub) => {
-                      const isPending = sub.status === 'pending';
+                      const isPending =
+                        !sub.status ||
+                        sub.status === 'pending' ||
+                        sub.status === 'pending_verification';
                       const isBusy = submissionBusyId === sub.id;
                       const invNums: string[] = Array.isArray(sub.invoiceNumbers) ? sub.invoiceNumbers : [];
+                      const refDisplay =
+                        sub.transferReference || sub.referenceCode || sub.referenceNumber || 'No ref';
+                      const dateDisplay =
+                        sub.transferDate || sub.paymentDate || String(sub.createdAt || '').slice(0, 10);
+                      const senderDisplay =
+                        sub.senderAccountName || sub.senderName || '';
+                      const proofLink = sub.proofUrl || sub.receiptUrl || '';
                       return (
                         <div
                           key={sub.id}
@@ -1621,7 +1638,7 @@ export default function AgentDetailDrawer({
                               <span className="text-slate-400">·</span>
                               <span className="font-semibold text-slate-700">{sub.paymentMethod || 'Bank Transfer'}</span>
                               <span className="text-slate-400">·</span>
-                              <span className="font-mono text-slate-600">{sub.referenceNumber || 'No ref'}</span>
+                              <span className="font-mono text-slate-600">{refDisplay}</span>
                               <span
                                 className={cn(
                                   'text-[11px] font-bold uppercase tracking-wide',
@@ -1632,20 +1649,26 @@ export default function AgentDetailDrawer({
                                       : 'text-amber-700'
                                 )}
                               >
-                                {sub.status || 'pending'}
+                                {sub.status === 'verified'
+                                  ? 'Verified'
+                                  : sub.status === 'rejected'
+                                    ? 'Rejected'
+                                    : 'Pending Verification'}
                               </span>
                             </div>
                             <p className="text-[11px] text-slate-500">
-                              Date: {sub.paymentDate || String(sub.createdAt || '').slice(0, 10)}
-                              {sub.senderName ? ` · Sender: ${sub.senderName}` : ''}
+                              Date: {dateDisplay}
+                              {senderDisplay
+                                ? ` · Sender: ${senderDisplay}${sub.senderBank ? ` (${sub.senderBank})` : ''}`
+                                : ''}
                               {invNums.length > 0 ? ` · Invoices: ${invNums.join(', ')}` : ''}
                             </p>
                             {sub.notes && (
                               <p className="text-[11px] text-slate-600 italic">{sub.notes}</p>
                             )}
-                            {sub.receiptUrl && (
+                            {proofLink && (
                               <a
-                                href={sub.receiptUrl}
+                                href={proofLink}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-block text-[11px] font-semibold text-[#0F766E] hover:underline"

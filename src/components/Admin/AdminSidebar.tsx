@@ -88,6 +88,7 @@ interface AdminSidebarProps {
   userEmail?: string | null;
   userPhotoUrl?: string | null;
   pendingBookingsCount?: number;
+  pendingAgentPaymentsCount?: number;
   pendingApprovalsCount?: number;
   newInquiriesCount?: number;
 }
@@ -129,6 +130,7 @@ export default function AdminSidebar({
   userEmail,
   userPhotoUrl,
   pendingBookingsCount = 0,
+  pendingAgentPaymentsCount = 0,
 }: AdminSidebarProps) {
   const resolvedRealRole: NormalizedRole =
     propRealRole || normalizeRole(userRole, userEmail);
@@ -220,6 +222,7 @@ export default function AdminSidebar({
         id: 'agent-payments',
         label: 'Agent Payments',
         icon: WalletCards,
+        count: pendingAgentPaymentsCount > 0 ? pendingAgentPaymentsCount : undefined,
         matchIds: ['agent-payments'],
       });
     }
@@ -391,7 +394,7 @@ export default function AdminSidebar({
       userManagementItems,
       settingItem,
     };
-  }, [resolvedEffectiveRole, emailForRoleCheck, pendingBookingsCount]);
+  }, [resolvedEffectiveRole, emailForRoleCheck, pendingBookingsCount, pendingAgentPaymentsCount]);
 
   const isNavItemActive = (item: FlatNavItem): boolean => {
     if (activeMenu === item.id) return true;

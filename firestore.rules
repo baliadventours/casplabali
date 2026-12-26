@@ -616,7 +616,7 @@ service cloud.firestore {
       allow create: if isStaff() || (
         isAgent() &&
         incoming().submittedByUid == request.auth.uid &&
-        incoming().status == 'pending' &&
+        incoming().status in ['pending', 'pending_verification'] &&
         incoming().amountIDR is number && incoming().amountIDR > 0
       );
       allow update: if isAccountingOrAbove();
