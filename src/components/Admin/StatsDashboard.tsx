@@ -206,7 +206,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
     });
 
     const total = Object.values(channels).reduce((a, b) => a + b, 0) || 1;
-    const colors = ['#0F766E', '#D97706', '#0F172A', '#64748B', '#115E59', '#94A3B8'];
+    const colors = ['#008C76', '#00A88F', '#181816', '#6E6C64', '#00705E', '#929086'];
 
     return Object.entries(channels)
       .map(([name, value], index) => ({
@@ -305,8 +305,8 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
                       <stop offset="95%" stopColor="#0F766E" stopOpacity={0} />
                     </linearGradient>
                     <linearGradient id="colorCount" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#D97706" stopOpacity={0.14} />
-                      <stop offset="95%" stopColor="#D97706" stopOpacity={0} />
+                      <stop offset="5%" stopColor="#00A88F" stopOpacity={0.14} />
+                      <stop offset="95%" stopColor="#00A88F" stopOpacity={0} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="#EEF2F6" vertical={false} />
@@ -350,7 +350,7 @@ const StatsDashboard = ({ bookings, tours, users, inquiries = [], role }: StatsD
                     type="monotone"
                     dataKey="bookings"
                     name="Bookings"
-                    stroke="#D97706"
+                    stroke="#00A88F"
                     strokeWidth={2}
                     fillOpacity={1}
                     fill="url(#colorCount)"

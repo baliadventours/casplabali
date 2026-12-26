@@ -1,11 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import {
-  GoogleAuthProvider,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-} from 'firebase/auth';
+import { signOut } from 'firebase/auth';
 import {
   collection,
   limit,
@@ -15,17 +10,12 @@ import {
 } from 'firebase/firestore';
 import {
   BarChart3,
-  Chrome,
   Compass,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   History,
   LayoutDashboard,
   Loader2,
-  Lock,
   LogOut,
-  Mail,
   Maximize2,
   Menu,
   Minimize2,
@@ -39,7 +29,6 @@ import {
 } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { useAuth } from '../lib/AuthContext';
-import { useSettings } from '../lib/SettingsContext';
 import { Booking } from '../types';
 import {
   getRoleDisplayLabel,
@@ -50,9 +39,7 @@ import {
 } from '../lib/rbac';
 import {
   canUseRedeemPosPwa,
-  formatAuthErrorMessage,
   resolveRoleDestination,
-  syncSignedInUserProfile,
 } from '../lib/authRedirect';
 import { StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
 import { PWAInstallButton } from '../components/PWAInstallButton';
@@ -146,16 +133,9 @@ function getStationMetaForRole(role: NormalizedRole) {
 
 export default function MobileBandReader() {
   const { user, profile, loading } = useAuth();
-  const { settings } = useSettings();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Auth form state
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
   const [redirectingNotice, setRedirectingNotice] = useState<string | null>(null);
 
   // URL-synced role (for Admin/Manager switcher) & tab
@@ -249,9 +229,21 @@ export default function MobileBandReader() {
     };
   }, [activeStationMeta.label]);
 
-  // Redirect non-station accounts to their workspace
+  // Redirect unauthenticated users to the unified /login page and non-station accounts to their workspace
   useEffect(() => {
-    if (loading || !user || authBusy) return;
+    if (loading) return;
+    if (!user) {
+      navigate('/login', {
+        replace: true,
+        state: {
+          from: {
+            pathname: '/redeem',
+            search: window.location.search,
+          },
+        },
+      });
+      return;
+    }
     if (isStationAuthorized) {
       setRedirectingNotice(null);
       return;
@@ -267,7 +259,7 @@ export default function MobileBandReader() {
       navigate(dest, { replace: true });
     }, 600);
     return () => clearTimeout(timer);
-  }, [loading, user, profile, isStationAuthorized, authBusy, navigate]);
+  }, [loading, user, profile, isStationAuthorized, navigate]);
 
   // Enforce role-safe tab
   useEffect(() => {
@@ -382,163 +374,30 @@ export default function MobileBandReader() {
     setTimeout(() => setShareToast(null), 2600);
   };
 
-  const finishRedeemAuth = async (params: {
-    uid: string;
-    email?: string | null;
-    displayName?: string | null;
-    photoURL?: string | null;
-  }) => {
-    const synced = await syncSignedInUserProfile(params);
-    const dest = resolveRoleDestination({
-      role: synced.role,
-      email: params.email,
-      origin: 'redeem',
-    });
-    if (!canUseRedeemPosPwa(synced.role, params.email)) {
-      const roleLabel = getRoleDisplayLabel(synced.role, params.email);
-      setRedirectingNotice(`Signed in as ${roleLabel}. Redirecting...`);
-      navigate(dest, { replace: true });
-    }
-  };
-
-  const handleEmailSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      await finishRedeemAuth({
-        uid: cred.user.uid,
-        email: cred.user.email,
-        displayName: cred.user.displayName,
-        photoURL: cred.user.photoURL,
-      });
-    } catch (err: any) {
-      setAuthError(formatAuthErrorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const cred = await signInWithPopup(auth, provider);
-      await finishRedeemAuth({
-        uid: cred.user.uid,
-        email: cred.user.email,
-        displayName: cred.user.displayName,
-        photoURL: cred.user.photoURL,
-      });
-    } catch (err: any) {
-      setAuthError(formatAuthErrorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
   const handleSignOut = async () => {
     setShowMenuDrawer(false);
     setRedirectingNotice(null);
     await signOut(auth);
+    navigate('/login', { replace: true });
   };
 
-  // Loading / Redirecting State
-  if (loading || redirectingNotice) {
+  // Loading / Redirecting State (unauthenticated users redirect to unified /login)
+  if (loading || !user || redirectingNotice || !isStationAuthorized) {
     return (
-      <div className="min-h-screen bg-[#F7F6F2] flex items-center justify-center p-6">
-        <div className="bg-white rounded-2xl border border-[#EBE9E2] p-8 max-w-sm w-full text-center space-y-3">
-          <Loader2 className="w-7 h-7 animate-spin text-[#0F766E] mx-auto" />
-          <p className="text-sm font-semibold text-slate-800">
-            {redirectingNotice || 'Loading station...'}
+      <div className="min-h-screen bg-[#F4F3EE] flex items-center justify-center p-6">
+        <div className="bg-white rounded-[24px] border border-[#E9E7E0] p-8 max-w-sm w-full text-center space-y-3 shadow-[0_8px_28px_rgba(24,24,22,0.06)]">
+          <Loader2 className="w-7 h-7 animate-spin text-[#00A88F] mx-auto" />
+          <p className="text-sm font-extrabold text-[#181816]">
+            {redirectingNotice || (!user && !loading ? 'Redirecting to sign in...' : 'Loading station...')}
           </p>
-        </div>
-      </div>
-    );
-  }
-
-  // Staff Sign-In Screen
-  if (!user || !isStationAuthorized) {
-    return (
-      <div className="min-h-screen bg-[#F7F6F2] flex items-center justify-center p-4">
-        <div className="w-full max-w-sm bg-white border border-[#EBE9E2] rounded-3xl p-7 shadow-xs space-y-5">
-          <div className="text-center space-y-1.5">
-            <div className="w-12 h-12 rounded-2xl bg-[#0F766E] text-white flex items-center justify-center mx-auto">
-              <Lock className="w-5 h-5" />
-            </div>
-            <h1 className="text-lg font-bold text-slate-900">
-              {settings?.siteName || 'Caspla Bali'} · Staff Station
-            </h1>
-            <p className="text-xs text-slate-500">
-              Sign in with your role account (Boat, Watersport, F&amp;B, Tour, or Counter).
-            </p>
-          </div>
-
-          {authError && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
-              {authError}
-            </div>
-          )}
-
-          <form onSubmit={handleEmailSignIn} className="space-y-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Email</label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="staff@casplabali.com"
-                  className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Password</label>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full pl-3 pr-10 py-2.5 text-sm border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0F766E]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((s) => !s)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  aria-label="Toggle password visibility"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={authBusy}
-              className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold transition-colors cursor-pointer disabled:opacity-50"
+          {!loading && !user && (
+            <Link
+              to="/login"
+              className="inline-flex items-center justify-center px-4 py-2 rounded-full bg-[#181816] text-white text-xs font-bold"
             >
-              {authBusy ? 'Signing in...' : 'Sign In'}
-            </button>
-          </form>
-
-          <button
-            type="button"
-            disabled={authBusy}
-            onClick={handleGoogleSignIn}
-            className="w-full py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <Chrome className="w-4 h-4 text-[#0F766E]" />
-            <span>Continue with Google</span>
-          </button>
+              Go to Sign In
+            </Link>
+          )}
         </div>
       </div>
     );
@@ -554,24 +413,27 @@ export default function MobileBandReader() {
   const ActiveRoleIcon = activeStationMeta.icon;
 
   return (
-    <div className="h-screen flex flex-col overflow-hidden bg-[#F8FAFC] text-slate-900">
-      {/* Compact Brand Header */}
-      <header className="shrink-0 z-30 bg-[#0F766E] text-white px-3.5 sm:px-4 h-12 flex items-center justify-between gap-2 shadow-xs">
-        <div className="min-w-0 flex items-center gap-2">
-          <ActiveRoleIcon className="w-4 h-4 text-teal-100 shrink-0" />
-          <div className="text-sm font-bold leading-tight truncate">
-            {activeStationMeta.label} · {activeStationMeta.subtitle}
+    <div className="h-screen flex flex-col overflow-hidden bg-[#F4F3EE] text-[#181816]">
+      {/* Warm-Stone Brand Header */}
+      <header className="shrink-0 z-30 bg-[#F4F3EE]/95 backdrop-blur-md border-b border-[#E9E7E0] text-[#181816] px-3.5 sm:px-4 h-14 flex items-center justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-full bg-[#E6F7F4] border border-[#A8E4DA] flex items-center justify-center shrink-0">
+            <ActiveRoleIcon className="w-4 h-4 text-[#008C76]" />
           </div>
-          {!isAdminAccount && profile?.displayName && (
-            <span className="hidden md:inline text-[11px] text-teal-100/90 leading-tight truncate">
-              · {profile.displayName}
-            </span>
-          )}
+          <div className="min-w-0">
+            <div className="text-[16px] font-extrabold leading-tight tracking-tight truncate">
+              {activeStationMeta.label}
+            </div>
+            <div className="text-[11px] font-semibold text-[#6E6C64] leading-tight truncate">
+              {activeStationMeta.subtitle}
+              {!isAdminAccount && profile?.displayName ? ` · ${profile.displayName}` : ''}
+            </div>
+          </div>
         </div>
 
         {/* Desktop 5-Role Station Switcher (Admin / Manager only) */}
         {isAdminAccount && (
-          <div className="hidden lg:flex items-center gap-1 bg-white/10 p-0.5 rounded-xl shrink-0">
+          <div className="hidden lg:flex items-center gap-1 bg-white border border-[#E9E7E0] p-1 rounded-full shrink-0">
             {ADMIN_ROLE_STATIONS.map((st) => {
               const Icon = st.icon;
               const isSelected = adminRoleSlug === st.slug;
@@ -580,10 +442,10 @@ export default function MobileBandReader() {
                   key={st.slug}
                   type="button"
                   onClick={() => handleAdminSwitchRole(st.slug)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`px-3 py-1 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-white text-[#0F766E]'
-                      : 'text-teal-50 hover:bg-white/15'
+                      ? 'bg-[#181816] text-white'
+                      : 'text-[#57554E] hover:bg-[#ECEAE3] hover:text-[#181816]'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -600,7 +462,7 @@ export default function MobileBandReader() {
             onClick={handleToggleFullScreen}
             title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
             aria-label={isFullScreen ? 'Exit Full Screen' : 'Enter Full Screen'}
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-full bg-white border border-[#E9E7E0] hover:bg-[#ECEAE3] text-[#181816] flex items-center justify-center transition-colors cursor-pointer"
           >
             {isFullScreen ? (
               <Minimize2 className="w-4 h-4" />
@@ -611,16 +473,16 @@ export default function MobileBandReader() {
           <button
             type="button"
             onClick={handleShareRedeemPwa}
-            className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold items-center gap-1.5 transition-colors cursor-pointer"
+            className="hidden sm:inline-flex px-3 h-9 rounded-full bg-white border border-[#E9E7E0] hover:bg-[#ECEAE3] text-xs font-bold text-[#181816] items-center gap-1.5 transition-colors cursor-pointer"
           >
-            <Share2 className="w-3.5 h-3.5" />
+            <Share2 className="w-3.5 h-3.5 text-[#008C76]" />
             <span>Share</span>
           </button>
           <button
             type="button"
             onClick={() => setShowMenuDrawer(true)}
             aria-label="Open menu"
-            className="p-2 rounded-lg bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-full bg-white border border-[#E9E7E0] hover:bg-[#ECEAE3] text-[#181816] flex items-center justify-center transition-colors cursor-pointer"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -628,7 +490,7 @@ export default function MobileBandReader() {
       </header>
 
       {shareToast && (
-        <div className="fixed top-14 right-4 z-50 bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-lg">
+        <div className="fixed top-16 right-4 z-50 bg-[#181816] text-white text-xs font-bold px-3.5 py-2 rounded-full shadow-lg">
           {shareToast}
         </div>
       )}
@@ -654,19 +516,19 @@ export default function MobileBandReader() {
       {/* Hamburger Menu Drawer: Redeem Stats, History, Report + Admin 5-Role Switcher */}
       {showMenuDrawer && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex justify-end"
+          className="fixed inset-0 z-50 bg-[#181816]/45 backdrop-blur-xs flex justify-end"
           onClick={() => setShowMenuDrawer(false)}
         >
           <div
-            className="w-full max-w-xs bg-white h-full shadow-2xl border-l border-[#E2E8F0] flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom)]"
+            className="w-full max-w-xs bg-[#F4F3EE] h-full shadow-2xl border-l border-[#E9E7E0] flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-[#F1F5F9] flex items-center justify-between shrink-0">
+            <div className="px-5 py-4 bg-white border-b border-[#E9E7E0] flex items-center justify-between shrink-0">
               <div className="min-w-0">
-                <div className="text-sm font-bold text-[#0F172A] truncate">
+                <div className="text-[15px] font-extrabold text-[#181816] truncate">
                   {profile?.displayName || user.displayName || user.email}
                 </div>
-                <div className="text-xs text-[#0F766E] font-semibold truncate">
+                <div className="text-xs text-[#008C76] font-bold truncate">
                   {isAdminAccount
                     ? `${getRoleDisplayLabel(accountRole, user.email)} · ${activeStationMeta.label}`
                     : `${activeStationMeta.label} (${activeStationMeta.subtitle})`}
@@ -676,7 +538,7 @@ export default function MobileBandReader() {
                 type="button"
                 onClick={() => setShowMenuDrawer(false)}
                 aria-label="Close menu"
-                className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="w-9 h-9 rounded-full bg-[#EFECE6] flex items-center justify-center text-[#57554E] hover:text-[#181816] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -685,17 +547,17 @@ export default function MobileBandReader() {
             <div className="flex-1 overflow-y-auto p-4 space-y-5">
               {/* Primary Navigation: Workspace + Redeem Stats + History + Report */}
               <div className="space-y-1.5">
-                <div className="px-2 text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                <div className="px-2 text-[11px] font-extrabold uppercase tracking-wider text-[#6E6C64]">
                   Menu
                 </div>
 
                 <button
                   type="button"
                   onClick={() => handleSelectTab(stationHomeTab)}
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  className={`w-full px-4 py-3 rounded-2xl text-xs font-extrabold flex items-center gap-2.5 transition-colors cursor-pointer ${
                     safeActiveTab === 'pos' || safeActiveTab === 'topup' || safeActiveTab === 'redeem'
-                      ? 'bg-[#0F766E] text-white'
-                      : 'text-[#0F172A] hover:bg-[#F1F5F9]'
+                      ? 'bg-[#181816] text-white'
+                      : 'bg-white border border-[#E9E7E0] text-[#181816] hover:bg-[#ECEAE3]'
                   }`}
                 >
                   <ScanLine className="w-4 h-4 shrink-0" />
@@ -707,10 +569,10 @@ export default function MobileBandReader() {
                 <button
                   type="button"
                   onClick={() => handleSelectTab('stats')}
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  className={`w-full px-4 py-3 rounded-2xl text-xs font-extrabold flex items-center gap-2.5 transition-colors cursor-pointer ${
                     safeActiveTab === 'stats'
-                      ? 'bg-[#0F766E] text-white'
-                      : 'text-[#0F172A] hover:bg-[#F1F5F9]'
+                      ? 'bg-[#181816] text-white'
+                      : 'bg-white border border-[#E9E7E0] text-[#181816] hover:bg-[#ECEAE3]'
                   }`}
                 >
                   <BarChart3 className="w-4 h-4 shrink-0" />
@@ -720,10 +582,10 @@ export default function MobileBandReader() {
                 <button
                   type="button"
                   onClick={() => handleSelectTab('transactions')}
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  className={`w-full px-4 py-3 rounded-2xl text-xs font-extrabold flex items-center gap-2.5 transition-colors cursor-pointer ${
                     safeActiveTab === 'transactions'
-                      ? 'bg-[#0F766E] text-white'
-                      : 'text-[#0F172A] hover:bg-[#F1F5F9]'
+                      ? 'bg-[#181816] text-white'
+                      : 'bg-white border border-[#E9E7E0] text-[#181816] hover:bg-[#ECEAE3]'
                   }`}
                 >
                   <History className="w-4 h-4 shrink-0" />
@@ -733,10 +595,10 @@ export default function MobileBandReader() {
                 <button
                   type="button"
                   onClick={() => handleSelectTab('report')}
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  className={`w-full px-4 py-3 rounded-2xl text-xs font-extrabold flex items-center gap-2.5 transition-colors cursor-pointer ${
                     safeActiveTab === 'report'
-                      ? 'bg-[#0F766E] text-white'
-                      : 'text-[#0F172A] hover:bg-[#F1F5F9]'
+                      ? 'bg-[#181816] text-white'
+                      : 'bg-white border border-[#E9E7E0] text-[#181816] hover:bg-[#ECEAE3]'
                   }`}
                 >
                   <FileSpreadsheet className="w-4 h-4 shrink-0" />
@@ -746,11 +608,11 @@ export default function MobileBandReader() {
 
               {/* Admin / Manager 5-Role Station Switcher */}
               {isAdminAccount && (
-                <div className="space-y-2 pt-3 border-t border-[#F1F5F9]">
-                  <div className="px-2 text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                <div className="space-y-2 pt-3 border-t border-[#E9E7E0]">
+                  <div className="px-2 text-[11px] font-extrabold uppercase tracking-wider text-[#6E6C64]">
                     Switch Station Role
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     {ADMIN_ROLE_STATIONS.map((st) => {
                       const Icon = st.icon;
                       const isSelected = adminRoleSlug === st.slug;
@@ -759,23 +621,23 @@ export default function MobileBandReader() {
                           key={st.slug}
                           type="button"
                           onClick={() => handleAdminSwitchRole(st.slug)}
-                          className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          className={`w-full px-3.5 py-2.5 rounded-2xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             isSelected
-                              ? 'bg-[#F0FDFA] border-[#0F766E] text-[#0F766E]'
-                              : 'bg-white border-[#E2E8F0] text-[#334155] hover:bg-[#F8FAFC]'
+                              ? 'bg-[#E6F7F4] border-[#00A88F] text-[#008C76]'
+                              : 'bg-white border-[#E9E7E0] text-[#181816] hover:bg-[#ECEAE3]'
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <Icon className="w-4 h-4 shrink-0" />
                             <div className="min-w-0">
-                              <div className="text-xs font-bold leading-tight truncate">
+                              <div className="text-xs font-extrabold leading-tight truncate">
                                 {st.label}
                               </div>
-                              <div className="text-[11px] opacity-75 truncate">{st.subtitle}</div>
+                              <div className="text-[11px] font-semibold opacity-75 truncate">{st.subtitle}</div>
                             </div>
                           </div>
                           {isSelected && (
-                            <span className="text-[10px] font-bold uppercase tracking-wide shrink-0">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wide shrink-0">
                               Active
                             </span>
                           )}
@@ -787,20 +649,20 @@ export default function MobileBandReader() {
               )}
 
               {/* App & Account Actions */}
-              <div className="space-y-2 pt-3 border-t border-[#F1F5F9]">
+              <div className="space-y-2 pt-3 border-t border-[#E9E7E0]">
                 <PWAInstallButton
                   showGuideFallback
                   appName="Caspla Station"
-                  className="w-full min-h-[42px] justify-center rounded-xl"
+                  className="w-full min-h-[44px] justify-center rounded-full"
                 />
 
                 {isAdminAccount && (
                   <Link
                     to="/admin"
                     onClick={() => setShowMenuDrawer(false)}
-                    className="w-full min-h-[42px] px-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-[#0F172A] font-bold text-xs flex items-center justify-center gap-2 transition-colors"
+                    className="w-full min-h-[44px] px-4 rounded-full border border-[#E9E7E0] bg-white hover:bg-[#ECEAE3] text-[#181816] font-extrabold text-xs flex items-center justify-center gap-2 transition-colors"
                   >
-                    <LayoutDashboard className="w-4 h-4 text-[#0F766E]" />
+                    <LayoutDashboard className="w-4 h-4 text-[#008C76]" />
                     <span>Open Admin Console</span>
                   </Link>
                 )}
@@ -808,7 +670,7 @@ export default function MobileBandReader() {
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="w-full min-h-[42px] px-4 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full min-h-[44px] px-4 rounded-full border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Sign Out</span>

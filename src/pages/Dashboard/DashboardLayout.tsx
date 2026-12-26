@@ -68,8 +68,8 @@ export default function DashboardLayout() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F3EE]">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#00A88F]"></div>
       </div>
     );
   }
@@ -84,9 +84,9 @@ export default function DashboardLayout() {
   ];
 
   return (
-    <div className="min-h-screen bg-white flex pt-20 lg:pt-[116px]">
+    <div className="min-h-screen bg-[#F4F3EE] text-[#181816] flex pt-20 lg:pt-[116px]">
       {/* Sidebar */}
-      <aside className="hidden lg:flex flex-col w-64 bg-[#F8FAFC] border-r border-[#EEF2F6] h-[calc(100vh-116px)] sticky top-[116px]">
+      <aside className="hidden lg:flex flex-col w-64 bg-white border-r border-[#E9E7E0] h-[calc(100vh-116px)] sticky top-[116px]">
         <div className="h-full flex flex-col p-5">
           <nav className="flex-1 space-y-1">
             {menuItems.map((item) => (
@@ -94,10 +94,10 @@ export default function DashboardLayout() {
                 key={item.path}
                 to={item.path}
                 className={({ isActive }) => cn(
-                  "flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm transition-all group",
+                  "flex items-center gap-3 px-4 py-2.5 rounded-full text-sm transition-all group",
                   isActive 
-                    ? "bg-brand-soft text-primary font-semibold" 
-                    : "text-slate-500 font-medium hover:bg-slate-100/70 hover:text-slate-900"
+                    ? "bg-[#ECEAE3] text-[#181816] font-extrabold" 
+                    : "text-[#57554E] font-semibold hover:bg-[#EFECE6] hover:text-[#181816]"
                 )}
               >
                 <item.icon className="h-4 w-4" />
@@ -106,10 +106,10 @@ export default function DashboardLayout() {
             ))}
           </nav>
 
-          <div className="pt-5 border-t border-[#EEF2F6]">
+          <div className="pt-5 border-t border-[#E9E7E0]">
             <button
               onClick={handleLogout}
-              className="flex items-center gap-3 px-4 py-2.5 w-full rounded-xl text-sm font-medium text-rose-600 hover:bg-rose-50 transition-all cursor-pointer"
+              className="flex items-center gap-3 px-4 py-2.5 w-full rounded-full text-sm font-bold text-rose-600 hover:bg-rose-50 transition-all cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
               Sign out
@@ -119,32 +119,33 @@ export default function DashboardLayout() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-white">
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-[#F4F3EE]">
         {/* Mobile Dashboard Sub-Header & Navigation */}
-        <div className="lg:hidden bg-white border-b border-[#EEF2F6] flex flex-col w-full z-20">
+        <div className="lg:hidden bg-white border-b border-[#E9E7E0] flex flex-col w-full z-20">
           {/* User mini badge banner */}
-          <div className="flex items-center justify-between px-4 py-3 bg-[#FAFBFD]">
+          <div className="flex items-center justify-between px-4 py-3.5 bg-[#F4F3EE]">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-full bg-brand-soft text-primary flex items-center justify-center font-bold text-sm border border-brand-border">
+              <div className="w-10 h-10 rounded-full bg-[#E6F7F4] text-[#008C76] flex items-center justify-center font-extrabold text-sm border border-[#A8E4DA]">
                 {profile?.displayName?.charAt(0) || user?.email?.charAt(0).toUpperCase() || 'U'}
               </div>
               <div className="leading-tight">
-                <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">Dashboard Space</span>
-                <span className="text-xs font-bold text-slate-900 truncate max-w-[140px] block">
+                <span className="text-[10.5px] font-bold text-[#6E6C64] uppercase tracking-wider block">Account Space</span>
+                <span className="text-[15px] font-extrabold text-[#181816] truncate max-w-[160px] block">
                   {profile?.displayName?.split(' ')[0] || user?.email?.split('@')[0] || 'Explorer'}
                 </span>
               </div>
             </div>
             
             <div className="flex items-center gap-2">
-              <div className="bg-brand-soft text-primary border border-brand-border px-2.5 py-1 rounded-xl text-[10px] font-bold uppercase tracking-wider flex items-center gap-1">
-                <Sparkles className="h-3 w-3 text-primary" />
-                Explorer Lvl 1
+              <div className="bg-[#E6F7F4] text-[#008C76] border border-[#A8E4DA] px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1">
+                <Sparkles className="h-3 w-3 text-[#008C76]" />
+                Explorer
               </div>
               <button
                 onClick={handleLogout}
-                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg"
+                className="w-9 h-9 rounded-full bg-white border border-[#E9E7E0] flex items-center justify-center text-[#57554E] hover:text-rose-600 cursor-pointer"
                 title="Sign out"
+                aria-label="Sign out"
               >
                 <LogOut className="h-4 w-4" />
               </button>
@@ -152,7 +153,7 @@ export default function DashboardLayout() {
           </div>
 
           {/* Sliding Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none px-4 py-2.5 bg-white border-t border-[#EEF2F6]">
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none px-4 py-2.5 bg-white border-t border-[#E9E7E0]">
             {menuItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -160,10 +161,10 @@ export default function DashboardLayout() {
                   key={item.path}
                   to={item.path}
                   className={({ isActive }) => cn(
-                    "flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs transition-all shrink-0 whitespace-nowrap",
+                    "flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs transition-all shrink-0 whitespace-nowrap",
                     isActive 
-                      ? "bg-brand-soft text-primary font-semibold" 
-                      : "bg-[#FAFBFD] text-slate-500 font-medium border border-[#EEF2F6] hover:text-slate-900"
+                      ? "bg-[#181816] text-white font-extrabold" 
+                      : "bg-[#EFECE6] text-[#57554E] font-bold hover:text-[#181816]"
                   )}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -175,14 +176,14 @@ export default function DashboardLayout() {
         </div>
 
         {/* Content */}
-        <main className="flex-1 overflow-y-auto p-4 md:p-8 pb-32 md:pb-8">
+        <main className="flex-1 overflow-y-auto p-4 md:p-8 pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pb-8">
           <Outlet context={{ user, profile }} />
           <div className="mt-20">
             <Footer />
           </div>
         </main>
 
-        {/* Mobile Stick Menu */}
+        {/* Mobile Floating Pill Dock */}
         <MobileNav />
       </div>
     </div>

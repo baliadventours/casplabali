@@ -130,7 +130,7 @@ export default function PopupManager() {
             <div className="flex justify-between items-start mb-4">
               <div className={cn(
                 "p-2.5 rounded-lg border",
-                popup.type === 'promotion' ? "bg-amber-50 text-brand-amber border-amber-200" :
+                popup.type === 'promotion' ? "bg-[#E6F7F4] text-[#008C76] border-[#A8E4DA]" :
                 popup.type === 'newsletter' ? "bg-brand-soft text-primary border-brand-border" :
                 "bg-slate-100 text-slate-700 border-slate-200"
               )}>

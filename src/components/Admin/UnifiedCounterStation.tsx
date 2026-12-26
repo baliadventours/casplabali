@@ -4290,15 +4290,15 @@ export default function UnifiedCounterStation({
       </div>
 
       {/* ================================================================= */}
-      {/* FLOATING STICKY MENU FOOTER (POS | Top Up | Redeem)               */}
+      {/* FLOATING WARM-STONE PILL MENU FOOTER (POS | Top Up | Redeem)      */}
       {/* ================================================================= */}
       {mobileBottomDock && !isOverlayMenuTab && dockTabs.length > 1 && (
         <nav
           aria-label="Station Quick Dock"
-          className="fixed bottom-3 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-sm z-40 pb-[env(safe-area-inset-bottom)] pointer-events-none"
+          className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] inset-x-3.5 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-[390px] z-40 pointer-events-none"
         >
           <div
-            className={`pointer-events-auto bg-[#0F172A]/95 backdrop-blur-md text-white rounded-2xl shadow-xl shadow-slate-950/25 border border-white/10 p-1.5 grid gap-1 ${
+            className={`pointer-events-auto h-[64px] bg-white/95 backdrop-blur-md rounded-full shadow-[0_8px_28px_rgba(24,24,22,0.10)] border border-[#E9E7E0] px-1.5 grid gap-0.5 items-center ${
               dockTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
             }`}
           >
@@ -4310,21 +4310,22 @@ export default function UnifiedCounterStation({
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative h-[52px] rounded-full flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
                     isActive
-                      ? 'bg-[#0F766E] text-white'
-                      : 'text-slate-300 hover:text-white hover:bg-white/10'
+                      ? 'bg-[#ECEAE3] text-[#181816]'
+                      : 'text-[#6E6C64] hover:text-[#181816]'
                   }`}
                 >
-                  <div className="relative">
-                    <Icon className="w-[19px] h-[19px]" />
+                  <div className="relative inline-flex">
+                    <Icon className={`w-[20px] h-[20px] ${isActive ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
                     {tab.badge && (
-                      <span className="absolute -top-1.5 -right-3 min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums bg-amber-400 text-[#0F172A]">
+                      <span className="absolute -top-1.5 -right-3 min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-extrabold flex items-center justify-center tabular-nums bg-[#00A88F] text-white ring-2 ring-white">
                         {tab.badge}
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] font-semibold tracking-tight leading-none">
+                  <span className={`text-[10.5px] leading-none truncate max-w-full px-1 ${isActive ? 'font-extrabold text-[#181816]' : 'font-semibold text-[#6E6C64]'}`}>
                     {tab.label}
                   </span>
                 </button>

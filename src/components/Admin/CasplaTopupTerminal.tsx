@@ -451,7 +451,7 @@ export default function CasplaTopupTerminal({
                   {currentBalance > 0 && (
                     <button
                       onClick={() => setActiveScreen('refund_confirm')}
-                      className="w-full py-2.5 px-4 bg-brand-amber hover:bg-amber-700 text-white rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                      className="w-full py-2.5 px-4 bg-[#008C76] hover:bg-[#00705E] text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                     >
                       <Icons.DollarSign className="h-4 w-4" />
                       <span>Refund as Transaction</span>

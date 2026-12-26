@@ -1728,7 +1728,7 @@ export default function AgentPortal() {
     return (
       <div className="min-h-screen bg-[#F4F3EE] flex items-center justify-center p-6">
         <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-8 max-w-md w-full text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+          <div className="w-12 h-12 rounded-2xl bg-[#E6F7F4] border border-[#A8E4DA] text-[#008C76] flex items-center justify-center mx-auto">
             <AlertCircle className="w-6 h-6" />
           </div>
           <h1 className="text-lg font-bold text-[#181816]">Agent Partner Access Required</h1>
@@ -3110,7 +3110,7 @@ export default function AgentPortal() {
                                       opt.badgeTone === 'teal'
                                         ? 'bg-[#E6F7F4] text-[#008C76]'
                                         : opt.badgeTone === 'amber'
-                                        ? 'bg-amber-50 text-amber-800'
+                                        ? 'bg-[#E6F7F4] text-[#008C76]'
                                         : 'bg-[#EFECE6] text-[#57554E]'
                                     }`}
                                   >
@@ -3694,7 +3694,7 @@ export default function AgentPortal() {
                   <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#6E6C64] truncate">
                     Pending Payout
                   </div>
-                  <div className="text-base sm:text-2xl font-bold text-[#D97706] mt-1 leading-tight truncate">
+                  <div className="text-base sm:text-2xl font-extrabold text-[#008C76] mt-1 leading-tight truncate">
                     {formatIDR(summaryStats.pendingPosPayoutIDR)}
                   </div>
                   <div className="text-[11px] sm:text-xs text-[#6E6C64] mt-1 truncate">
@@ -4137,8 +4137,8 @@ export default function AgentPortal() {
                               </td>
                               <td className="py-2.5 px-2 text-right whitespace-nowrap align-middle">
                                 <span
-                                  className={`font-bold ${
-                                    summary.balanceDue > 0 ? 'text-[#D97706]' : 'text-[#059669]'
+                                  className={`font-extrabold ${
+                                    summary.balanceDue > 0 ? 'text-[#181816]' : 'text-[#008C76]'
                                   }`}
                                 >
                                   {formatIDR(summary.balanceDue)}
@@ -4857,7 +4857,7 @@ export default function AgentPortal() {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#6E6C64]">Balance Due</span>
-                      <span className="font-bold text-[#D97706]">{formatIDR(sum.balanceDue)}</span>
+                      <span className="font-extrabold text-[#181816]">{formatIDR(sum.balanceDue)}</span>
                     </div>
                   </div>
 

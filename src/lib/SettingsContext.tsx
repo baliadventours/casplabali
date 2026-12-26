@@ -9,7 +9,7 @@ interface SettingsContextType {
   loading: boolean;
 }
 
-const LEGACY_PLACEHOLDER_COLORS = new Set(['#FF7A00', '#00A651', '#10b981', '#10B981', '#C2410C', '#c2410c']);
+const LEGACY_PLACEHOLDER_COLORS = new Set(['#FF7A00', '#00A651', '#10b981', '#10B981', '#C2410C', '#c2410c', '#D97706', '#d97706', '#F59E0B', '#f59e0b', '#0F766E', '#0f766e']);
 
 const defaultSettings: SiteSettings = {
   siteName: 'Caspla Bali Group',
@@ -23,8 +23,8 @@ const defaultSettings: SiteSettings = {
   heroImage: '',
   heroImages: [],
   officeAddress: 'Jl. Raya Sanur, Denpasar Selatan, Bali',
-  primaryColor: '#0F766E',
-  secondaryColor: '#0F172A',
+  primaryColor: '#008C76',
+  secondaryColor: '#181816',
   bodyFont: 'Google Sans',
   headingFont: 'Google Sans',
   currency: 'IDR'
@@ -98,11 +98,11 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     const metaKeywords = document.querySelector('meta[name="keywords"]');
     if (metaKeywords && data.siteKeywords) metaKeywords.setAttribute('content', data.siteKeywords);
 
-    // Apply Coastal Lagoon Teal primary palette
+    // Apply warm-stone & green primary palette
     const resolvedPrimary =
       data.primaryColor && !LEGACY_PLACEHOLDER_COLORS.has(data.primaryColor)
         ? data.primaryColor
-        : '#0F766E';
+        : '#008C76';
     document.documentElement.style.setProperty('--primary-color', resolvedPrimary);
     
     // Enforce unified single font family (Google Sans) across the entire system

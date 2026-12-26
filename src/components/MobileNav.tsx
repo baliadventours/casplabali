@@ -29,52 +29,57 @@ export default function MobileNav() {
   };
 
   return (
-    <nav aria-label="Mobile bottom navigation" className="fixed bottom-0 left-0 right-0 z-[60] bg-white border-t border-slate-200 flex items-center justify-around h-[68px] px-2 pb-safe md:hidden">
-      {navItems.map((item) => {
-        const Icon = item.icon;
-        const isActive = !item.isAction && (path === item.path || (item.path !== '/' && path.startsWith(item.path!)));
-        
-        if (item.isAction) {
+    <nav
+      aria-label="Mobile bottom navigation"
+      className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] inset-x-3.5 z-[60] flex items-center justify-center pointer-events-none md:hidden no-print"
+    >
+      <div className="w-full max-w-[390px] h-[64px] bg-white/95 backdrop-blur-md border border-[#E9E7E0] rounded-full shadow-[0_8px_28px_rgba(24,24,22,0.10)] px-1.5 flex items-center justify-between gap-0.5 pointer-events-auto">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const isActive = !item.isAction && (path === item.path || (item.path !== '/' && path.startsWith(item.path!)));
+
+          if (item.isAction) {
+            return (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => handleAction(item)}
+                className="relative flex-1 min-w-0 h-[52px] rounded-full flex flex-col items-center justify-center gap-0.5 transition-all text-[#6E6C64] hover:text-[#181816] cursor-pointer"
+              >
+                <Icon className="h-[20px] w-[20px] stroke-[1.9]" />
+                <span className="text-[10.5px] font-semibold leading-none truncate max-w-full px-1">
+                  {item.label}
+                </span>
+              </button>
+            );
+          }
+
+          // Redirect to login if guest and clicking protected route
+          const targetPath = (!user && item.path !== '/' && item.path !== '/blog') ? '/login' : item.path!;
+
           return (
-            <button
-              key={item.label}
-              onClick={() => handleAction(item)}
-              className="flex flex-col items-center gap-1 min-w-[64px] transition-colors text-slate-600 hover:text-slate-900 cursor-pointer rounded-md py-1"
+            <Link
+              key={item.path}
+              to={targetPath}
+              aria-current={isActive ? 'page' : undefined}
+              className={cn(
+                "relative flex-1 min-w-0 h-[52px] rounded-full flex flex-col items-center justify-center gap-0.5 transition-all",
+                isActive
+                  ? "bg-[#ECEAE3] text-[#181816]"
+                  : "text-[#6E6C64] hover:text-[#181816]"
+              )}
             >
-              <div className="p-1.5 rounded-md transition-colors bg-transparent">
-                <Icon className="h-5 w-5" />
-              </div>
-              <span className="text-[10px] font-semibold uppercase tracking-wider">
+              <Icon className={cn("h-[20px] w-[20px]", isActive ? "stroke-[2.4] text-[#008C76]" : "stroke-[1.9]")} />
+              <span className={cn(
+                "text-[10.5px] leading-none truncate max-w-full px-1",
+                isActive ? "font-extrabold text-[#181816]" : "font-semibold text-[#6E6C64]"
+              )}>
                 {item.label}
               </span>
-            </button>
+            </Link>
           );
-        }
-
-        // Redirect to login if guest and clicking protected route
-        const targetPath = (!user && item.path !== '/' && item.path !== '/blog') ? '/login' : item.path!;
-        
-        return (
-          <Link
-            key={item.path}
-            to={targetPath}
-            className={cn(
-              "flex flex-col items-center gap-1 min-w-[64px] transition-colors rounded-md py-1",
-              isActive ? "text-slate-950" : "text-slate-600 hover:text-slate-900"
-            )}
-          >
-            <div className={cn(
-              "p-1.5 rounded-md transition-colors",
-              isActive ? "bg-slate-100 text-primary" : "bg-transparent"
-            )}>
-              <Icon className="h-5 w-5" />
-            </div>
-            <span className="text-[10px] font-semibold uppercase tracking-wider">
-              {item.label}
-            </span>
-          </Link>
-        );
-      })}
+        })}
+      </div>
     </nav>
   );
 }

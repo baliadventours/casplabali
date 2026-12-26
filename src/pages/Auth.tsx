@@ -74,10 +74,13 @@ export default function Auth() {
   const [searchParams, setSearchParams] = useSearchParams();
   const resetToken = searchParams.get('token') || '';
   const initialModeParam = searchParams.get('mode');
-  const isAgentPortalLogin = searchParams.get('portal') === 'agent';
 
   const [mode, setMode] = useState<AuthMode>(
-    initialModeParam === 'reset' && resetToken ? 'reset' : 'signin'
+    initialModeParam === 'reset' && resetToken
+      ? 'reset'
+      : initialModeParam === 'signup'
+      ? 'signup'
+      : 'signin'
   );
   const [slideIndex, setSlideIndex] = useState(0);
   const [email, setEmail] = useState('');
@@ -93,7 +96,6 @@ export default function Auth() {
   const location = useLocation();
   const requestedFrom = useMemo(() => extractRequestedFrom(location.state), [location.state]);
 
-  // Auto-advance hero slideshow every 4.5 seconds
   useEffect(() => {
     const timer = window.setInterval(() => {
       setSlideIndex((prev) => (prev + 1) % SLIDESHOW_IMAGES.length);
@@ -108,36 +110,20 @@ export default function Auth() {
     }
   }, [searchParams]);
 
-  const brandParts = useMemo(() => {
-    const safeName = String(settings?.siteName || 'Caspla Bali Group').trim() || 'Caspla Bali Group';
-    const pieces = safeName.split(/\s+/);
-    return {
-      first: pieces[0] || 'Caspla',
-      rest: pieces.slice(1).join(' ') || 'Bali Group',
-      full: safeName,
-    };
+  const brandName = useMemo(() => {
+    return String(settings?.siteName || 'Caspla Bali Group').trim() || 'Caspla Bali Group';
   }, [settings?.siteName]);
 
   const handleModeChange = (newMode: AuthMode) => {
     setMode(newMode);
     setError(null);
     setResetSent(false);
-    if (newMode !== 'reset' && (searchParams.has('mode') || searchParams.has('token'))) {
+    if (newMode !== 'reset' && (searchParams.has('mode') || searchParams.has('token') || searchParams.has('portal'))) {
       const next = new URLSearchParams(searchParams);
       next.delete('mode');
       next.delete('token');
+      next.delete('portal');
       setSearchParams(next, { replace: true });
-    }
-  };
-
-  const handleToggleAgentLogin = (toAgent: boolean) => {
-    setError(null);
-    setResetSent(false);
-    setMode('signin');
-    if (toAgent) {
-      setSearchParams({ portal: 'agent' }, { replace: true });
-    } else {
-      setSearchParams({}, { replace: true });
     }
   };
 
@@ -266,11 +252,10 @@ export default function Auth() {
   const activeIsAgent = activeNormRole === 'agent';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
-      {/* Main Full-Viewport Split Grid */}
+    <div className="min-h-screen bg-[#F4F3EE] text-[#181816] flex flex-col">
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-screen">
-        {/* Left Full-Bleed Image Slideshow (Zero Text) */}
-        <aside className="hidden lg:block lg:col-span-6 xl:col-span-6 relative overflow-hidden bg-[#0F172A]">
+        {/* Left Full-Bleed Image Slideshow (Desktop) */}
+        <aside className="hidden lg:block lg:col-span-6 relative overflow-hidden bg-[#181816]">
           {SLIDESHOW_IMAGES.map((slide, idx) => (
             <img
               key={slide.src}
@@ -282,7 +267,6 @@ export default function Auth() {
             />
           ))}
 
-          {/* Minimal Slide Indicators */}
           <div className="absolute bottom-6 inset-x-0 flex items-center justify-center gap-2 z-10">
             {SLIDESHOW_IMAGES.map((slide, idx) => (
               <button
@@ -292,44 +276,46 @@ export default function Auth() {
                 onClick={() => setSlideIndex(idx)}
                 className={`h-2 rounded-full transition-all cursor-pointer ${
                   idx === slideIndex
-                    ? 'w-7 bg-white shadow-xs'
-                    : 'w-2 bg-white/55 hover:bg-white/80'
+                    ? 'w-7 bg-[#00A88F] shadow-xs'
+                    : 'w-2 bg-white/60 hover:bg-white/90'
                 }`}
               />
             ))}
           </div>
         </aside>
 
-        {/* Right Sign-In Column */}
-        <section className="lg:col-span-6 xl:col-span-6 flex flex-col items-center justify-center px-4 sm:px-8 py-10">
+        {/* Right Unified Sign-In Column */}
+        <section className="lg:col-span-6 flex flex-col items-center justify-center px-4 sm:px-8 py-10">
           {/* Brand Logo */}
           <div className="mb-7 text-center">
             <img
               src="/assets/aistudio/caspla-website-logo_cf2bd520.png"
-              alt={brandParts.full}
-              className="h-11 sm:h-12 w-auto max-w-[280px] object-contain mx-auto"
+              alt={brandName}
+              className="h-12 sm:h-14 w-auto max-w-[280px] object-contain mx-auto"
             />
           </div>
 
-          <div className="w-full max-w-[420px] bg-white rounded-2xl border border-[#E2E8F0] shadow-xs p-6 sm:p-8">
+          <div className="w-full max-w-[430px] bg-white rounded-[28px] border border-[#E9E7E0] shadow-[0_4px_24px_rgba(24,24,22,0.05)] p-6 sm:p-8">
             {!authContextLoading && activeUser ? (
               <div className="space-y-5 text-center">
-                <div className="w-12 h-12 rounded-2xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-6 h-6" />
+                <div className="w-14 h-14 rounded-2xl bg-[#E6F7F4] border border-[#A8E4DA] text-[#008C76] flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7" />
                 </div>
-                <div className="space-y-1">
-                  <h2 className="text-xl font-bold text-[#0F172A]">Signed In</h2>
-                  <p className="text-sm text-[#475569] font-medium">
+                <div className="space-y-1.5">
+                  <h2 className="text-2xl font-extrabold text-[#181816] tracking-tight">
+                    Welcome back
+                  </h2>
+                  <p className="text-[15px] text-[#3A3934] font-bold">
                     {activeProfile?.displayName || activeUser.displayName || activeUser.email}
                   </p>
-                  <p className="text-xs text-[#64748B]">
+                  <p className="text-xs text-[#6E6C64]">
                     {activeUser.email} ·{' '}
-                    <span className="font-semibold text-[#0F766E]">{activeRoleLabel}</span>
+                    <span className="font-bold text-[#008C76]">{activeRoleLabel}</span>
                   </p>
                 </div>
 
                 {error && (
-                  <div className="p-3.5 bg-red-50 text-red-700 text-xs font-medium rounded-xl border border-red-200 flex items-start gap-2 text-left">
+                  <div className="p-3.5 bg-red-50 text-red-700 text-xs font-semibold rounded-2xl border border-red-200 flex items-start gap-2 text-left">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>{error}</span>
                   </div>
@@ -339,16 +325,16 @@ export default function Auth() {
                   <button
                     type="button"
                     onClick={() => navigate(activeDestination, { replace: true })}
-                    className="w-full min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full min-h-[52px] rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white font-bold text-[15px] flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <span>
                       {activeIsAgent
-                        ? 'Open Agent Partner Portal'
+                        ? 'Open Agent Portal'
                         : activeIsStaff
-                        ? 'Continue to Operations Workspace'
-                        : 'Continue to Account'}
+                        ? 'Open Workspace'
+                        : 'Open Account'}
                     </span>
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4 text-[#00A88F]" />
                   </button>
 
                   {activeCanUseStation &&
@@ -356,10 +342,10 @@ export default function Auth() {
                     !activeDestination.startsWith('/redeem?') && (
                       <Link
                         to="/redeem"
-                        className="w-full min-h-[44px] rounded-xl bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] text-[#0F766E] font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                        className="w-full min-h-[48px] rounded-full bg-[#E6F7F4] hover:bg-[#D1F2EC] border border-[#A8E4DA] text-[#008C76] font-bold text-sm flex items-center justify-center gap-2 transition-colors"
                       >
                         <Smartphone className="w-4 h-4" />
-                        <span>Open POS, Top Up &amp; Redeem</span>
+                        <span>Open POS &amp; Redeem Station</span>
                       </Link>
                     )}
 
@@ -367,7 +353,7 @@ export default function Auth() {
                     type="button"
                     disabled={loading}
                     onClick={handleSwitchAccount}
-                    className="w-full min-h-[44px] rounded-xl border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#475569] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                    className="w-full min-h-[48px] rounded-full border border-[#E9E7E0] bg-white hover:bg-[#EFECE6] text-[#57554E] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <LogOut className="w-4 h-4" />
                     <span>Sign Out &amp; Switch Account</span>
@@ -377,31 +363,27 @@ export default function Auth() {
             ) : (
               <AnimatePresence mode="wait">
                 <motion.div
-                  key={`${mode}-${isAgentPortalLogin ? 'agent' : 'main'}`}
+                  key={mode}
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ duration: 0.16 }}
                 >
                   <div className="mb-6">
-                    <h2 className="text-2xl font-bold text-[#0F172A] mb-1 tracking-tight">
+                    <h1 className="text-[26px] font-extrabold text-[#181816] mb-1 tracking-tight leading-tight">
                       {mode === 'signin'
-                        ? isAgentPortalLogin
-                          ? 'Travel Agent Sign In'
-                          : 'Sign In'
+                        ? 'Sign In'
                         : mode === 'signup'
-                        ? 'Create Agent Account'
+                        ? 'Create Account'
                         : mode === 'reset'
                         ? 'Set a New Password'
                         : 'Reset Password'}
-                    </h2>
-                    <p className="text-[#64748B] text-sm">
+                    </h1>
+                    <p className="text-[#6E6C64] text-[14px] font-medium">
                       {mode === 'signin'
-                        ? isAgentPortalLogin
-                          ? 'Access bookings, contract rates, invoices, and commissions.'
-                          : 'Sign in with your account credentials.'
+                        ? 'One login for all roles. You’ll be routed to your assigned workspace.'
                         : mode === 'signup'
-                        ? 'Activate your approved travel agent email address.'
+                        ? 'Activate your account or approved partner email.'
                         : mode === 'reset'
                         ? 'Enter your new password below to restore access.'
                         : 'Enter your account email to receive a reset link.'}
@@ -409,7 +391,7 @@ export default function Auth() {
                   </div>
 
                   {error && (
-                    <div className="mb-5 p-3.5 bg-red-50 text-red-700 text-xs font-medium rounded-xl border border-red-200 flex items-start gap-2">
+                    <div className="mb-5 p-3.5 bg-red-50 text-red-700 text-xs font-semibold rounded-2xl border border-red-200 flex items-start gap-2">
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
                       <span>{error}</span>
                     </div>
@@ -417,18 +399,18 @@ export default function Auth() {
 
                   {resetSent ? (
                     <div className="text-center py-2">
-                      <div className="w-12 h-12 bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] rounded-2xl flex items-center justify-center mx-auto mb-4">
+                      <div className="w-14 h-14 bg-[#E6F7F4] border border-[#A8E4DA] text-[#008C76] rounded-2xl flex items-center justify-center mx-auto mb-4">
                         <Mail className="h-6 w-6" />
                       </div>
-                      <h3 className="text-lg font-bold mb-1.5 text-[#0F172A]">Check your email</h3>
-                      <p className="text-[#64748B] mb-6 text-sm">
+                      <h3 className="text-xl font-extrabold mb-1.5 text-[#181816]">Check your email</h3>
+                      <p className="text-[#6E6C64] mb-6 text-sm">
                         We sent a password reset link to{' '}
-                        <span className="font-semibold text-[#0F172A]">{email}</span>
+                        <span className="font-bold text-[#181816]">{email}</span>
                       </p>
                       <button
                         type="button"
                         onClick={() => handleModeChange('signin')}
-                        className="text-[#0F766E] font-semibold text-sm hover:underline cursor-pointer"
+                        className="text-[#008C76] font-bold text-sm hover:underline cursor-pointer"
                       >
                         Back to Sign In
                       </button>
@@ -437,19 +419,19 @@ export default function Auth() {
                     <form onSubmit={handleSubmit} className="space-y-4">
                       {mode === 'signup' && (
                         <div className="space-y-1.5">
-                          <label className="text-xs font-semibold text-[#475569]">
+                          <label className="text-xs font-bold text-[#3A3934]">
                             Full name or Agency name
                           </label>
                           <div className="relative">
-                            <User className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                            <User className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-[#929086]" />
                             <input
                               type="text"
                               required
                               autoComplete="name"
                               value={fullName}
                               onChange={(e) => setFullName(e.target.value)}
-                              className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
-                              placeholder="Bali Horizon Travel"
+                              className="w-full min-h-[48px] bg-[#F4F3EE] border border-[#E9E7E0] rounded-2xl pl-11 pr-4 py-2.5 text-[15px] font-medium text-[#181816] focus:bg-white focus:border-[#181816] outline-none transition-colors"
+                              placeholder="Your name or agency"
                             />
                           </div>
                         </div>
@@ -457,21 +439,17 @@ export default function Auth() {
 
                       {mode !== 'reset' && (
                         <div className="space-y-1.5">
-                          <label className="text-xs font-semibold text-[#475569]">Email address</label>
+                          <label className="text-xs font-bold text-[#3A3934]">Email address</label>
                           <div className="relative">
-                            <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                            <Mail className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-[#929086]" />
                             <input
                               type="email"
                               required
                               autoComplete="email"
                               value={email}
                               onChange={(e) => setEmail(e.target.value)}
-                              className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
-                              placeholder={
-                                isAgentPortalLogin
-                                  ? 'reservations@youragency.com'
-                                  : 'staff@casplabali.com'
-                              }
+                              className="w-full min-h-[48px] bg-[#F4F3EE] border border-[#E9E7E0] rounded-2xl pl-11 pr-4 py-2.5 text-[15px] font-medium text-[#181816] focus:bg-white focus:border-[#181816] outline-none transition-colors"
+                              placeholder="you@domain.com"
                             />
                           </div>
                         </div>
@@ -480,35 +458,35 @@ export default function Auth() {
                       {mode !== 'forgot' && (
                         <div className="space-y-1.5">
                           <div className="flex justify-between items-center">
-                            <label className="text-xs font-semibold text-[#475569]">
+                            <label className="text-xs font-bold text-[#3A3934]">
                               {mode === 'reset' ? 'New password' : 'Password'}
                             </label>
                             {mode === 'signin' && (
                               <button
                                 type="button"
                                 onClick={() => handleModeChange('forgot')}
-                                className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                                className="text-xs font-bold text-[#008C76] hover:underline cursor-pointer"
                               >
                                 Forgot password?
                               </button>
                             )}
                           </div>
                           <div className="relative">
-                            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                            <Lock className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-[#929086]" />
                             <input
                               type={showPassword ? 'text' : 'password'}
                               required
                               autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
                               value={password}
                               onChange={(e) => setPassword(e.target.value)}
-                              className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-11 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
+                              className="w-full min-h-[48px] bg-[#F4F3EE] border border-[#E9E7E0] rounded-2xl pl-11 pr-11 py-2.5 text-[15px] font-medium text-[#181816] focus:bg-white focus:border-[#181816] outline-none transition-colors"
                               placeholder="••••••••"
                             />
                             <button
                               type="button"
                               onClick={() => setShowPassword(!showPassword)}
                               aria-label={showPassword ? 'Hide password' : 'Show password'}
-                              className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                              className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-[#6E6C64] hover:text-[#181816] cursor-pointer"
                             >
                               {showPassword ? (
                                 <EyeOff className="h-4 w-4" />
@@ -522,18 +500,18 @@ export default function Auth() {
 
                       {mode === 'reset' && (
                         <div className="space-y-1.5">
-                          <label className="text-xs font-semibold text-[#475569]">
+                          <label className="text-xs font-bold text-[#3A3934]">
                             Confirm new password
                           </label>
                           <div className="relative">
-                            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                            <Lock className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-[#929086]" />
                             <input
                               type={showPassword ? 'text' : 'password'}
                               required
                               autoComplete="new-password"
                               value={confirmPassword}
                               onChange={(e) => setConfirmPassword(e.target.value)}
-                              className="w-full min-h-[44px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl pl-10 pr-4 py-2.5 text-sm focus:bg-white focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 outline-none transition-colors"
+                              className="w-full min-h-[48px] bg-[#F4F3EE] border border-[#E9E7E0] rounded-2xl pl-11 pr-4 py-2.5 text-[15px] font-medium text-[#181816] focus:bg-white focus:border-[#181816] outline-none transition-colors"
                               placeholder="••••••••"
                             />
                           </div>
@@ -543,7 +521,7 @@ export default function Auth() {
                       <button
                         type="submit"
                         disabled={loading}
-                        className="w-full min-h-[46px] bg-[#0F766E] hover:bg-[#115E59] text-white py-2.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-2 cursor-pointer"
+                        className="w-full min-h-[54px] bg-[#181816] hover:bg-[#2A2A27] text-white py-2.5 rounded-full font-bold text-[15px] flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-2 cursor-pointer"
                       >
                         {loading ? (
                           <Loader2 className="h-5 w-5 animate-spin" />
@@ -558,7 +536,7 @@ export default function Auth() {
                                 ? 'Save New Password'
                                 : 'Send Reset Link'}
                             </span>
-                            <ArrowRight className="h-4 w-4" />
+                            <ArrowRight className="h-4 w-4 text-[#00A88F]" />
                           </>
                         )}
                       </button>
@@ -569,10 +547,10 @@ export default function Auth() {
                     <>
                       <div className="relative my-5">
                         <div className="absolute inset-0 flex items-center">
-                          <div className="w-full border-t border-[#E2E8F0]" />
+                          <div className="w-full border-t border-[#EAE8E1]" />
                         </div>
-                        <div className="relative flex justify-center text-xs font-medium">
-                          <span className="bg-white px-3 text-slate-400">Or continue with</span>
+                        <div className="relative flex justify-center text-xs font-semibold">
+                          <span className="bg-white px-3 text-[#929086]">Or continue with</span>
                         </div>
                       </div>
 
@@ -580,24 +558,24 @@ export default function Auth() {
                         type="button"
                         disabled={loading}
                         onClick={handleGoogleLogin}
-                        className="w-full min-h-[44px] flex items-center justify-center gap-2 py-2.5 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0] text-sm font-semibold text-[#0F172A] hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
+                        className="w-full min-h-[50px] flex items-center justify-center gap-2.5 py-2.5 bg-[#F4F3EE] rounded-full border border-[#E9E7E0] text-[15px] font-bold text-[#181816] hover:bg-[#ECEAE3] transition-colors cursor-pointer disabled:opacity-50"
                       >
-                        <Chrome className="h-4 w-4 text-[#0F766E]" />
+                        <Chrome className="h-4 w-4 text-[#008C76]" />
                         <span>Continue with Google</span>
                       </button>
                     </>
                   )}
 
                   <div className="mt-5 text-center space-y-2">
-                    {isAgentPortalLogin && mode !== 'reset' && mode !== 'forgot' && (
-                      <p className="text-[#64748B] text-xs">
+                    {mode !== 'reset' && mode !== 'forgot' && (
+                      <p className="text-[#6E6C64] text-xs font-medium">
                         {mode === 'signin'
-                          ? 'Need to activate your partner email?'
+                          ? 'New guest or travel partner?'
                           : 'Already have an account?'}{' '}
                         <button
                           type="button"
                           onClick={() => handleModeChange(mode === 'signin' ? 'signup' : 'signin')}
-                          className="text-[#0F766E] font-semibold hover:underline cursor-pointer"
+                          className="text-[#008C76] font-bold hover:underline cursor-pointer"
                         >
                           {mode === 'signin' ? 'Create account' : 'Sign in'}
                         </button>
@@ -608,7 +586,7 @@ export default function Auth() {
                       <button
                         type="button"
                         onClick={() => handleModeChange('signin')}
-                        className="text-slate-500 text-xs font-medium hover:text-[#0F766E] cursor-pointer"
+                        className="text-[#6E6C64] text-xs font-bold hover:text-[#008C76] cursor-pointer"
                       >
                         Back to Sign In
                       </button>
@@ -619,18 +597,18 @@ export default function Auth() {
             )}
 
             {/* Quiet Operational Quick Access */}
-            <div className="mt-6 pt-4 border-t border-[#EEF2F6] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="mt-6 pt-4 border-t border-[#EAE8E1] flex flex-wrap items-center justify-between gap-2 text-xs">
               <Link
                 to="/redeem"
-                className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E] hover:text-[#115E59] transition-colors"
+                className="inline-flex items-center gap-1.5 font-bold text-[#008C76] hover:text-[#00705E] transition-colors"
               >
                 <Smartphone className="w-3.5 h-3.5" />
                 <span>POS &amp; Redeem</span>
               </Link>
-              <div className="flex items-center gap-3 text-[#64748B]">
+              <div className="flex items-center gap-3 text-[#6E6C64] font-semibold">
                 <Link
                   to="/kiosk"
-                  className="inline-flex items-center gap-1 hover:text-[#0F172A] transition-colors"
+                  className="inline-flex items-center gap-1 hover:text-[#181816] transition-colors"
                 >
                   <QrCode className="w-3.5 h-3.5" />
                   <span>Kiosk</span>
@@ -638,7 +616,7 @@ export default function Auth() {
                 <span aria-hidden="true">·</span>
                 <Link
                   to="/track-booking"
-                  className="inline-flex items-center gap-1 hover:text-[#0F172A] transition-colors"
+                  className="inline-flex items-center gap-1 hover:text-[#181816] transition-colors"
                 >
                   <Search className="w-3.5 h-3.5" />
                   <span>Track</span>
@@ -646,35 +624,6 @@ export default function Auth() {
               </div>
             </div>
           </div>
-
-          {/* Travel Agent Login Link Below Form */}
-          {!activeUser && (
-            <div className="mt-5 text-center text-sm text-[#475569]">
-              {isAgentPortalLogin ? (
-                <>
-                  Staff or Operations?{' '}
-                  <button
-                    type="button"
-                    onClick={() => handleToggleAgentLogin(false)}
-                    className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
-                  >
-                    Sign In Here
-                  </button>
-                </>
-              ) : (
-                <>
-                  Travel Agent?{' '}
-                  <button
-                    type="button"
-                    onClick={() => handleToggleAgentLogin(true)}
-                    className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
-                  >
-                    Login Here
-                  </button>
-                </>
-              )}
-            </div>
-          )}
         </section>
       </div>
     </div>

@@ -206,7 +206,7 @@ export default function SimpleAnalyticsDashboard() {
 
     return [
       { name: 'Mobile', value: mobile, percentage: Math.round((mobile / total) * 100), color: '#0F766E', icon: Phone },
-      { name: 'Desktop', value: desktop, percentage: Math.round((desktop / total) * 100), color: '#D97706', icon: Laptop },
+      { name: 'Desktop', value: desktop, percentage: Math.round((desktop / total) * 100), color: '#00A88F', icon: Laptop },
       { name: 'Tablet', value: tablet, percentage: Math.round((tablet / total) * 100), color: '#64748B', icon: Tablet }
     ];
   }, [logs]);
@@ -317,8 +317,8 @@ export default function SimpleAnalyticsDashboard() {
                       <stop offset="95%" stopColor="#0F766E" stopOpacity={0} />
                     </linearGradient>
                     <linearGradient id="colorVTBrand" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#D97706" stopOpacity={0.2} />
-                      <stop offset="95%" stopColor="#D97706" stopOpacity={0} />
+                      <stop offset="5%" stopColor="#00A88F" stopOpacity={0.2} />
+                      <stop offset="95%" stopColor="#00A88F" stopOpacity={0} />
                     </linearGradient>
                   </defs>
                   <XAxis
@@ -344,7 +344,7 @@ export default function SimpleAnalyticsDashboard() {
                     }}
                   />
                   <Area type="monotone" dataKey="pageviews" name="Pageviews" stroke="#0F766E" strokeWidth={2} fillOpacity={1} fill="url(#colorPVBrand)" />
-                  <Area type="monotone" dataKey="visitors" name="Unique Visitors" stroke="#D97706" strokeWidth={2} fillOpacity={1} fill="url(#colorVTBrand)" />
+                  <Area type="monotone" dataKey="visitors" name="Unique Visitors" stroke="#00A88F" strokeWidth={2} fillOpacity={1} fill="url(#colorVTBrand)" />
                 </AreaChart>
               </ResponsiveContainer>
             )}

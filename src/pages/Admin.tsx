@@ -1,4 +1,4 @@
-import { useState, useEffect, FormEvent, ChangeEvent, useMemo, useRef } from 'react';
+import { useState, useEffect, FormEvent, ChangeEvent, useMemo, useRef, type ComponentType } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -62,6 +62,7 @@ import FixedAssetsDepreciation from '../components/Admin/FixedAssetsDepreciation
 import CategoryModuleHub from '../components/Admin/CategoryModuleHub';
 import { CATEGORY_MODULE_BY_KEY, resolveCategoryMenuKey } from '../lib/categoryModules';
 import { ensureBookingInvoice, isInvoicePaymentMethod } from '../lib/bookingPayment';
+import MobileFloatingDock, { MobileDockItem } from '../components/MobileFloatingDock';
 
 interface NominatimResult {
   place_id: number;
@@ -272,7 +273,7 @@ const MetaManager = ({
   ];
 
   const PRESET_COLORS = [
-    '#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#6b7280', '#06b6d4', '#f97316'
+    '#00A88F', '#10b981', '#3b82f6', '#008C76', '#ef4444', '#8b5cf6', '#ec4899', '#6b7280', '#06b6d4'
   ];
 
   const handleSave = async (e: FormEvent) => {
@@ -9517,7 +9518,7 @@ export default function Admin() {
   };
 
   return (
-    <div className="flex min-h-screen bg-[#F7F6F2] text-slate-950 relative">
+    <div className="flex min-h-screen bg-[#F4F3EE] text-[#181816] relative">
       <AdminSidebar
         menuItems={menuItems}
         activeMenu={activeMenu}
@@ -9579,24 +9580,24 @@ export default function Admin() {
       {/* Main Content */}
       <main
         className={cn(
-          'flex-1 transition-all duration-200 min-h-screen min-w-0 overflow-x-clip pb-16 md:pb-0 bg-[#F7F6F2]',
+          'flex-1 transition-all duration-200 min-h-screen min-w-0 overflow-x-clip pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pb-0 bg-[#F4F3EE]',
           isSidebarOpen ? 'md:pl-[244px]' : 'md:pl-[72px]'
         )}
       >
-        {/* Sleek Socmatix-Style Top Header */}
-        <header className="sticky top-0 z-30 bg-[#F7F6F2]/95 backdrop-blur-xs border-b border-[#E8E6E1] px-3 sm:px-4 md:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
+        {/* Warm-Stone Top Header */}
+        <header className="sticky top-0 z-30 bg-[#F4F3EE]/95 backdrop-blur-md border-b border-[#E9E7E0] px-3.5 sm:px-4 md:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Mobile Menu + Icon & Page Title */}
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <button
               onClick={() => setIsSidebarOpen(!isSidebarOpen)}
               aria-label="Toggle sidebar menu"
-              className="md:hidden h-9 w-9 rounded-xl bg-white border border-[#E6E4DD] flex items-center justify-center text-slate-800 hover:text-slate-950 hover:bg-[#EEEDE8] transition-colors cursor-pointer shrink-0"
+              className="md:hidden h-10 w-10 rounded-full bg-white border border-[#E9E7E0] flex items-center justify-center text-[#181816] hover:bg-[#ECEAE3] transition-colors cursor-pointer shrink-0 shadow-[0_2px_8px_rgba(24,24,22,0.04)]"
             >
-              <Icons.Menu className="h-4 w-4" />
+              <Icons.Menu className="h-[18px] w-[18px] stroke-[2.2]" />
             </button>
             <div className="flex items-center gap-2 min-w-0">
-              <Icons.Home className="h-4 w-4 text-slate-700 shrink-0 hidden sm:block" strokeWidth={2} />
-              <h2 className="text-sm sm:text-base md:text-lg font-bold tracking-tight text-slate-950 truncate">
+              <Icons.Home className="h-4 w-4 text-[#181816] shrink-0 hidden sm:block" strokeWidth={2.2} />
+              <h2 className="text-[18px] sm:text-xl md:text-lg font-extrabold tracking-tight text-[#181816] truncate">
                 {activeMenuItemLabel}
               </h2>
             </div>
@@ -9639,7 +9640,7 @@ export default function Admin() {
                     ) as MenuId
                   );
                 }}
-                className="h-8 max-w-[118px] sm:max-w-none truncate rounded-full border border-[#E6E4DD] bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none focus:border-slate-900 shadow-2xs"
+                className="h-9 max-w-[122px] sm:max-w-none truncate rounded-full border border-[#E9E7E0] bg-white px-3 text-xs font-bold text-[#181816] cursor-pointer focus:outline-none focus:border-[#00A88F] shadow-[0_2px_8px_rgba(24,24,22,0.04)]"
               >
                 {availableRoleViews.map((rv) => (
                   <option key={rv.id} value={rv.id}>
@@ -11797,55 +11798,265 @@ export default function Admin() {
             initial={{ opacity: 0, y: 50, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95, y: 20 }}
-            className="fixed bottom-6 right-6 z-[9999] bg-white border border-gray-100 p-4 rounded-xl shadow-2xl shadow-orange-500/10 max-w-sm w-full font-sans overflow-hidden flex flex-col gap-3"
+            className="fixed bottom-24 md:bottom-6 right-4 md:right-6 z-[9999] bg-white border border-[#E9E7E0] p-4 rounded-2xl shadow-2xl shadow-[#181816]/10 max-w-sm w-full font-sans overflow-hidden flex flex-col gap-3"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2">
-                <div className="h-8 w-8 rounded-lg bg-orange-500/10 flex items-center justify-center text-primary">
+                <div className="h-8 w-8 rounded-xl bg-[#E6F7F4] flex items-center justify-center text-[#008C76]">
                   <Sparkles className="h-4 w-4" />
                 </div>
                 <div>
-                  <h4 className="text-xs font-black text-gray-900 tracking-tight">WebP Converter Active</h4>
-                  <p className="text-[10px] font-bold text-gray-405 text-primary">Successfully Optimized</p>
+                  <h4 className="text-xs font-extrabold text-[#181816] tracking-tight">WebP Converter Active</h4>
+                  <p className="text-[10px] font-bold text-[#008C76]">Successfully Optimized</p>
                 </div>
               </div>
               <button 
                 onClick={() => setOptToast(null)}
-                className="text-gray-300 hover:text-gray-500 transition-colors p-0.5"
+                className="text-[#6E6C64] hover:text-[#181816] transition-colors p-0.5 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             
-            <div className="bg-gray-50 rounded-lg p-2.5 flex flex-col gap-1.5 text-xs font-mono">
-              <div className="flex justify-between items-center text-gray-500 text-[10px]">
+            <div className="bg-[#EFECE6] rounded-xl p-2.5 flex flex-col gap-1.5 text-xs font-mono">
+              <div className="flex justify-between items-center text-[#57554E] text-[10px]">
                 <span>Original file</span>
                 <span className="truncate max-w-[120px] font-semibold" title={optToast.originalName}>{optToast.originalName}</span>
               </div>
-              <div className="flex justify-between items-center text-gray-500 text-[10px]">
+              <div className="flex justify-between items-center text-[#57554E] text-[10px]">
                 <span>Format converted</span>
-                <span className="font-extrabold text-primary bg-orange-50 px-1.5 py-0.5 rounded text-[9px] uppercase">webp</span>
+                <span className="font-extrabold text-[#008C76] bg-[#E6F7F4] px-1.5 py-0.5 rounded text-[9px] uppercase">webp</span>
               </div>
-              <div className="h-px bg-gray-100" />
+              <div className="h-px bg-[#E9E7E0]" />
               <div className="flex justify-between items-center">
-                <span className="text-gray-600 font-bold">Size saved</span>
-                <span className="text-primary font-black">-{optToast.percentSaved}%</span>
+                <span className="text-[#57554E] font-bold">Size saved</span>
+                <span className="text-[#008C76] font-extrabold">-{optToast.percentSaved}%</span>
               </div>
               <div className="flex justify-between items-center text-[10px]">
-                <span className="text-gray-400">File footprint</span>
-                <span className="text-gray-700 font-bold">
-                  {optToast.originalSizeKb > 1024 ? `${(optToast.originalSizeKb/1024).toFixed(1)} MB` : `${optToast.originalSizeKb} KB`} → <span className="text-primary font-black">{optToast.optimizedSizeKb > 1024 ? `${(optToast.optimizedSizeKb/1024).toFixed(1)} MB` : `${optToast.optimizedSizeKb} KB`}</span>
+                <span className="text-[#6E6C64]">File footprint</span>
+                <span className="text-[#181816] font-bold">
+                  {optToast.originalSizeKb > 1024 ? `${(optToast.originalSizeKb/1024).toFixed(1)} MB` : `${optToast.originalSizeKb} KB`} → <span className="text-[#008C76] font-extrabold">{optToast.optimizedSizeKb > 1024 ? `${(optToast.optimizedSizeKb/1024).toFixed(1)} MB` : `${optToast.optimizedSizeKb} KB`}</span>
                 </span>
               </div>
             </div>
             
-            <div className="flex items-center gap-1.5 text-[9px] font-semibold text-gray-400 select-none">
-              <Check className="h-3 w-3 text-orange-500" />
+            <div className="flex items-center gap-1.5 text-[9px] font-semibold text-[#6E6C64] select-none">
+              <Check className="h-3 w-3 text-[#00A88F]" />
               <span>Reduced raw footprint for lightning-fast loads!</span>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Role-Smart Warm-Stone Floating Pill Mobile Footer Dock */}
+      {(() => {
+        const pendingBookingsCount = bookings.filter((b) => b.status === 'pending').length;
+        let dockItems: MobileDockItem[];
+        let fabConfig: { ariaLabel: string; icon: ComponentType<{ className?: string }>; onClick: () => void };
+
+        if (effectiveRole === 'accounting') {
+          dockItems = [
+            {
+              id: 'home',
+              label: 'Home',
+              icon: Icons.Home,
+              active: activeMenu === 'acc-dashboard' || activeMenu === 'plugin-accounting',
+              onClick: () => setActiveMenu('acc-dashboard' as MenuId),
+            },
+            {
+              id: 'invoices',
+              label: 'Invoices',
+              icon: Icons.FileText,
+              active: activeMenu === 'invoices' || activeMenu === 'acc-sales-ar',
+              onClick: () => setActiveMenu('invoices' as MenuId),
+            },
+            {
+              id: 'payments',
+              label: 'Payments',
+              icon: Icons.CreditCard,
+              active: activeMenu === 'agent-payments' || activeMenu === 'acc-cashbank',
+              badgeDot: pendingAgentPaymentsCount > 0,
+              onClick: () => setActiveMenu('agent-payments' as MenuId),
+            },
+            {
+              id: 'menus',
+              label: 'Menus',
+              icon: Icons.LayoutGrid,
+              active: isSidebarOpen,
+              onClick: () => setIsSidebarOpen(true),
+            },
+          ];
+          fabConfig = {
+            ariaLabel: 'Open accounting reports',
+            icon: Icons.BarChart3,
+            onClick: () => setActiveMenu('acc-reports' as MenuId),
+          };
+        } else if (effectiveRole === 'reservation') {
+          dockItems = [
+            {
+              id: 'bookings',
+              label: 'Bookings',
+              icon: Icons.CalendarCheck,
+              active: activeMenu === 'bookings',
+              badgeDot: pendingBookingsCount > 0,
+              onClick: () => setActiveMenu('bookings' as MenuId),
+            },
+            {
+              id: 'agents',
+              label: 'Agents',
+              icon: Icons.Briefcase,
+              active: activeMenu === 'agents',
+              onClick: () => setActiveMenu('agents' as MenuId),
+            },
+            {
+              id: 'invoices',
+              label: 'Invoices',
+              icon: Icons.FileText,
+              active: activeMenu === 'invoices',
+              onClick: () => setActiveMenu('invoices' as MenuId),
+            },
+            {
+              id: 'menus',
+              label: 'Menus',
+              icon: Icons.LayoutGrid,
+              active: isSidebarOpen,
+              onClick: () => setIsSidebarOpen(true),
+            },
+          ];
+          fabConfig = {
+            ariaLabel: 'Go to bookings',
+            icon: Icons.Plus,
+            onClick: () => setActiveMenu('bookings' as MenuId),
+          };
+        } else if (effectiveRole === 'ticketing_staff') {
+          dockItems = [
+            {
+              id: 'write',
+              label: 'Write',
+              icon: Icons.Radio,
+              active: activeMenu === 'nfc-write',
+              onClick: () => {
+                setNfcTargetBookingId('');
+                setNfcTargetSlotIndex(undefined);
+                setActiveMenu('nfc-write' as MenuId);
+              },
+            },
+            {
+              id: 'bookings',
+              label: 'Bookings',
+              icon: Icons.CalendarCheck,
+              active: activeMenu === 'bookings',
+              badgeDot: pendingBookingsCount > 0,
+              onClick: () => setActiveMenu('bookings' as MenuId),
+            },
+            {
+              id: 'bands',
+              label: 'Bands',
+              icon: Icons.Layers,
+              active: activeMenu === 'nfc-bands',
+              onClick: () => setActiveMenu('nfc-bands' as MenuId),
+            },
+            {
+              id: 'menus',
+              label: 'Menus',
+              icon: Icons.LayoutGrid,
+              active: isSidebarOpen,
+              onClick: () => setIsSidebarOpen(true),
+            },
+          ];
+          fabConfig = {
+            ariaLabel: 'Scan wristband',
+            icon: Icons.ScanLine,
+            onClick: () => setActiveMenu('nfc-station' as MenuId),
+          };
+        } else if (effectiveRole === 'band_inventory_staff') {
+          dockItems = [
+            {
+              id: 'bands',
+              label: 'Stock',
+              icon: Icons.Layers,
+              active: activeMenu === 'nfc-bands',
+              onClick: () => setActiveMenu('nfc-bands' as MenuId),
+            },
+            {
+              id: 'bookings',
+              label: 'Bookings',
+              icon: Icons.CalendarCheck,
+              active: activeMenu === 'bookings',
+              onClick: () => setActiveMenu('bookings' as MenuId),
+            },
+            {
+              id: 'stats',
+              label: 'Stats',
+              icon: Icons.BarChart3,
+              active: activeMenu === 'dashboard',
+              onClick: () => setActiveMenu('dashboard' as MenuId),
+            },
+            {
+              id: 'menus',
+              label: 'Menus',
+              icon: Icons.LayoutGrid,
+              active: isSidebarOpen,
+              onClick: () => setIsSidebarOpen(true),
+            },
+          ];
+          fabConfig = {
+            ariaLabel: 'Write band',
+            icon: Icons.Plus,
+            onClick: () => {
+              setNfcTargetBookingId('');
+              setNfcTargetSlotIndex(undefined);
+              setActiveMenu('nfc-write' as MenuId);
+            },
+          };
+        } else {
+          dockItems = [
+            {
+              id: 'home',
+              label: 'Today',
+              icon: Icons.Home,
+              active: activeMenu === 'dashboard',
+              onClick: () => setActiveMenu('dashboard' as MenuId),
+            },
+            {
+              id: 'bookings',
+              label: 'Bookings',
+              icon: Icons.CalendarCheck,
+              active: activeMenu === 'bookings',
+              badgeDot: pendingBookingsCount > 0,
+              onClick: () => setActiveMenu('bookings' as MenuId),
+            },
+            {
+              id: 'invoices',
+              label: 'Finance',
+              icon: Icons.FileText,
+              active: activeMenu === 'invoices' || activeMenu === 'agent-payments' || activeMenu === 'acc-dashboard',
+              badgeDot: pendingAgentPaymentsCount > 0,
+              onClick: () => setActiveMenu('invoices' as MenuId),
+            },
+            {
+              id: 'menus',
+              label: 'Menus',
+              icon: Icons.LayoutGrid,
+              active: isSidebarOpen,
+              onClick: () => setIsSidebarOpen(true),
+            },
+          ];
+          fabConfig = {
+            ariaLabel: 'Scan wristband',
+            icon: Icons.ScanLine,
+            onClick: () => setActiveMenu('nfc-station' as MenuId),
+          };
+        }
+
+        return (
+          <MobileFloatingDock
+            ariaLabel="Admin mobile navigation"
+            items={dockItems}
+            fab={fabConfig}
+          />
+        );
+      })()}
     </div>
   );
 }
