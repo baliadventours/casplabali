@@ -1027,12 +1027,12 @@ export default function AgentPortal() {
       showToast('error', 'Please select at least one product.');
       return;
     }
-    if (!guestName.trim()) {
-      showToast('error', 'Please enter guest name.');
+    if (!guestName.trim() || !bookingDate) {
+      showToast('error', 'Please enter guest name and travel date.');
       return;
     }
 
-    const safeDate = bookingDate || tomorrowYmd();
+    const safeDate = bookingDate;
     const totalPax = Math.max(1, bookingCalc.totalPax);
     const isCreditMethod =
       bookingPaymentChoice.toLowerCase().includes('credit') ||
@@ -2368,19 +2368,34 @@ export default function AgentPortal() {
                   </div>
                 )}
 
-                {/* ONLY Required Field: Guest Name */}
-                <div className="space-y-1.5 pt-2 border-t border-[#F1F5F9]">
-                  <label className="text-xs font-bold text-[#0F172A]">
-                    Guest Name <span className="text-red-600">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={guestName}
-                    onChange={(e) => setGuestName(e.target.value)}
-                    placeholder="Enter lead guest name"
-                    className="w-full min-h-[44px] px-3.5 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
-                  />
+                {/* Required Fields: Guest Name & Travel Date */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-2 border-t border-[#F1F5F9]">
+                  <div className="sm:col-span-7 space-y-1.5">
+                    <label className="text-xs font-bold text-[#0F172A]">
+                      Guest Name <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={guestName}
+                      onChange={(e) => setGuestName(e.target.value)}
+                      placeholder="Enter lead guest name"
+                      className="w-full min-h-[44px] px-3.5 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                    />
+                  </div>
+                  <div className="sm:col-span-5 space-y-1.5">
+                    <label className="text-xs font-bold text-[#0F172A]">
+                      Travel Date <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      min={todayYmd()}
+                      value={bookingDate}
+                      onChange={(e) => setBookingDate(e.target.value)}
+                      className="w-full min-h-[44px] px-3 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                    />
+                  </div>
                 </div>
 
                 {/* Collapsible Optional Fields */}
@@ -2396,7 +2411,7 @@ export default function AgentPortal() {
                         Optional details
                       </div>
                       <div className="text-[11px] text-[#64748B] tabular-nums truncate">
-                        {bookingDate} · {bookingTimeSlot} ·{' '}
+                        {bookingTimeSlot} WITA ·{' '}
                         {guestPhone || guestEmail || guestCountry
                           ? 'Contact added'
                           : 'Phone, email, country, notes'}
@@ -2411,35 +2426,21 @@ export default function AgentPortal() {
 
                   {showOptionalBookingFields && (
                     <div className="p-3.5 space-y-3 border-t border-[#E2E8F0] bg-white">
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-[#475569]">
-                            Travel Date
-                          </label>
-                          <input
-                            type="date"
-                            min={todayYmd()}
-                            value={bookingDate}
-                            onChange={(e) => setBookingDate(e.target.value)}
-                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-[11px] font-semibold text-[#475569]">
-                            Time Slot
-                          </label>
-                          <select
-                            value={bookingTimeSlot}
-                            onChange={(e) => setBookingTimeSlot(e.target.value)}
-                            className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
-                          >
-                            {TIME_SLOTS.map((t) => (
-                              <option key={t} value={t}>
-                                {t} WITA
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-[#475569]">
+                          Time Slot
+                        </label>
+                        <select
+                          value={bookingTimeSlot}
+                          onChange={(e) => setBookingTimeSlot(e.target.value)}
+                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                        >
+                          {TIME_SLOTS.map((t) => (
+                            <option key={t} value={t}>
+                              {t} WITA
+                            </option>
+                          ))}
+                        </select>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2596,7 +2597,7 @@ export default function AgentPortal() {
 
               {/* Mobile quick-jump strip when products are selected */}
               {bookingCalc.lines.length > 0 && (
-                <div className="lg:hidden fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] inset-x-3.5 z-30">
+                <div className="lg:hidden fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] inset-x-4 z-30">
                   <button
                     type="button"
                     onClick={() =>
@@ -3139,17 +3140,17 @@ export default function AgentPortal() {
           {/* TAB 6: INVOICES & PAYMENT HISTORY                               */}
           {/* =============================================================== */}
           {activeTab === 'invoices' && (
-            <div className="space-y-5">
-              {/* Sub-tab Switcher */}
-              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl">
+            <div className="space-y-4">
+              {/* Pill Sub-tab Switcher */}
+              <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-full self-start">
                   <button
                     type="button"
                     onClick={() => setInvoiceSubTab('invoices')}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                       invoiceSubTab === 'invoices'
-                        ? 'bg-white text-[#0F172A] shadow-xs'
-                        : 'text-[#64748B]'
+                        ? 'bg-[#0F172A] text-white shadow-xs'
+                        : 'text-[#64748B] hover:text-[#0F172A]'
                     }`}
                   >
                     Invoices ({agentBookings.filter((b) => b.status !== 'cancelled').length})
@@ -3157,22 +3158,22 @@ export default function AgentPortal() {
                   <button
                     type="button"
                     onClick={() => setInvoiceSubTab('payment-history')}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                       invoiceSubTab === 'payment-history'
-                        ? 'bg-white text-[#0F172A] shadow-xs'
-                        : 'text-[#64748B]'
+                        ? 'bg-[#0F172A] text-white shadow-xs'
+                        : 'text-[#64748B] hover:text-[#0F172A]'
                     }`}
                   >
-                    Payment History ({confirmedReceipts.length + agentPaymentSubmissions.length})
+                    Payments ({confirmedReceipts.length + agentPaymentSubmissions.length})
                   </button>
                 </div>
 
                 {invoiceSubTab === 'invoices' ? (
-                  <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl">
+                  <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-full self-start sm:self-auto">
                     {(
                       [
                         { id: 'all', label: 'All' },
-                        { id: 'unpaid', label: 'Open / Unpaid' },
+                        { id: 'unpaid', label: 'Open' },
                         { id: 'paid', label: 'Paid' },
                       ] as const
                     ).map((f) => (
@@ -3180,10 +3181,10 @@ export default function AgentPortal() {
                         key={f.id}
                         type="button"
                         onClick={() => setInvoiceStatusFilter(f.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                           invoiceStatusFilter === f.id
-                            ? 'bg-white text-[#0F172A] shadow-xs'
-                            : 'text-[#64748B]'
+                            ? 'bg-[#0F172A] text-white shadow-xs'
+                            : 'text-[#64748B] hover:text-[#0F172A]'
                         }`}
                       >
                         {f.label}
@@ -3194,7 +3195,7 @@ export default function AgentPortal() {
                   <button
                     type="button"
                     onClick={() => selectTab('payment-form')}
-                    className="min-h-[38px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    className="min-h-[38px] px-4 rounded-full bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer whitespace-nowrap self-start sm:self-auto"
                   >
                     Submit New Payment
                   </button>
@@ -3204,86 +3205,109 @@ export default function AgentPortal() {
               {invoiceSubTab === 'invoices' ? (
                 <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
                   {filteredInvoices.length === 0 ? (
-                    <div className="p-10 text-center text-sm text-[#64748B]">
+                    <div className="p-8 text-center text-xs sm:text-sm text-[#64748B]">
                       No invoices match this filter.
                     </div>
                   ) : (
-                    <div className="divide-y divide-[#F1F5F9]">
-                      <div className="hidden md:grid md:grid-cols-12 gap-3 px-5 py-3 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                        <div className="col-span-2">Invoice # / Due</div>
-                        <div className="col-span-3">Guest / Product</div>
-                        <div className="col-span-2 text-right">Net Billable</div>
-                        <div className="col-span-2 text-right">Paid / Balance</div>
-                        <div className="col-span-1">Status</div>
-                        <div className="col-span-2 text-right">Actions</div>
-                      </div>
-                      {filteredInvoices.map(({ booking, summary }) => (
-                        <div
-                          key={booking.id}
-                          className="px-5 py-3.5 hover:bg-[#F8FAFC] grid grid-cols-1 md:grid-cols-12 gap-3 items-center transition-colors"
-                        >
-                          <div className="md:col-span-2 tabular-nums">
-                            <div className="text-xs font-bold text-[#0F172A]">
-                              {summary.invoiceNumber}
-                            </div>
-                            <div className="text-xs text-[#64748B]">Due {summary.invoiceDueDate}</div>
-                          </div>
-                          <div className="md:col-span-3 min-w-0">
-                            <div className="text-sm font-semibold text-[#0F172A] truncate">
-                              {booking.customerData?.fullName || 'Guest'}
-                            </div>
-                            <div className="text-xs text-[#64748B] truncate">
-                              {booking.tourTitle || booking.packageName} · {summary.totalPax} Pax
-                            </div>
-                          </div>
-                          <div className="md:col-span-2 md:text-right tabular-nums">
-                            <div className="text-sm font-bold text-[#0F172A]">
-                              {formatIDR(summary.billableTotal)}
-                            </div>
-                            {summary.comm > 0 && (
-                              <div className="text-[11px] text-[#0F766E]">
-                                Less {formatIDR(summary.comm)} comm.
-                              </div>
-                            )}
-                          </div>
-                          <div className="md:col-span-2 md:text-right tabular-nums">
-                            <div className="text-xs text-[#475569]">
-                              Paid: {formatIDR(summary.paidAmount)}
-                            </div>
-                            <div
-                              className={`text-xs font-bold ${
-                                summary.balanceDue > 0 ? 'text-[#D97706]' : 'text-[#059669]'
-                              }`}
-                            >
-                              Due: {formatIDR(summary.balanceDue)}
-                            </div>
-                          </div>
-                          <div className="md:col-span-1">
-                            <span className={`text-xs font-semibold ${summary.statusMeta.textClass}`}>
-                              {summary.statusMeta.shortLabel}
-                            </span>
-                          </div>
-                          <div className="md:col-span-2 flex items-center md:justify-end gap-2">
-                            <button
-                              type="button"
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse text-left">
+                        <thead>
+                          <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                            <th className="py-2.5 pl-4 pr-2 whitespace-nowrap">Invoice #</th>
+                            <th className="py-2.5 px-2 whitespace-nowrap">Guest</th>
+                            <th className="py-2.5 px-2 whitespace-nowrap text-right hidden sm:table-cell">
+                              Billable
+                            </th>
+                            <th className="py-2.5 px-2 whitespace-nowrap text-right hidden md:table-cell">
+                              Paid
+                            </th>
+                            <th className="py-2.5 px-2 whitespace-nowrap text-right">Balance</th>
+                            <th className="py-2.5 px-2 whitespace-nowrap">Status</th>
+                            <th className="py-2.5 pl-2 pr-4 whitespace-nowrap text-right">
+                              Action
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#F1F5F9] text-xs tabular-nums">
+                          {filteredInvoices.map(({ booking, summary }) => (
+                            <tr
+                              key={booking.id}
                               onClick={() => setInvoiceModalBooking(booking)}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F172A] inline-flex items-center gap-1 cursor-pointer"
+                              className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
                             >
-                              <Printer className="w-3.5 h-3.5 text-[#64748B]" />
-                              <span>View</span>
-                            </button>
-                            {summary.balanceDue > 0 && booking.paymentStatus !== 'paid' && (
-                              <button
-                                type="button"
-                                onClick={() => openPayFormForBooking(booking)}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
+                              <td className="py-2.5 pl-4 pr-2 whitespace-nowrap align-middle">
+                                <div className="font-semibold text-[#0F172A]">
+                                  {summary.invoiceNumber}
+                                </div>
+                                <div className="text-[11px] text-[#64748B]">
+                                  Due {summary.invoiceDueDate}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-2 max-w-[180px] align-middle">
+                                <div className="font-semibold text-[#0F172A] truncate">
+                                  {booking.customerData?.fullName || 'Guest'}
+                                </div>
+                                <div className="text-[11px] text-[#64748B] truncate">
+                                  {booking.tourTitle || booking.packageName} · {summary.totalPax}p
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-2 text-right whitespace-nowrap align-middle hidden sm:table-cell">
+                                <div className="font-semibold text-[#0F172A]">
+                                  {formatIDR(summary.billableTotal)}
+                                </div>
+                                {summary.comm > 0 && (
+                                  <div className="text-[10px] text-[#0F766E]">
+                                    -{formatIDR(summary.comm)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-2 text-right whitespace-nowrap align-middle hidden md:table-cell text-[#475569]">
+                                {formatIDR(summary.paidAmount)}
+                              </td>
+                              <td className="py-2.5 px-2 text-right whitespace-nowrap align-middle">
+                                <span
+                                  className={`font-bold ${
+                                    summary.balanceDue > 0 ? 'text-[#D97706]' : 'text-[#059669]'
+                                  }`}
+                                >
+                                  {formatIDR(summary.balanceDue)}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-2 whitespace-nowrap align-middle">
+                                <span className={`font-semibold ${summary.statusMeta.textClass}`}>
+                                  {summary.statusMeta.shortLabel}
+                                </span>
+                              </td>
+                              <td
+                                className="py-2.5 pl-2 pr-4 whitespace-nowrap align-middle text-right"
+                                onClick={(e) => e.stopPropagation()}
                               >
-                                Pay
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    aria-label={`View invoice ${summary.invoiceNumber}`}
+                                    title="View Invoice"
+                                    onClick={() => setInvoiceModalBooking(booking)}
+                                    className="min-w-[30px] min-h-[30px] px-2 rounded-lg border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] inline-flex items-center justify-center gap-1 cursor-pointer"
+                                  >
+                                    <Printer className="w-3.5 h-3.5 text-[#64748B]" />
+                                    <span className="hidden lg:inline font-semibold">View</span>
+                                  </button>
+                                  {summary.balanceDue > 0 && booking.paymentStatus !== 'paid' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openPayFormForBooking(booking)}
+                                      className="min-h-[30px] px-2.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold cursor-pointer"
+                                    >
+                                      Pay
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   )}
                 </div>
@@ -4046,95 +4070,114 @@ export default function AgentPortal() {
         onToast={showToast}
       />
 
-      {/* Instagram-style Fixed Mobile Bottom Footer Navigation */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white/95 backdrop-blur-md border-t border-[#E2E8F0] pb-[env(safe-area-inset-bottom)]"
-      >
-        <div className="grid grid-cols-5 h-16 max-w-lg mx-auto">
-          {(
-            [
-              {
-                id: 'bookings',
-                label: 'Booking',
-                icon: Calendar,
-                active: !mobileMenuOpen && activeTab === 'bookings',
-                badge: summaryStats.activeBookings,
-                onClick: () => selectTab('bookings'),
-              },
-              {
-                id: 'invoices',
-                label: 'Invoice',
-                icon: Receipt,
-                active: !mobileMenuOpen && activeTab === 'invoices',
-                badge: summaryStats.unpaidInvoiceCount,
-                onClick: () => selectTab('invoices'),
-              },
-              {
-                id: 'payment-form',
-                label: 'Payment',
-                icon: CreditCard,
-                active: !mobileMenuOpen && activeTab === 'payment-form',
-                badge: 0,
-                onClick: () => selectTab('payment-form'),
-              },
-              {
-                id: 'contract-rates',
-                label: 'Contract Rate',
-                icon: BadgePercent,
-                active: !mobileMenuOpen && activeTab === 'contract-rates',
-                badge: 0,
-                onClick: () => selectTab('contract-rates'),
-              },
-              {
-                id: 'all-menus',
-                label: 'All Menus',
-                icon: Menu,
-                active: mobileMenuOpen,
-                badge: 0,
-                onClick: () => setMobileMenuOpen(true),
-              },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={item.onClick}
-                aria-current={item.active ? 'page' : undefined}
-                className={`relative h-full min-h-[44px] px-0.5 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer active:bg-slate-50 ${
-                  item.active ? 'text-[#0F766E]' : 'text-[#64748B] hover:text-[#0F172A]'
-                }`}
-              >
-                {item.active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-b-full bg-[#0F766E]"
-                  />
-                )}
-                <span className="relative flex items-center justify-center">
+      {/* Floating Pill Dock Mobile Navigation */}
+      <div className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-4 z-40 lg:hidden flex justify-center pointer-events-none">
+        <nav
+          aria-label="Mobile quick navigation"
+          className="pointer-events-auto w-full max-w-[390px] bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-full shadow-[0_8px_28px_rgba(15,23,42,0.10)] p-1.5"
+        >
+          <div className="grid grid-cols-5 items-center gap-1">
+            {(
+              [
+                {
+                  id: 'bookings',
+                  label: 'Booking',
+                  icon: Calendar,
+                  active: !mobileMenuOpen && activeTab === 'bookings',
+                  badge: summaryStats.activeBookings,
+                  onClick: () => selectTab('bookings'),
+                },
+                {
+                  id: 'invoices',
+                  label: 'Invoice',
+                  icon: Receipt,
+                  active: !mobileMenuOpen && activeTab === 'invoices',
+                  badge: summaryStats.unpaidInvoiceCount,
+                  onClick: () => selectTab('invoices'),
+                },
+                {
+                  id: 'payment-form',
+                  label: 'Payment',
+                  icon: CreditCard,
+                  active: !mobileMenuOpen && activeTab === 'payment-form',
+                  badge: 0,
+                  onClick: () => selectTab('payment-form'),
+                },
+                {
+                  id: 'contract-rates',
+                  label: 'Contract Rate',
+                  icon: BadgePercent,
+                  active: !mobileMenuOpen && activeTab === 'contract-rates',
+                  badge: 0,
+                  onClick: () => selectTab('contract-rates'),
+                },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  aria-label={item.label}
+                  title={item.label}
+                  aria-current={item.active ? 'page' : undefined}
+                  className={`relative h-11 min-h-[44px] rounded-full flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                    item.active
+                      ? 'bg-[#0F172A] text-white shadow-xs'
+                      : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F8FAFC]'
+                  }`}
+                >
                   <Icon
-                    className={`w-5 h-5 ${item.active ? 'stroke-[2.25]' : 'stroke-[1.75]'}`}
+                    className={`w-[20px] h-[20px] ${
+                      item.active ? 'stroke-[2.25]' : 'stroke-[1.75]'
+                    }`}
                   />
                   {item.badge > 0 && (
-                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#0F766E] text-white text-[9px] font-bold leading-4 text-center tabular-nums">
+                    <span
+                      className={`absolute top-1.5 right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold leading-4 text-center tabular-nums ${
+                        item.active
+                          ? 'bg-[#0F766E] text-white ring-2 ring-[#0F172A]'
+                          : 'bg-[#0F766E] text-white'
+                      }`}
+                    >
                       {item.badge > 99 ? '99+' : item.badge}
                     </span>
                   )}
-                </span>
-                <span
-                  className={`text-[9.5px] min-[370px]:text-[10px] leading-none tracking-tight whitespace-nowrap truncate max-w-full ${
-                    item.active ? 'font-bold' : 'font-medium'
-                  }`}
-                >
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+                </button>
+              );
+            })}
+
+            {/* Far-right initials circle button for All Menus */}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="All Menus"
+              title="All Menus"
+              aria-expanded={mobileMenuOpen}
+              className="h-11 min-h-[44px] rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+            >
+              <span
+                className={`w-9 h-9 rounded-full text-white text-xs font-bold flex items-center justify-center tracking-tight transition-all ${
+                  mobileMenuOpen
+                    ? 'bg-[#0F172A] ring-2 ring-[#0F766E] ring-offset-2'
+                    : 'bg-[#0F766E] hover:bg-[#115E59]'
+                }`}
+              >
+                {(() => {
+                  const src = String(
+                    agentProfile?.companyName || agentProfile?.name || user?.email || 'MN'
+                  ).trim();
+                  const parts = src.split(/\s+/).filter(Boolean);
+                  return parts.length >= 2
+                    ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+                    : src.slice(0, 2).toUpperCase();
+                })()}
+              </span>
+            </button>
+          </div>
+        </nav>
+      </div>
     </div>
   );
 }
