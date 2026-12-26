@@ -194,6 +194,8 @@ export default function AgentManagementHub({
           raw.productContracts && typeof raw.productContracts === 'object'
             ? raw.productContracts
             : {},
+        excludedCategories: Array.isArray(raw.excludedCategories) ? raw.excludedCategories : [],
+        excludedProductIds: Array.isArray(raw.excludedProductIds) ? raw.excludedProductIds : [],
       });
     });
 
@@ -224,6 +226,8 @@ export default function AgentManagementHub({
             bankAccountHolder: u.payoutDetails?.accountHolder || (u as any).bankAccountHolder || '',
             status: 'active',
             productContracts: {},
+            excludedCategories: [],
+            excludedProductIds: [],
           });
         }
       });

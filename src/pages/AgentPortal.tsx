@@ -14,6 +14,7 @@ import {
 import { signOut } from 'firebase/auth';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   BadgePercent,
   Banknote,
@@ -110,6 +111,8 @@ interface AgentContractProfile {
   status: 'active' | 'paused';
   notes?: string;
   productContracts: Record<string, AgentProductContract>;
+  excludedCategories?: CategoryModuleKey[];
+  excludedProductIds?: string[];
 }
 
 interface CatalogRateItem {
@@ -233,6 +236,61 @@ function tomorrowYmd(): string {
   return `${y}-${m}-${day}`;
 }
 
+type DatePreset = 'all' | 'today' | 'tomorrow' | '7d' | 'month' | 'custom';
+
+function normalizeToYmd(raw: any): string {
+  if (!raw) return '';
+  if (typeof raw === 'string') {
+    const match = raw.match(/^\d{4}-\d{2}-\d{2}/);
+    if (match) return match[0];
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+    }
+    return '';
+  }
+  const d =
+    typeof raw?.toDate === 'function'
+      ? raw.toDate()
+      : raw instanceof Date
+      ? raw
+      : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function matchesDatePreset(rawDate: any, preset: DatePreset, customDate: string): boolean {
+  if (preset === 'all') return true;
+  const ymd = normalizeToYmd(rawDate);
+  if (!ymd) return false;
+  const today = todayYmd();
+  if (preset === 'today') return ymd === today;
+  if (preset === 'tomorrow') return ymd === tomorrowYmd();
+  if (preset === 'custom') return !customDate || ymd === customDate;
+  if (preset === 'month') return ymd.slice(0, 7) === today.slice(0, 7);
+  if (preset === '7d') {
+    const now = new Date(`${today}T00:00:00`);
+    const target = new Date(`${ymd}T00:00:00`);
+    if (Number.isNaN(target.getTime())) return false;
+    const diffDays = Math.round((target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+    return Math.abs(diffDays) <= 7;
+  }
+  return true;
+}
+
+const DATE_PRESET_OPTIONS: Array<{ value: DatePreset; label: string }> = [
+  { value: 'all', label: 'All dates' },
+  { value: 'today', label: 'Today' },
+  { value: 'tomorrow', label: 'Tomorrow' },
+  { value: '7d', label: '±7 days' },
+  { value: 'month', label: 'This month' },
+  { value: 'custom', label: 'Pick date' },
+];
+
 function downloadCsvFile(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const escape = (cell: string | number) => {
     const s = String(cell ?? '');
@@ -310,11 +368,29 @@ export default function AgentPortal() {
   // Filters
   const [bookingSearch, setBookingSearch] = useState('');
   const [bookingStatusFilter, setBookingStatusFilter] = useState<'all' | 'active' | 'completed' | 'cancelled'>('all');
+  const [bookingPaymentFilter, setBookingPaymentFilter] = useState<'all' | 'unpaid' | 'paid'>('all');
+  const [bookingDatePreset, setBookingDatePreset] = useState<DatePreset>('all');
+  const [bookingCustomDate, setBookingCustomDate] = useState<string>(todayYmd());
+
   const [rateSearch, setRateSearch] = useState('');
   const [rateCategoryFilter, setRateCategoryFilter] = useState<'all' | CategoryModuleKey>('all');
+
+  const [txSearch, setTxSearch] = useState('');
   const [txFilter, setTxFilter] = useState<'all' | 'bookings' | 'onsite' | 'payouts'>('all');
+  const [txDatePreset, setTxDatePreset] = useState<DatePreset>('all');
+  const [txCustomDate, setTxCustomDate] = useState<string>(todayYmd());
+
   const [invoiceSubTab, setInvoiceSubTab] = useState<'invoices' | 'payment-history'>('invoices');
+  const [invoiceSearch, setInvoiceSearch] = useState('');
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | 'unpaid' | 'paid'>('all');
+  const [invoiceDatePreset, setInvoiceDatePreset] = useState<DatePreset>('all');
+  const [invoiceCustomDate, setInvoiceCustomDate] = useState<string>(todayYmd());
+
+  const [paymentSearch, setPaymentSearch] = useState('');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | 'pending' | 'verified' | 'rejected'>('all');
+  const [paymentDatePreset, setPaymentDatePreset] = useState<DatePreset>('all');
+  const [paymentCustomDate, setPaymentCustomDate] = useState<string>(todayYmd());
+
   const [overviewFeedTab, setOverviewFeedTab] = useState<'active' | 'invoices' | 'all'>('active');
 
   // New Booking Form State (multi-product cart; Guest Name is the only required field)
@@ -334,6 +410,7 @@ export default function AgentPortal() {
   const [pickupAddress, setPickupAddress] = useState('');
   const [agentVoucherRef, setAgentVoucherRef] = useState('');
   const [specialNotes, setSpecialNotes] = useState('');
+  const [bookingStep, setBookingStep] = useState<'details' | 'payment'>('details');
   const [bookingPaymentChoice, setBookingPaymentChoice] = useState<string>('Agent Credit Invoice');
   const [submittingBooking, setSubmittingBooking] = useState(false);
 
@@ -362,6 +439,9 @@ export default function AgentPortal() {
   const selectTab = (tab: AgentPortalTab) => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
+    if (tab !== 'new-booking') {
+      setBookingStep('details');
+    }
     const next = new URLSearchParams(searchParams);
     next.set('tab', tab);
     setSearchParams(next, { replace: true });
@@ -520,6 +600,12 @@ export default function AgentPortal() {
           matchedDoc.productContracts && typeof matchedDoc.productContracts === 'object'
             ? matchedDoc.productContracts
             : {},
+        excludedCategories: Array.isArray(matchedDoc.excludedCategories)
+          ? matchedDoc.excludedCategories
+          : [],
+        excludedProductIds: Array.isArray(matchedDoc.excludedProductIds)
+          ? matchedDoc.excludedProductIds
+          : [],
       };
     }
 
@@ -545,6 +631,8 @@ export default function AgentPortal() {
       bankAccountHolder: profile?.payoutDetails?.accountHolder || '',
       status: 'active',
       productContracts: {},
+      excludedCategories: [],
+      excludedProductIds: [],
     };
   }, [agentDocs, user, profile, effectiveRole]);
 
@@ -790,7 +878,11 @@ export default function AgentPortal() {
         );
       });
 
-    return items.sort((a, b) => a.name.localeCompare(b.name));
+    const excludedCats = new Set(agentProfile.excludedCategories || []);
+    const excludedIds = new Set(agentProfile.excludedProductIds || []);
+    return items
+      .filter((item) => !excludedCats.has(item.categoryKey) && !excludedIds.has(item.id))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }, [agentProfile, categoryProducts, legacyTours]);
 
   // Multi-product booking line helpers
@@ -1019,6 +1111,30 @@ export default function AgentPortal() {
   // =========================================================================
   // HANDLER 1: SUBMIT NEW AGENT BOOKING (MULTI-PRODUCT, LOCKED CONTRACT RATE)
   // =========================================================================
+  const goToPaymentStep = () => {
+    if (bookingCalc.lines.length === 0) {
+      showToast('error', 'Please select at least one product.');
+      return;
+    }
+    if (!guestName.trim()) {
+      const input = document.getElementById(
+        'agent-guest-name-input'
+      ) as HTMLInputElement | null;
+      input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      window.setTimeout(() => input?.focus(), 300);
+      showToast('error', 'Please enter guest name to continue.');
+      return;
+    }
+    if (!bookingDate) {
+      const btn = document.getElementById('agent-travel-date-btn');
+      btn?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      showToast('error', 'Please select a travel date.');
+      return;
+    }
+    setBookingStep('payment');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleCreateAgentBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!agentProfile || !user) return;
@@ -1031,6 +1147,7 @@ export default function AgentPortal() {
       return;
     }
     if (!guestName.trim() || !bookingDate) {
+      setBookingStep('details');
       showToast('error', 'Please enter guest name and travel date.');
       return;
     }
@@ -1194,6 +1311,7 @@ export default function AgentPortal() {
       setSelectedBookingLines([]);
       setExpandedChildLines({});
       setShowOptionalBookingFields(false);
+      setBookingStep('details');
       setGuestName('');
       setGuestEmail('');
       setGuestPhone('');
@@ -1381,6 +1499,11 @@ export default function AgentPortal() {
       }
       if (bookingStatusFilter === 'completed' && b.status !== 'completed') return false;
       if (bookingStatusFilter === 'cancelled' && b.status !== 'cancelled') return false;
+      if (bookingPaymentFilter === 'paid' && b.paymentStatus !== 'paid') return false;
+      if (bookingPaymentFilter === 'unpaid' && b.paymentStatus === 'paid') return false;
+      if (!matchesDatePreset(b.date || (b as any).createdAt, bookingDatePreset, bookingCustomDate)) {
+        return false;
+      }
       if (!q) return true;
       const invNo = buildDeterministicInvoiceNumber(b).toLowerCase();
       return (
@@ -1391,7 +1514,14 @@ export default function AgentPortal() {
         String(b.agentBookingId || '').toLowerCase().includes(q)
       );
     });
-  }, [agentBookings, bookingSearch, bookingStatusFilter]);
+  }, [
+    agentBookings,
+    bookingSearch,
+    bookingStatusFilter,
+    bookingPaymentFilter,
+    bookingDatePreset,
+    bookingCustomDate,
+  ]);
 
   const filteredRates = useMemo(() => {
     const q = rateSearch.trim().toLowerCase();
@@ -1416,21 +1546,92 @@ export default function AgentPortal() {
   }, [catalogRates, bookingProductSearch, bookingCategoryFilter]);
 
   const filteredInvoices = useMemo(() => {
+    const q = invoiceSearch.trim().toLowerCase();
     return agentBookings
       .filter((b) => b.status !== 'cancelled')
       .map((b) => ({ booking: b, summary: buildBookingInvoiceSummary(b) }))
       .filter((x) => {
-        if (invoiceStatusFilter === 'unpaid') return x.booking.paymentStatus !== 'paid';
-        if (invoiceStatusFilter === 'paid') return x.booking.paymentStatus === 'paid';
-        return true;
+        if (invoiceStatusFilter === 'unpaid' && x.booking.paymentStatus === 'paid') return false;
+        if (invoiceStatusFilter === 'paid' && x.booking.paymentStatus !== 'paid') return false;
+        if (invoiceDatePreset !== 'all') {
+          const matchesTravel = matchesDatePreset(
+            x.booking.date || (x.booking as any).createdAt,
+            invoiceDatePreset,
+            invoiceCustomDate
+          );
+          const matchesDue = matchesDatePreset(
+            x.summary.invoiceDueDate,
+            invoiceDatePreset,
+            invoiceCustomDate
+          );
+          if (!matchesTravel && !matchesDue) return false;
+        }
+        if (!q) return true;
+        return (
+          x.summary.invoiceNumber.toLowerCase().includes(q) ||
+          x.booking.id.toLowerCase().includes(q) ||
+          String(x.booking.customerData?.fullName || '').toLowerCase().includes(q) ||
+          String(x.booking.tourTitle || x.booking.packageName || '').toLowerCase().includes(q)
+        );
       });
-  }, [agentBookings, invoiceStatusFilter]);
+  }, [agentBookings, invoiceStatusFilter, invoiceSearch, invoiceDatePreset, invoiceCustomDate]);
+
+  const filteredPaymentSubmissions = useMemo(() => {
+    const q = paymentSearch.trim().toLowerCase();
+    return agentPaymentSubmissions.filter((sub) => {
+      const normalizedStatus = String(sub.status || 'pending').toLowerCase();
+      if (paymentStatusFilter === 'verified' && normalizedStatus !== 'verified') return false;
+      if (paymentStatusFilter === 'rejected' && normalizedStatus !== 'rejected') return false;
+      if (
+        paymentStatusFilter === 'pending' &&
+        normalizedStatus !== 'pending' &&
+        normalizedStatus !== 'pending_verification'
+      ) {
+        return false;
+      }
+      if (!matchesDatePreset(sub.transferDate || sub.createdAt, paymentDatePreset, paymentCustomDate)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        String(sub.referenceCode || '').toLowerCase().includes(q) ||
+        String(sub.transferReference || '').toLowerCase().includes(q) ||
+        String(sub.senderAccountName || '').toLowerCase().includes(q) ||
+        String(sub.senderBank || '').toLowerCase().includes(q) ||
+        String(sub.paymentMethod || '').toLowerCase().includes(q) ||
+        (sub.invoiceNumbers || []).some((n) => String(n).toLowerCase().includes(q))
+      );
+    });
+  }, [
+    agentPaymentSubmissions,
+    paymentSearch,
+    paymentStatusFilter,
+    paymentDatePreset,
+    paymentCustomDate,
+  ]);
+
+  const filteredConfirmedReceipts = useMemo(() => {
+    const q = paymentSearch.trim().toLowerCase();
+    return confirmedReceipts.filter((rc) => {
+      if (paymentStatusFilter === 'pending' || paymentStatusFilter === 'rejected') return false;
+      if (!matchesDatePreset(rc.date || rc.createdAt, paymentDatePreset, paymentCustomDate)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        String(rc.docNumber || '').toLowerCase().includes(q) ||
+        String(rc.referenceDocNo || '').toLowerCase().includes(q) ||
+        String(rc.itemSummary || '').toLowerCase().includes(q)
+      );
+    });
+  }, [confirmedReceipts, paymentSearch, paymentStatusFilter, paymentDatePreset, paymentCustomDate]);
 
   // Unified transaction ledger entries (Bookings + On-Site Commissions + Payouts)
   const transactionLedger = useMemo(() => {
     const rows: Array<{
       id: string;
       date: string;
+      rawDate: any;
       type: 'booking' | 'onsite' | 'payout';
       typeLabel: string;
       reference: string;
@@ -1451,6 +1652,7 @@ export default function AgentPortal() {
         rows.push({
           id: `bk_${b.id}`,
           date: b.date || formatDateShort((b as any).createdAt),
+          rawDate: b.date || (b as any).createdAt,
           type: 'booking',
           typeLabel: b.agentContractMode === 'net_rate' ? 'Net Booking' : 'Booking',
           reference: `#${b.id.slice(-6).toUpperCase()}`,
@@ -1475,6 +1677,7 @@ export default function AgentPortal() {
       rows.push({
         id: `py_${p.id}`,
         date: formatDateShort(p.createdAt),
+        rawDate: p.createdAt,
         type: isOnsite ? 'onsite' : 'payout',
         typeLabel: isOnsite ? 'On-Site Add-On Comm.' : 'Commission Payout',
         reference: p.posOrderRef || `PAY-${String(p.id).slice(-5).toUpperCase()}`,
@@ -1489,6 +1692,7 @@ export default function AgentPortal() {
       });
     });
 
+    const q = txSearch.trim().toLowerCase();
     return rows
       .filter((r) => {
         if (txFilter === 'bookings') return r.type === 'booking';
@@ -1496,8 +1700,18 @@ export default function AgentPortal() {
         if (txFilter === 'payouts') return r.type === 'payout';
         return true;
       })
+      .filter((r) => matchesDatePreset(r.rawDate, txDatePreset, txCustomDate))
+      .filter((r) => {
+        if (!q) return true;
+        return (
+          r.reference.toLowerCase().includes(q) ||
+          r.description.toLowerCase().includes(q) ||
+          r.typeLabel.toLowerCase().includes(q) ||
+          r.statusLabel.toLowerCase().includes(q)
+        );
+      })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [agentBookings, agentPayouts, txFilter]);
+  }, [agentBookings, agentPayouts, txFilter, txSearch, txDatePreset, txCustomDate]);
 
   if (authLoading || !user) {
     return (
@@ -2205,9 +2419,54 @@ export default function AgentPortal() {
           {/* TAB 2: QUICK MULTI-PRODUCT BOOKING                              */}
           {/* =============================================================== */}
           {activeTab === 'new-booking' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
+            <div className="space-y-4">
+              {/* Step Progress Bar */}
+              <div className="bg-white border border-[#E9E7E0] rounded-full p-1.5 flex items-center gap-1.5 shadow-[0_2px_12px_rgba(24,24,22,0.03)] max-w-md">
+                <button
+                  type="button"
+                  onClick={() => setBookingStep('details')}
+                  className={`flex-1 min-h-[40px] px-3 rounded-full text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    bookingStep === 'details'
+                      ? 'bg-[#181816] text-white'
+                      : 'text-[#6E6C64] hover:bg-[#EFECE6] hover:text-[#181816]'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center ${
+                      bookingStep === 'details'
+                        ? 'bg-[#00A88F] text-white'
+                        : 'bg-[#E6F7F4] text-[#008C76]'
+                    }`}
+                  >
+                    {bookingStep === 'payment' ? <Check className="w-3 h-3" /> : '1'}
+                  </span>
+                  <span>Details</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={goToPaymentStep}
+                  className={`flex-1 min-h-[40px] px-3 rounded-full text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    bookingStep === 'payment'
+                      ? 'bg-[#181816] text-white'
+                      : 'text-[#6E6C64] hover:bg-[#EFECE6] hover:text-[#181816]'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center ${
+                      bookingStep === 'payment'
+                        ? 'bg-[#00A88F] text-white'
+                        : 'bg-[#EFECE6] text-[#6E6C64]'
+                    }`}
+                  >
+                    2
+                  </span>
+                  <span>Payment</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
               {/* Left: Product Picker with inline participant steppers */}
-              <div className="lg:col-span-7 space-y-3">
+              <div className={`lg:col-span-7 space-y-3 ${bookingStep === 'payment' ? 'hidden lg:block' : ''}`}>
                 <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3 sm:p-3.5 space-y-2.5">
                   <div className="relative">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -2337,12 +2596,14 @@ export default function AgentPortal() {
                 </div>
               </div>
 
-              {/* Right: Selected Products + Guest Name (only required) + Collapsed Optional */}
+              {/* Right: Step 1 (Details) or Step 2 (Select Payment) */}
               <form
                 id="agent-booking-checkout"
                 onSubmit={handleCreateAgentBooking}
                 className="lg:col-span-5 bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-4 sm:p-5 space-y-4 lg:sticky lg:top-20"
               >
+                {bookingStep === 'details' ? (
+                  <>
                 <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#EFECE6]">
                   <div>
                     <h2 className="text-sm sm:text-base font-bold text-[#181816]">
@@ -2646,21 +2907,6 @@ export default function AgentPortal() {
 
                       <div className="space-y-1">
                         <label className="text-[11px] font-semibold text-[#57554E]">
-                          Settlement Terms
-                        </label>
-                        <select
-                          value={bookingPaymentChoice}
-                          onChange={(e) => setBookingPaymentChoice(e.target.value)}
-                          className="w-full min-h-[38px] px-2.5 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-lg focus:bg-white focus:border-[#181816] outline-none"
-                        >
-                          <option value="Agent Credit Invoice">Agent Credit Invoice (Net Terms)</option>
-                          <option value="Prepaid Bank Transfer">Prepaid Bank Transfer</option>
-                          <option value="Deposit + Balance Invoice">Deposit + Balance Invoice</option>
-                        </select>
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-[#57554E]">
                           Notes
                         </label>
                         <textarea
@@ -2710,77 +2956,298 @@ export default function AgentPortal() {
                   </div>
                 </div>
 
-                {/* Desktop Inline Submit Button (Mobile uses the single floating summary/submit bar below) */}
+                {/* Desktop Inline Next Step Button (Mobile uses the single floating bar below) */}
                 <button
-                  type="submit"
-                  disabled={submittingBooking || bookingCalc.lines.length === 0}
+                  type="button"
+                  disabled={bookingCalc.lines.length === 0}
+                  onClick={goToPaymentStep}
                   className="hidden lg:flex w-full min-h-[52px] rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-[15px] font-bold items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  {submittingBooking ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <>
-                      <span>
-                        Confirm Booking
-                        {bookingCalc.netPayableTotal > 0
-                          ? ` · ${formatIDR(bookingCalc.netPayableTotal)}`
-                          : ''}
-                      </span>
-                      <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
+                  <span>Select Payment</span>
+                  <ArrowRight className="w-4 h-4 text-[#00A88F]" />
                 </button>
+                  </>
+                ) : (
+                  <>
+                    {/* Step 2 Header */}
+                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#EFECE6]">
+                      <div>
+                        <h2 className="text-lg font-extrabold text-[#181816] leading-tight">
+                          Select Payment
+                        </h2>
+                        <p className="text-xs text-[#6E6C64] mt-0.5">
+                          Choose how you want to settle this booking
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setBookingStep('details')}
+                        className="text-xs font-bold text-[#008C76] hover:underline cursor-pointer shrink-0"
+                      >
+                        Edit details
+                      </button>
+                    </div>
+
+                    {/* Compact Booking Summary Pill */}
+                    <div className="p-3.5 rounded-2xl bg-[#F4F3EE] border border-[#E9E7E0] flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[15px] font-bold text-[#181816] truncate">
+                          {guestName.trim() || 'Guest'}
+                        </div>
+                        <div className="text-xs text-[#6E6C64] tabular-nums truncate mt-0.5">
+                          {bookingDate} · {bookingCalc.lines.length} item
+                          {bookingCalc.lines.length === 1 ? '' : 's'} · {bookingCalc.totalPax} pax
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 tabular-nums">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6E6C64]">
+                          Total
+                        </div>
+                        <div className="text-[15px] font-extrabold text-[#181816]">
+                          {formatIDR(bookingCalc.netPayableTotal)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Payment Option Cards with Icons */}
+                    <div className="space-y-2.5" role="radiogroup" aria-label="Payment method">
+                      {(() => {
+                        const creditLimit = Number(agentProfile?.creditLimitIDR || 0);
+                        const overCreditLimit =
+                          creditLimit > 0 &&
+                          summaryStats.outstandingBalance + bookingCalc.netPayableTotal > creditLimit;
+
+                        const paymentOptions: Array<{
+                          value: string;
+                          title: string;
+                          subtitle: string;
+                          badge?: string;
+                          badgeTone?: 'teal' | 'amber' | 'stone';
+                          Icon: React.ComponentType<{ className?: string }>;
+                        }> = [
+                          {
+                            value: 'Agent Credit Invoice',
+                            title: 'Agent Credit Invoice',
+                            subtitle: 'Net terms invoice · Pay later via Invoices',
+                            badge:
+                              creditLimit > 0
+                                ? overCreditLimit
+                                  ? 'Exceeds credit limit'
+                                  : `${formatIDR(summaryStats.creditAvailable)} available`
+                                : 'Net terms',
+                            badgeTone: overCreditLimit ? 'amber' : 'teal',
+                            Icon: Receipt,
+                          },
+                          {
+                            value: 'Prepaid Bank Transfer',
+                            title: 'Prepaid Bank Transfer',
+                            subtitle: company.bankName
+                              ? `Transfer to ${company.bankName} · Upload proof`
+                              : 'Transfer before trip · Upload payment proof',
+                            badge: 'Instant booking',
+                            badgeTone: 'stone',
+                            Icon: Landmark,
+                          },
+                          {
+                            value: 'Deposit + Balance Invoice',
+                            title: 'Deposit + Balance Invoice',
+                            subtitle: 'Settle partial deposit now · Balance on invoice',
+                            badge:
+                              creditLimit > 0 && overCreditLimit
+                                ? 'Exceeds credit limit'
+                                : 'Split payment',
+                            badgeTone: creditLimit > 0 && overCreditLimit ? 'amber' : 'stone',
+                            Icon: Wallet,
+                          },
+                        ];
+
+                        return paymentOptions.map((opt) => {
+                          const isSelected = bookingPaymentChoice === opt.value;
+                          const Icon = opt.Icon;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              onClick={() => setBookingPaymentChoice(opt.value)}
+                              className={`w-full p-3.5 sm:p-4 rounded-2xl border-2 text-left flex items-start gap-3.5 transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'border-[#181816] bg-[#F4F3EE] shadow-[0_4px_16px_rgba(24,24,22,0.06)]'
+                                  : 'border-[#E9E7E0] bg-white hover:border-[#CCC8BC] hover:bg-[#FAF9F6]'
+                              }`}
+                            >
+                              <div
+                                className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#181816] text-white'
+                                    : 'bg-[#EFECE6] text-[#181816]'
+                                }`}
+                              >
+                                <Icon className="w-5 h-5" />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[15px] font-bold text-[#181816] leading-snug">
+                                    {opt.title}
+                                  </span>
+                                  <span
+                                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                                      isSelected
+                                        ? 'border-[#00A88F] bg-[#00A88F] text-white'
+                                        : 'border-[#C9C5B9] bg-white'
+                                    }`}
+                                  >
+                                    {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-[#6E6C64] mt-0.5 leading-snug">
+                                  {opt.subtitle}
+                                </p>
+                                {opt.badge && (
+                                  <span
+                                    className={`inline-block mt-2 text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-full ${
+                                      opt.badgeTone === 'teal'
+                                        ? 'bg-[#E6F7F4] text-[#008C76]'
+                                        : opt.badgeTone === 'amber'
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : 'bg-[#EFECE6] text-[#57554E]'
+                                    }`}
+                                  >
+                                    {opt.badge}
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        });
+                      })()}
+                    </div>
+
+                    {/* Price Summary */}
+                    <div className="p-3.5 rounded-2xl bg-[#F4F3EE] border border-[#E9E7E0] space-y-1.5 text-xs tabular-nums">
+                      {bookingCalc.pricingBasis === 'net_rate' ? (
+                        <>
+                          <div className="flex justify-between text-[#6E6C64]">
+                            <span>Published Ref ({bookingCalc.totalPax} pax)</span>
+                            <span className="line-through">
+                              {formatIDR(bookingCalc.publishedRefTotal)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[#008C76] font-semibold">
+                            <span>Agency Margin</span>
+                            <span>{formatIDR(bookingCalc.agencyMarginTotal)}</span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex justify-between text-[#57554E]">
+                            <span>Gross ({bookingCalc.totalPax} pax)</span>
+                            <span>{formatIDR(bookingCalc.grossTotal)}</span>
+                          </div>
+                          <div className="flex justify-between text-[#008C76] font-semibold">
+                            <span>Commission ({bookingCalc.commissionPct}%)</span>
+                            <span>- {formatIDR(bookingCalc.commissionTotal)}</span>
+                          </div>
+                        </>
+                      )}
+                      <div className="pt-1.5 border-t border-[#E9E7E0] flex justify-between items-baseline">
+                        <span className="font-bold text-[#181816]">Net Payable</span>
+                        <span className="text-lg font-extrabold text-[#181816]">
+                          {formatIDR(bookingCalc.netPayableTotal)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Desktop Back & Confirm Buttons */}
+                    <div className="hidden lg:flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setBookingStep('details')}
+                        className="min-h-[52px] px-5 rounded-full border border-[#E9E7E0] bg-white hover:bg-[#EFECE6] text-[#181816] text-sm font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>Back</span>
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={submittingBooking || bookingCalc.lines.length === 0}
+                        className="flex-1 min-h-[52px] rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-[15px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {submittingBooking ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <>
+                            <span>Confirm Booking</span>
+                            <ArrowRight className="w-4 h-4 text-[#00A88F]" />
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </>
+                )}
               </form>
 
-              {/* Single Floating Mobile Summary & Submit Button */}
+              {/* Single Floating Mobile Step Action Bar */}
               {bookingCalc.lines.length > 0 && (
                 <div className="lg:hidden fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] inset-x-4 z-30 flex justify-center">
-                  <button
-                    type="button"
-                    disabled={submittingBooking}
-                    onClick={() => {
-                      if (!guestName.trim()) {
-                        const input = document.getElementById(
-                          'agent-guest-name-input'
-                        ) as HTMLInputElement | null;
-                        input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        window.setTimeout(() => input?.focus(), 300);
-                        showToast('error', 'Please enter guest name to confirm booking.');
-                        return;
-                      }
-                      if (!bookingDate) {
-                        const btn = document.getElementById('agent-travel-date-btn');
-                        btn?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        showToast('error', 'Please select a travel date.');
-                        return;
-                      }
-                      const formEl = document.getElementById(
-                        'agent-booking-checkout'
-                      ) as HTMLFormElement | null;
-                      formEl?.requestSubmit();
-                    }}
-                    className="w-full max-w-[390px] min-h-[54px] px-5 rounded-full bg-[#181816] hover:bg-[#2A2A27] active:scale-[0.99] text-white shadow-[0_12px_32px_rgba(24,24,22,0.28)] flex items-center justify-between gap-3 text-[13px] font-semibold cursor-pointer tabular-nums transition-all disabled:opacity-60"
-                  >
-                    {submittingBooking ? (
-                      <span className="w-full flex items-center justify-center gap-2 text-[15px]">
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Confirming...</span>
+                  {bookingStep === 'details' ? (
+                    <button
+                      type="button"
+                      onClick={goToPaymentStep}
+                      className="w-full max-w-[390px] min-h-[54px] px-5 rounded-full bg-[#181816] hover:bg-[#2A2A27] active:scale-[0.99] text-white shadow-[0_12px_32px_rgba(24,24,22,0.28)] flex items-center justify-between gap-3 text-[13px] font-semibold cursor-pointer tabular-nums transition-all"
+                    >
+                      <span className="text-white/80">
+                        {bookingCalc.lines.length} item{bookingCalc.lines.length === 1 ? '' : 's'} ·{' '}
+                        {bookingCalc.totalPax} pax
                       </span>
-                    ) : (
-                      <>
-                        <span className="text-white/80">
-                          {bookingCalc.lines.length} item{bookingCalc.lines.length === 1 ? '' : 's'} ·{' '}
-                          {bookingCalc.totalPax} pax
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 font-extrabold text-[15px] text-white">
-                          <span>Confirm · {formatIDR(bookingCalc.netPayableTotal)}</span>
-                          <ArrowRight className="w-4 h-4 text-[#00A88F]" />
-                        </span>
-                      </>
-                    )}
-                  </button>
+                      <span className="inline-flex items-center gap-1.5 font-extrabold text-[15px] text-white">
+                        <span>Select Payment</span>
+                        <ArrowRight className="w-4 h-4 text-[#00A88F]" />
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="w-full max-w-[390px] flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={submittingBooking}
+                        onClick={() => {
+                          setBookingStep('details');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        aria-label="Back to booking details"
+                        className="w-[54px] h-[54px] rounded-full bg-white border border-[#E9E7E0] text-[#181816] shadow-[0_8px_24px_rgba(24,24,22,0.14)] flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-transform disabled:opacity-60"
+                      >
+                        <ArrowLeft className="w-5 h-5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submittingBooking}
+                        onClick={() => {
+                          const formEl = document.getElementById(
+                            'agent-booking-checkout'
+                          ) as HTMLFormElement | null;
+                          formEl?.requestSubmit();
+                        }}
+                        className="flex-1 min-h-[54px] px-5 rounded-full bg-[#181816] hover:bg-[#2A2A27] active:scale-[0.99] text-white shadow-[0_12px_32px_rgba(24,24,22,0.28)] flex items-center justify-center gap-2 font-extrabold text-[15px] cursor-pointer tabular-nums transition-all disabled:opacity-60"
+                      >
+                        {submittingBooking ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Confirming...</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>Confirm · {formatIDR(bookingCalc.netPayableTotal)}</span>
+                            <ArrowRight className="w-4 h-4 text-[#00A88F]" />
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
+              </div>
             </div>
           )}
 
@@ -2789,39 +3256,98 @@ export default function AgentPortal() {
           {/* =============================================================== */}
           {activeTab === 'bookings' && (
             <div className="space-y-3 sm:space-y-4">
-              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="relative flex-1 max-w-md">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={bookingSearch}
-                    onChange={(e) => setBookingSearch(e.target.value)}
-                    placeholder="Search guest or #code..."
-                    className="w-full min-h-[38px] pl-9 pr-3 text-xs bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
-                  />
-                </div>
-                <div className="flex items-center gap-1 p-1 bg-[#EFECE6] rounded-xl overflow-x-auto">
-                  {(
-                    [
-                      { id: 'all', label: 'All' },
-                      { id: 'active', label: 'Upcoming' },
-                      { id: 'completed', label: 'Done' },
-                      { id: 'cancelled', label: 'Cancelled' },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setBookingStatusFilter(f.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                        bookingStatusFilter === f.id
-                          ? 'bg-white text-[#181816] shadow-xs'
-                          : 'text-[#6E6C64] hover:text-[#181816]'
-                      }`}
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3 sm:p-3.5 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-[#929086] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={bookingSearch}
+                      onChange={(e) => setBookingSearch(e.target.value)}
+                      placeholder="Search guest, product, or #code..."
+                      className="w-full min-h-[40px] pl-9 pr-3 text-xs sm:text-sm bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Filter bookings by date"
+                      value={bookingDatePreset}
+                      onChange={(e) => setBookingDatePreset(e.target.value as DatePreset)}
+                      className="min-h-[40px] px-3 text-xs font-semibold bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl text-[#181816] outline-none focus:border-[#181816] cursor-pointer"
                     >
-                      {f.label}
+                      {DATE_PRESET_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter bookings by payment status"
+                      value={bookingPaymentFilter}
+                      onChange={(e) =>
+                        setBookingPaymentFilter(e.target.value as 'all' | 'unpaid' | 'paid')
+                      }
+                      className="min-h-[40px] px-3 text-xs font-semibold bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl text-[#181816] outline-none focus:border-[#181816] cursor-pointer"
+                    >
+                      <option value="all">All pay</option>
+                      <option value="unpaid">Unpaid</option>
+                      <option value="paid">Paid</option>
+                    </select>
+                  </div>
+                </div>
+
+                {bookingDatePreset === 'custom' && (
+                  <div className="max-w-xs">
+                    <ModernDatePicker
+                      value={bookingCustomDate}
+                      onChange={setBookingCustomDate}
+                      placeholder="Pick booking date"
+                      ariaLabel="Pick booking date"
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full overflow-x-auto">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'active', label: 'Upcoming' },
+                        { id: 'completed', label: 'Done' },
+                        { id: 'cancelled', label: 'Cancelled' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setBookingStatusFilter(f.id)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                          bookingStatusFilter === f.id
+                            ? 'bg-[#181816] text-white shadow-xs'
+                            : 'text-[#6E6C64] hover:text-[#181816]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  {(bookingSearch ||
+                    bookingStatusFilter !== 'all' ||
+                    bookingPaymentFilter !== 'all' ||
+                    bookingDatePreset !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBookingSearch('');
+                        setBookingStatusFilter('all');
+                        setBookingPaymentFilter('all');
+                        setBookingDatePreset('all');
+                      }}
+                      className="text-xs font-bold text-[#008C76] hover:underline cursor-pointer px-1"
+                    >
+                      Clear filters
                     </button>
-                  ))}
+                  )}
                 </div>
               </div>
 
@@ -3189,54 +3715,106 @@ export default function AgentPortal() {
               </div>
 
               {/* Filter & CSV Export */}
-              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-1 p-1 bg-[#EFECE6] rounded-xl overflow-x-auto">
-                  {(
-                    [
-                      { id: 'all', label: 'All Activity' },
-                      { id: 'bookings', label: 'Bookings' },
-                      { id: 'onsite', label: 'On-Site Add-On Comm.' },
-                      { id: 'payouts', label: 'Payouts' },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setTxFilter(f.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                        txFilter === f.id
-                          ? 'bg-white text-[#181816] shadow-xs'
-                          : 'text-[#6E6C64]'
-                      }`}
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3.5 sm:p-4 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-[#929086] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={txSearch}
+                      onChange={(e) => setTxSearch(e.target.value)}
+                      placeholder="Search guest, ref #, or description..."
+                      className="w-full min-h-[40px] pl-9 pr-3 text-xs sm:text-sm bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Filter transactions by date"
+                      value={txDatePreset}
+                      onChange={(e) => setTxDatePreset(e.target.value as DatePreset)}
+                      className="min-h-[40px] px-3 text-xs font-semibold bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl text-[#181816] outline-none focus:border-[#181816] cursor-pointer"
                     >
-                      {f.label}
+                      {DATE_PRESET_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadCsvFile(
+                          `caspla-agent-transactions-${todayYmd()}.csv`,
+                          ['Date', 'Type', 'Reference', 'Description', 'Gross (IDR)', 'Commission (IDR)', 'Net (IDR)', 'Status'],
+                          transactionLedger.map((r) => [
+                            r.date,
+                            r.typeLabel,
+                            r.reference,
+                            r.description,
+                            r.grossIDR,
+                            r.commissionIDR,
+                            r.netIDR,
+                            r.statusLabel,
+                          ])
+                        )
+                      }
+                      className="min-h-[40px] px-3.5 rounded-xl border border-[#E9E7E0] bg-white hover:bg-[#F4F3EE] text-xs font-semibold text-[#181816] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#008C76]" />
+                      <span className="hidden sm:inline">Export CSV</span>
                     </button>
-                  ))}
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadCsvFile(
-                      `caspla-agent-transactions-${todayYmd()}.csv`,
-                      ['Date', 'Type', 'Reference', 'Description', 'Gross (IDR)', 'Commission (IDR)', 'Net (IDR)', 'Status'],
-                      transactionLedger.map((r) => [
-                        r.date,
-                        r.typeLabel,
-                        r.reference,
-                        r.description,
-                        r.grossIDR,
-                        r.commissionIDR,
-                        r.netIDR,
-                        r.statusLabel,
-                      ])
-                    )
-                  }
-                  className="min-h-[38px] px-3.5 rounded-xl border border-[#E9E7E0] bg-white hover:bg-[#F4F3EE] text-xs font-semibold text-[#181816] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#008C76]" />
-                  <span>Export CSV</span>
-                </button>
+                {txDatePreset === 'custom' && (
+                  <div className="max-w-xs">
+                    <ModernDatePicker
+                      value={txCustomDate}
+                      onChange={setTxCustomDate}
+                      placeholder="Pick date"
+                      ariaLabel="Pick transaction date"
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full overflow-x-auto">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'bookings', label: 'Bookings' },
+                        { id: 'onsite', label: 'On-Site' },
+                        { id: 'payouts', label: 'Payouts' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setTxFilter(f.id)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                          txFilter === f.id
+                            ? 'bg-[#181816] text-white shadow-xs'
+                            : 'text-[#6E6C64] hover:text-[#181816]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  {(txSearch || txFilter !== 'all' || txDatePreset !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTxSearch('');
+                        setTxFilter('all');
+                        setTxDatePreset('all');
+                      }}
+                      className="text-xs font-bold text-[#008C76] hover:underline cursor-pointer px-1"
+                    >
+                      Clear filters
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Ledger List */}
@@ -3304,64 +3882,194 @@ export default function AgentPortal() {
           {/* =============================================================== */}
           {activeTab === 'invoices' && (
             <div className="space-y-4">
-              {/* Pill Sub-tab Switcher */}
-              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="inline-flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full self-start">
-                  <button
-                    type="button"
-                    onClick={() => setInvoiceSubTab('invoices')}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                      invoiceSubTab === 'invoices'
-                        ? 'bg-[#181816] text-white shadow-xs'
-                        : 'text-[#6E6C64] hover:text-[#181816]'
-                    }`}
-                  >
-                    Invoices ({agentBookings.filter((b) => b.status !== 'cancelled').length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInvoiceSubTab('payment-history')}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                      invoiceSubTab === 'payment-history'
-                        ? 'bg-[#181816] text-white shadow-xs'
-                        : 'text-[#6E6C64] hover:text-[#181816]'
-                    }`}
-                  >
-                    Payments ({confirmedReceipts.length + agentPaymentSubmissions.length})
-                  </button>
+              {/* Pill Sub-tab Switcher & Simple Filters */}
+              <div className="bg-white border border-[#E9E7E0] rounded-[24px] shadow-[0_2px_12px_rgba(24,24,22,0.03)] p-3 sm:p-3.5 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="inline-flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full self-start">
+                    <button
+                      type="button"
+                      onClick={() => setInvoiceSubTab('invoices')}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                        invoiceSubTab === 'invoices'
+                          ? 'bg-[#181816] text-white shadow-xs'
+                          : 'text-[#6E6C64] hover:text-[#181816]'
+                      }`}
+                    >
+                      Invoices ({agentBookings.filter((b) => b.status !== 'cancelled').length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInvoiceSubTab('payment-history')}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                        invoiceSubTab === 'payment-history'
+                          ? 'bg-[#181816] text-white shadow-xs'
+                          : 'text-[#6E6C64] hover:text-[#181816]'
+                      }`}
+                    >
+                      Payments ({confirmedReceipts.length + agentPaymentSubmissions.length})
+                    </button>
+                  </div>
+
+                  {invoiceSubTab === 'payment-history' && (
+                    <button
+                      type="button"
+                      onClick={() => selectTab('payment-form')}
+                      className="min-h-[38px] px-4 rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-semibold cursor-pointer whitespace-nowrap self-start sm:self-auto"
+                    >
+                      Submit New Payment
+                    </button>
+                  )}
                 </div>
 
                 {invoiceSubTab === 'invoices' ? (
-                  <div className="inline-flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full self-start sm:self-auto">
-                    {(
-                      [
-                        { id: 'all', label: 'All' },
-                        { id: 'unpaid', label: 'Open' },
-                        { id: 'paid', label: 'Paid' },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setInvoiceStatusFilter(f.id)}
-                        className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                          invoiceStatusFilter === f.id
-                            ? 'bg-[#181816] text-white shadow-xs'
-                            : 'text-[#6E6C64] hover:text-[#181816]'
-                        }`}
+                  <>
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <div className="relative flex-1">
+                        <Search className="w-4 h-4 text-[#929086] absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={invoiceSearch}
+                          onChange={(e) => setInvoiceSearch(e.target.value)}
+                          placeholder="Search invoice #, guest, or product..."
+                          className="w-full min-h-[40px] pl-9 pr-3 text-xs sm:text-sm bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
+                        />
+                      </div>
+                      <select
+                        aria-label="Filter invoices by date"
+                        value={invoiceDatePreset}
+                        onChange={(e) => setInvoiceDatePreset(e.target.value as DatePreset)}
+                        className="min-h-[40px] px-3 text-xs font-semibold bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl text-[#181816] outline-none focus:border-[#181816] cursor-pointer"
                       >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
+                        {DATE_PRESET_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {invoiceDatePreset === 'custom' && (
+                      <div className="max-w-xs">
+                        <ModernDatePicker
+                          value={invoiceCustomDate}
+                          onChange={setInvoiceCustomDate}
+                          placeholder="Pick invoice date"
+                          ariaLabel="Pick invoice date"
+                        />
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full">
+                        {(
+                          [
+                            { id: 'all', label: 'All' },
+                            { id: 'unpaid', label: 'Open' },
+                            { id: 'paid', label: 'Paid' },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setInvoiceStatusFilter(f.id)}
+                            className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                              invoiceStatusFilter === f.id
+                                ? 'bg-[#181816] text-white shadow-xs'
+                                : 'text-[#6E6C64] hover:text-[#181816]'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                      {(invoiceSearch || invoiceStatusFilter !== 'all' || invoiceDatePreset !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInvoiceSearch('');
+                            setInvoiceStatusFilter('all');
+                            setInvoiceDatePreset('all');
+                          }}
+                          className="text-xs font-bold text-[#008C76] hover:underline cursor-pointer px-1"
+                        >
+                          Clear filters
+                        </button>
+                      )}
+                    </div>
+                  </>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => selectTab('payment-form')}
-                    className="min-h-[38px] px-4 rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-semibold cursor-pointer whitespace-nowrap self-start sm:self-auto"
-                  >
-                    Submit New Payment
-                  </button>
+                  <>
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <div className="relative flex-1">
+                        <Search className="w-4 h-4 text-[#929086] absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={paymentSearch}
+                          onChange={(e) => setPaymentSearch(e.target.value)}
+                          placeholder="Search ref #, sender, bank, or invoice..."
+                          className="w-full min-h-[40px] pl-9 pr-3 text-xs sm:text-sm bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl focus:bg-white focus:border-[#181816] outline-none"
+                        />
+                      </div>
+                      <select
+                        aria-label="Filter payments by date"
+                        value={paymentDatePreset}
+                        onChange={(e) => setPaymentDatePreset(e.target.value as DatePreset)}
+                        className="min-h-[40px] px-3 text-xs font-semibold bg-[#F4F3EE] border border-[#E9E7E0] rounded-xl text-[#181816] outline-none focus:border-[#181816] cursor-pointer"
+                      >
+                        {DATE_PRESET_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {paymentDatePreset === 'custom' && (
+                      <div className="max-w-xs">
+                        <ModernDatePicker
+                          value={paymentCustomDate}
+                          onChange={setPaymentCustomDate}
+                          placeholder="Pick payment date"
+                          ariaLabel="Pick payment date"
+                        />
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1 p-1 bg-[#EFECE6] rounded-full overflow-x-auto">
+                        {(
+                          [
+                            { id: 'all', label: 'All' },
+                            { id: 'pending', label: 'Pending' },
+                            { id: 'verified', label: 'Verified' },
+                            { id: 'rejected', label: 'Rejected' },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setPaymentStatusFilter(f.id)}
+                            className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                              paymentStatusFilter === f.id
+                                ? 'bg-[#181816] text-white shadow-xs'
+                                : 'text-[#6E6C64] hover:text-[#181816]'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                      {(paymentSearch || paymentStatusFilter !== 'all' || paymentDatePreset !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaymentSearch('');
+                            setPaymentStatusFilter('all');
+                            setPaymentDatePreset('all');
+                          }}
+                          className="text-xs font-bold text-[#008C76] hover:underline cursor-pointer px-1"
+                        >
+                          Clear filters
+                        </button>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -3486,13 +4194,13 @@ export default function AgentPortal() {
                         Bank transfers &amp; receipts submitted via your Payment Form
                       </p>
                     </div>
-                    {agentPaymentSubmissions.length === 0 ? (
+                    {filteredPaymentSubmissions.length === 0 ? (
                       <div className="p-8 text-center text-xs text-[#6E6C64]">
-                        No payment confirmations submitted yet.
+                        No payment confirmations match this filter.
                       </div>
                     ) : (
                       <div className="divide-y divide-[#EFECE6]">
-                        {agentPaymentSubmissions.map((sub) => (
+                        {filteredPaymentSubmissions.map((sub) => (
                           <div
                             key={sub.id}
                             className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -3568,13 +4276,13 @@ export default function AgentPortal() {
                         Official receipts posted by Caspla Accounting
                       </p>
                     </div>
-                    {confirmedReceipts.length === 0 ? (
+                    {filteredConfirmedReceipts.length === 0 ? (
                       <div className="p-8 text-center text-xs text-[#6E6C64]">
-                        Verified receipts will appear here once Accounting records payment.
+                        No verified receipts match this filter.
                       </div>
                     ) : (
                       <div className="divide-y divide-[#EFECE6]">
-                        {confirmedReceipts.map((rc) => (
+                        {filteredConfirmedReceipts.map((rc) => (
                           <div
                             key={rc.id}
                             className="px-5 py-3.5 flex items-center justify-between gap-3"

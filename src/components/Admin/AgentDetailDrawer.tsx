@@ -76,6 +76,8 @@ export interface AgentDirectoryRecord {
   status: 'active' | 'paused';
   notes?: string;
   productContracts: Record<string, AgentProductContract>;
+  excludedCategories?: CategoryModuleKey[];
+  excludedProductIds?: string[];
 }
 
 export interface AgentPayoutDoc {
@@ -190,6 +192,9 @@ export default function AgentDetailDrawer({
   const [productSearch, setProductSearch] = useState('');
   const [productCategoryFilter, setProductCategoryFilter] = useState<'all' | CategoryModuleKey>('all');
   const [draftContracts, setDraftContracts] = useState<Record<string, AgentProductContract>>({});
+  const [draftExcludedCategories, setDraftExcludedCategories] = useState<CategoryModuleKey[]>([]);
+  const [draftExcludedProductIds, setDraftExcludedProductIds] = useState<string[]>([]);
+  const [contractInclusionFilter, setContractInclusionFilter] = useState<'all' | 'included' | 'excluded'>('all');
   const [bulkCommissionPct, setBulkCommissionPct] = useState('15');
   const [bulkDiscountPct, setBulkDiscountPct] = useState('15');
   const [savingContracts, setSavingContracts] = useState(false);
@@ -237,6 +242,9 @@ export default function AgentDetailDrawer({
     setBulkCommissionPct(String(agent.commissionRatePct || 15));
     setBulkDiscountPct(String(agent.commissionRatePct || 15));
     setDraftContracts(agent.productContracts || {});
+    setDraftExcludedCategories(Array.isArray(agent.excludedCategories) ? agent.excludedCategories : []);
+    setDraftExcludedProductIds(Array.isArray(agent.excludedProductIds) ? agent.excludedProductIds : []);
+    setContractInclusionFilter('all');
 
     setSettingsCode(agent.code || '');
     setSettingsName(agent.name || '');
@@ -391,6 +399,9 @@ export default function AgentDetailDrawer({
         prod.publishedPrice > 0
           ? Math.round(((prod.publishedPrice - netRate) / prod.publishedPrice) * 1000) / 10
           : 0;
+      const isCatExcluded = draftExcludedCategories.includes(prod.categoryKey);
+      const isProdExcluded = draftExcludedProductIds.includes(prod.id);
+      const isExcluded = isCatExcluded || isProdExcluded;
       return {
         product: prod,
         commissionPct,
@@ -398,9 +409,21 @@ export default function AgentDetailDrawer({
         commIDR,
         marginPct,
         isCustomized: Boolean(existing),
+        isCatExcluded,
+        isProdExcluded,
+        isExcluded,
       };
     });
-  }, [activeProducts, draftContracts, agent?.commissionRatePct]);
+  }, [activeProducts, draftContracts, draftExcludedCategories, draftExcludedProductIds, agent?.commissionRatePct]);
+
+  const contractInclusionCounts = useMemo(() => {
+    const excluded = resolvedProductRows.filter((r) => r.isExcluded).length;
+    return {
+      total: resolvedProductRows.length,
+      included: resolvedProductRows.length - excluded,
+      excluded,
+    };
+  }, [resolvedProductRows]);
 
   const filteredProductRows = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
@@ -408,6 +431,8 @@ export default function AgentDetailDrawer({
       if (productCategoryFilter !== 'all' && row.product.categoryKey !== productCategoryFilter) {
         return false;
       }
+      if (contractInclusionFilter === 'included' && row.isExcluded) return false;
+      if (contractInclusionFilter === 'excluded' && !row.isExcluded) return false;
       if (!q) return true;
       return (
         row.product.name.toLowerCase().includes(q) ||
@@ -415,7 +440,19 @@ export default function AgentDetailDrawer({
         CATEGORY_LABEL_MAP[row.product.categoryKey].toLowerCase().includes(q)
       );
     });
-  }, [resolvedProductRows, productSearch, productCategoryFilter]);
+  }, [resolvedProductRows, productSearch, productCategoryFilter, contractInclusionFilter]);
+
+  const toggleCategoryExclusion = (cat: CategoryModuleKey) => {
+    setDraftExcludedCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
+
+  const toggleProductExclusion = (productId: string) => {
+    setDraftExcludedProductIds((prev) =>
+      prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
+    );
+  };
 
   const matchedBookings = useMemo(() => {
     return [...(stats?.matchedBookings || [])].sort((a, b) =>
@@ -704,6 +741,8 @@ export default function AgentDetailDrawer({
           commissionRate: defaultRate,
           onSiteCommissionRatePct: cleanOnSiteRate,
           productContracts: normalizedContracts,
+          excludedCategories: draftExcludedCategories,
+          excludedProductIds: draftExcludedProductIds,
           status: agent.status,
           updatedAt: serverTimestamp(),
         },
@@ -712,7 +751,7 @@ export default function AgentDetailDrawer({
 
       onToast(
         'success',
-        `Saved ${contractMode === 'commission' ? 'Commission' : 'Contract Net Rate'} + ${cleanOnSiteRate}% On-Site POS Commission across ${Object.keys(normalizedContracts).length} products.`
+        `Saved ${contractMode === 'commission' ? 'Commission' : 'Contract Net Rate'} (${contractInclusionCounts.included} included, ${contractInclusionCounts.excluded} excluded).`
       );
     } catch (err: any) {
       onToast('error', err?.message || 'Unable to save agent contract rates.');
@@ -1251,6 +1290,31 @@ export default function AgentDetailDrawer({
                   </button>
                 ))}
               </div>
+              <div className="inline-flex items-center gap-1 p-0.5 bg-white border border-slate-200 rounded-lg">
+                {(
+                  [
+                    { id: 'all', label: `All (${contractInclusionCounts.total})` },
+                    { id: 'included', label: `Included (${contractInclusionCounts.included})` },
+                    { id: 'excluded', label: `Excluded (${contractInclusionCounts.excluded})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setContractInclusionFilter(f.id)}
+                    className={cn(
+                      'px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors',
+                      contractInclusionFilter === f.id
+                        ? f.id === 'excluded'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-[#0F766E] text-white'
+                        : 'text-slate-600 hover:text-slate-950'
+                    )}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
@@ -1330,6 +1394,43 @@ export default function AgentDetailDrawer({
             </div>
           </div>
 
+          {/* Category Include / Exclude Toggles */}
+          <div className="px-6 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mr-1">
+              Categories in contract:
+            </span>
+            {(['package', 'tour', 'boat', 'watersport', 'fnb'] as const).map((cat) => {
+              const isExcluded = draftExcludedCategories.includes(cat);
+              const catCount = resolvedProductRows.filter((r) => r.product.categoryKey === cat).length;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => toggleCategoryExclusion(cat)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                    isExcluded
+                      ? 'bg-rose-50 border-rose-200 text-rose-700 line-through'
+                      : 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E] hover:bg-[#CCFBF1]'
+                  )}
+                  title={isExcluded ? `Click to include ${CATEGORY_LABEL_MAP[cat]}` : `Click to exclude ${CATEGORY_LABEL_MAP[cat]}`}
+                >
+                  <span
+                    className={cn(
+                      'w-1.5 h-1.5 rounded-full',
+                      isExcluded ? 'bg-rose-500' : 'bg-[#0F766E]'
+                    )}
+                  />
+                  <span>{CATEGORY_LABEL_MAP[cat]}</span>
+                  <span className="text-[10px] opacity-75 no-underline">({catCount})</span>
+                </button>
+              );
+            })}
+            <span className="text-[11px] text-slate-400 ml-auto hidden sm:inline">
+              Excluded categories &amp; products are hidden from this agent&apos;s portal. Click Save Contract to apply.
+            </span>
+          </div>
+
           {/* Full-Page Product Contract Table */}
           {loadingProducts ? (
             <div className="p-10 flex items-center justify-center gap-2 text-xs text-slate-500">
@@ -1348,7 +1449,8 @@ export default function AgentDetailDrawer({
             <table className="w-full text-left text-xs tabular-nums">
               <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="py-3 px-6">Product</th>
+                  <th className="py-3 pl-6 pr-2 w-24">Include</th>
+                  <th className="py-3 px-3">Product</th>
                   <th className="py-3 px-3">Category</th>
                   <th className="py-3 px-3 text-right">Published Rate</th>
                   {contractMode === 'commission' ? (
@@ -1366,10 +1468,44 @@ export default function AgentDetailDrawer({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredProductRows.map(({ product, commissionPct, netRate, commIDR, marginPct }) => (
-                  <tr key={product.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-3 px-6">
-                      <p className="font-semibold text-slate-900">{product.name}</p>
+                {filteredProductRows.map(({ product, commissionPct, netRate, commIDR, marginPct, isCatExcluded, isProdExcluded, isExcluded }) => (
+                  <tr
+                    key={product.id}
+                    className={cn(
+                      'transition-colors',
+                      isExcluded ? 'bg-rose-50/35 opacity-70' : 'hover:bg-slate-50/70'
+                    )}
+                  >
+                    <td className="py-3 pl-6 pr-2 whitespace-nowrap">
+                      {isCatExcluded ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleCategoryExclusion(product.categoryKey)}
+                          className="px-2 py-1 rounded-md border border-rose-200 bg-rose-50 text-rose-700 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                          title="Excluded by category. Click to re-include category."
+                        >
+                          Cat. Off
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => toggleProductExclusion(product.id)}
+                          aria-pressed={!isProdExcluded}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap',
+                            isProdExcluded
+                              ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                              : 'border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]'
+                          )}
+                        >
+                          {isProdExcluded ? 'Excluded' : 'Included'}
+                        </button>
+                      )}
+                    </td>
+                    <td className="py-3 px-3">
+                      <p className={cn('font-semibold', isExcluded ? 'text-slate-500 line-through' : 'text-slate-900')}>
+                        {product.name}
+                      </p>
                       <p className="text-[11px] font-mono text-slate-400">
                         {product.sku} · {product.unitLabel}
                       </p>
@@ -1390,9 +1526,10 @@ export default function AgentDetailDrawer({
                               min={0}
                               max={100}
                               step="0.5"
+                              disabled={isExcluded}
                               value={commissionPct}
                               onChange={(e) => updateProductCommission(product, e.target.value)}
-                              className="w-16 px-2 py-1.5 text-right text-xs font-bold text-[#0F766E] outline-none"
+                              className="w-16 px-2 py-1.5 text-right text-xs font-bold text-[#0F766E] outline-none disabled:opacity-50"
                             />
                             <span className="px-2 text-[11px] text-slate-400 bg-slate-50 border-l border-slate-200 py-1.5">
                               %
@@ -1400,7 +1537,7 @@ export default function AgentDetailDrawer({
                           </div>
                         </td>
                         <td className="py-3 px-6 text-right font-bold text-[#0F766E] whitespace-nowrap">
-                          {formatIdr(commIDR)}
+                          {isExcluded ? '—' : formatIdr(commIDR)}
                         </td>
                       </>
                     ) : (
@@ -1410,9 +1547,10 @@ export default function AgentDetailDrawer({
                             type="number"
                             min={0}
                             step="1000"
+                            disabled={isExcluded}
                             value={netRate}
                             onChange={(e) => updateProductNetRate(product, e.target.value)}
-                            className="w-28 px-2.5 py-1.5 text-right rounded-lg border border-slate-200 bg-white focus:border-[#0F766E] text-xs font-bold text-slate-950 outline-none"
+                            className="w-28 px-2.5 py-1.5 text-right rounded-lg border border-slate-200 bg-white focus:border-[#0F766E] text-xs font-bold text-slate-950 outline-none disabled:opacity-50"
                           />
                         </td>
                         <td className="py-3 px-3 text-right whitespace-nowrap">
@@ -1422,9 +1560,10 @@ export default function AgentDetailDrawer({
                               min={0}
                               max={100}
                               step="0.5"
+                              disabled={isExcluded}
                               value={commissionPct}
                               onChange={(e) => updateProductCommission(product, e.target.value)}
-                              className="w-14 px-2 py-1.5 text-right text-xs font-bold text-[#0F766E] bg-transparent outline-none"
+                              className="w-14 px-2 py-1.5 text-right text-xs font-bold text-[#0F766E] bg-transparent outline-none disabled:opacity-50"
                             />
                             <span className="px-1.5 text-[11px] text-[#0F766E] border-l border-[#99F6E4] py-1.5">
                               %
@@ -1432,14 +1571,18 @@ export default function AgentDetailDrawer({
                           </div>
                         </td>
                         <td className="py-3 px-6 text-right whitespace-nowrap">
-                          <span
-                            className={cn(
-                              'font-semibold',
-                              marginPct >= 0 ? 'text-[#0F766E]' : 'text-rose-600'
-                            )}
-                          >
-                            {marginPct}% ({formatIdr(product.publishedPrice - netRate)})
-                          </span>
+                          {isExcluded ? (
+                            <span className="text-slate-400 font-semibold">—</span>
+                          ) : (
+                            <span
+                              className={cn(
+                                'font-semibold',
+                                marginPct >= 0 ? 'text-[#0F766E]' : 'text-rose-600'
+                              )}
+                            >
+                              {marginPct}% ({formatIdr(product.publishedPrice - netRate)})
+                            </span>
+                          )}
                         </td>
                       </>
                     )}
