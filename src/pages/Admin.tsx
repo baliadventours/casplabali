@@ -234,6 +234,7 @@ import AgentManagementHub from '../components/Admin/AgentManagementHub';
 import UnifiedCounterStation from '../components/Admin/UnifiedCounterStation';
 import TransactionsHub from '../components/Admin/TransactionsHub';
 import InvoiceHub from '../components/Admin/InvoiceHub';
+import AgentPaymentTracker from '../components/Admin/AgentPaymentTracker';
 import EnterpriseAccountingHub from '../components/Admin/EnterpriseAccounting/EnterpriseAccountingHub';
 import {
   ACCOUNTING_NAV_SECTIONS,
@@ -241,7 +242,7 @@ import {
   isAccountingSectionId,
 } from '../components/Admin/EnterpriseAccounting/accountingSchema';
 
-type MenuId = 'dashboard' | 'invoices' | 'transactions' | 'module-boat' | 'module-tour' | 'module-watersport' | 'module-fnb' | 'module-package' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'ota-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise' | AccountingSectionId;
+type MenuId = 'dashboard' | 'invoices' | 'agent-payments' | 'transactions' | 'module-boat' | 'module-tour' | 'module-watersport' | 'module-fnb' | 'module-package' | 'field-addons' | 'restaurant-fnb' | 'fixed-assets' | 'tours' | 'all-tours' | 'categories' | 'tour-types' | 'locations' | 'addons' | 'transports' | 'coupons' | 'schedule' | 'blog' | 'ai-hub' | 'analytics' | 'google-analytics' | 'reviews' | 'communication' | 'payments' | 'settings' | 'users' | 'users-admins' | 'users-suppliers' | 'users-agents' | 'users-customers' | 'payment-settings' | 'pages' | 'urgency-points' | 'timeslots' | 'bookings' | 'import-bookings' | 'guides' | 'overview' | 'inventory' | 'operations' | 'nfc-hub' | 'nfc-station' | 'nfc-write' | 'nfc-read' | 'nfc-bands' | 'nfc-activity' | 'content' | 'settings-group' | 'general-settings' | 'ota-settings' | 'popups-manager' | 'labels' | 'partners' | 'suppliers' | 'agents' | 'company-profile' | 'access-roles' | 'system-logs' | 'reports' | 'payouts' | 'live-inventory' | 'backup' | 'inquiries' | 'tickets' | 'enterprise-plugins' | 'plugin-marketplace' | 'plugin-accounting' | 'plugin-crm' | 'plugin-kiosk' | 'plugin-rfid' | 'plugin-pos' | 'plugin-ota' | 'inventory-manager' | 'inventory-activities' | 'inventory-meals' | 'inventory-rentals' | 'inventory-merchandise' | AccountingSectionId;
 type Tab = 'basic' | 'content' | 'inclusions' | 'pricing' | 'itinerary' | 'addOns' | 'transports' | 'faq' | 'info' | 'seo';
 
 const MetaManager = ({
@@ -6673,6 +6674,7 @@ export default function Admin() {
         icon: Calculator,
         children: [
           { id: 'plugin-accounting', label: 'Accounting & Ledger', hidden: !allow('plugin-accounting') },
+          { id: 'agent-payments', label: 'Agent Payments', hidden: !allow('agent-payments') },
           { id: 'payouts', label: 'Agent Payouts', hidden: !allow('payouts') },
           { id: 'reports', label: 'Revenue & Settlement Reports', hidden: !allow('reports') },
           { id: 'coupons', label: 'Promo Codes & Vouchers', hidden: !allow('coupons') },
@@ -6750,6 +6752,7 @@ export default function Admin() {
       return 'Booking';
     }
     if (activeMenu === 'invoices') return 'Invoice';
+    if (activeMenu === 'agent-payments') return 'Agent Payments';
     if (activeMenu === 'transactions') return 'Transactions';
     if (activeMenu === 'plugin-pos') return 'Point of Sales';
     if (activeMenu === 'nfc-station' || activeMenu === 'nfc-read') {
@@ -10484,6 +10487,21 @@ export default function Admin() {
             <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
               <InvoiceHub
                 bookings={bookings}
+                effectiveRole={effectiveRole}
+                currentUserProfile={currentUserProfile}
+                onOpenBooking={(b) => {
+                  setGlobalSelectedBooking(b);
+                  setOriginalBooking(b);
+                  setIsBookingDetailOpen(true);
+                }}
+              />
+            </div>
+          )}
+          {activeMenu === 'agent-payments' && (
+            <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4">
+              <AgentPaymentTracker
+                bookings={bookings}
+                users={users}
                 effectiveRole={effectiveRole}
                 currentUserProfile={currentUserProfile}
                 onOpenBooking={(b) => {

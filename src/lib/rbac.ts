@@ -371,6 +371,13 @@ export const RBAC_MENU_MODULES: RbacMenuModuleDef[] = [
     includedMenuIds: ['invoices'],
   },
   {
+    id: 'agent-payments',
+    label: 'Agent Payments',
+    section: 'operational',
+    description: 'Track incoming payments, balances, overdue invoices, and settlements from travel agents & OTAs',
+    includedMenuIds: ['agent-payments'],
+  },
+  {
     id: 'transactions',
     label: 'Transactions',
     section: 'operational',
@@ -652,6 +659,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'dashboard',
       'bookings',
       'invoices',
+      'agent-payments',
       'transactions',
       'module-package',
       'module-tour',
@@ -805,6 +813,7 @@ export const DEFAULT_RBAC_MATRIX: RbacMatrixConfig = {
       'dashboard',
       'bookings',
       'invoices',
+      'agent-payments',
       'transactions',
       'analytics',
       'plugin-accounting',
@@ -1132,6 +1141,11 @@ export function canAccessMenu(
   if (norm === 'fnb_staff') {
     const fnbAllowed = new Set(['plugin-pos', 'nfc-station', 'nfc-read', 'restaurant-fnb']);
     return fnbAllowed.has(menuId);
+  }
+
+  // Agent Payment Tracker: strictly Super Admin, Manager & Accounting
+  if (menuId === 'agent-payments') {
+    return norm === 'accounting' || norm === 'manager';
   }
 
   // Accounting role: hide unnecessary warehouse inventory, system accounting settings, and wristband/POS tools

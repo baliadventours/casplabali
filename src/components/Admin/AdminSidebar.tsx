@@ -32,6 +32,7 @@ import {
   Users,
   UtensilsCrossed,
   Wallet,
+  WalletCards,
   Waves,
   X,
 } from 'lucide-react';
@@ -212,6 +213,14 @@ export default function AdminSidebar({
         label: 'Invoice',
         icon: FileText,
         matchIds: ['invoices'],
+      });
+    }
+    if (allow('agent-payments')) {
+      operationItems.push({
+        id: 'agent-payments',
+        label: 'Agent Payments',
+        icon: WalletCards,
+        matchIds: ['agent-payments'],
       });
     }
     if (allow('transactions')) {

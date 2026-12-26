@@ -4183,6 +4183,13 @@ export default function RoleHomeWorkspaces({
                 onClick: () => onNavigate('invoices'),
               },
               {
+                id: 'agent-payments',
+                label: 'Agent Payment Tracker',
+                detail: 'Track incoming transfers, credit balances, overdue invoices & receipts from travel agents and OTAs',
+                action: 'Track Payments',
+                onClick: () => onNavigate('agent-payments'),
+              },
+              {
                 id: 'deferred',
                 label: 'Deferred Unredeemed Bookings',
                 detail: `${ops.unredeemedBookingsCount} booking${ops.unredeemedBookingsCount === 1 ? '' : 's'} (${formatAccountingPrice(totalDeferredIDR, currency)}) awaiting field service redemption`,
