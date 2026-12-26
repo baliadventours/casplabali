@@ -535,26 +535,27 @@ export function exportStaffReportToPdf(
   }
 
   // Redeem Tracker Table (To Redeem vs Redeemed vs Remaining)
+  const tableW = pageWidth - margin * 2;
   if (trackerList.length > 0) {
     ensureSpace(24);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(15, 23, 42);
     doc.text('Redeem Tracker (To Redeem vs Redeemed)', margin, y);
-    y += 4;
+    y += 3.5;
 
     const drawTrackerHeader = () => {
       doc.setFillColor(15, 118, 110);
-      doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
+      doc.rect(margin, y, tableW, 7, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(255, 255, 255);
-      doc.text('Item / Activity', margin + 3, y + 4.4);
-      doc.text('Category', margin + 92, y + 4.4);
-      doc.text('To Redeem', margin + 132, y + 4.4, { align: 'right' });
-      doc.text('Redeemed', margin + 156, y + 4.4, { align: 'right' });
-      doc.text('Not Redeemed', pageWidth - margin - 3, y + 4.4, { align: 'right' });
-      y += 7.5;
+      doc.text('Item / Activity', margin + 3, y + 4.7);
+      doc.text('Category', margin + 84, y + 4.7);
+      doc.text('To Redeem', margin + 128, y + 4.7, { align: 'right' });
+      doc.text('Redeemed', margin + 153, y + 4.7, { align: 'right' });
+      doc.text('Not Redeemed', pageWidth - margin - 3, y + 4.7, { align: 'right' });
+      y += 7;
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(15, 23, 42);
     };
@@ -562,25 +563,28 @@ export function exportStaffReportToPdf(
     drawTrackerHeader();
 
     trackerList.forEach((row, idx) => {
-      if (y > pageHeight - 18) {
+      if (y + 6.5 > pageHeight - 16) {
         doc.addPage();
         y = 16;
         drawTrackerHeader();
       }
       if (idx % 2 === 1) {
         doc.setFillColor(248, 250, 252);
-        doc.rect(margin, y - 3.5, pageWidth - margin * 2, 6, 'F');
+        doc.rect(margin, y, tableW, 6.5, 'F');
       }
       doc.setFontSize(8);
-      doc.text(row.itemLabel.slice(0, 46), margin + 3, y);
-      doc.text(row.category.slice(0, 16), margin + 92, y);
-      doc.text(String(row.toRedeem), margin + 132, y, { align: 'right' });
-      doc.text(String(row.redeemed), margin + 156, y, { align: 'right' });
-      doc.text(String(row.remaining), pageWidth - margin - 3, y, { align: 'right' });
-      y += 6;
+      doc.setTextColor(15, 23, 42);
+      doc.text(row.itemLabel.slice(0, 42), margin + 3, y + 4.4);
+      doc.text(row.category.slice(0, 14), margin + 84, y + 4.4);
+      doc.text(String(row.toRedeem), margin + 128, y + 4.4, { align: 'right' });
+      doc.text(String(row.redeemed), margin + 153, y + 4.4, { align: 'right' });
+      doc.text(String(row.remaining), pageWidth - margin - 3, y + 4.4, { align: 'right' });
+      doc.setDrawColor(241, 245, 249);
+      doc.line(margin, y + 6.5, pageWidth - margin, y + 6.5);
+      y += 6.5;
     });
 
-    y += 5;
+    y += 7;
   }
 
   // Unredeemed Bands & Extra Information / Reasons Table
@@ -591,19 +595,19 @@ export function exportStaffReportToPdf(
     doc.setFontSize(10);
     doc.setTextColor(15, 23, 42);
     doc.text(`Unredeemed Bands & Reasons (${unredeemedList.length})`, margin, y);
-    y += 4;
+    y += 3.5;
 
     const drawUnredeemedHeader = () => {
       doc.setFillColor(51, 65, 85);
-      doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
+      doc.rect(margin, y, tableW, 7, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
       doc.setTextColor(255, 255, 255);
-      doc.text('Date', margin + 2, y + 4.4);
-      doc.text('Band / Guest', margin + 22, y + 4.4);
-      doc.text('Unredeemed Item', margin + 74, y + 4.4);
-      doc.text('Reason / Extra Information', margin + 124, y + 4.4);
-      y += 7.5;
+      doc.text('Date', margin + 2.5, y + 4.7);
+      doc.text('Band / Guest', margin + 20, y + 4.7);
+      doc.text('Unredeemed Item', margin + 74, y + 4.7);
+      doc.text('Reason / Extra Information', margin + 126, y + 4.7);
+      y += 7;
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(15, 23, 42);
     };
@@ -611,18 +615,18 @@ export function exportStaffReportToPdf(
     drawUnredeemedHeader();
 
     unredeemedList.slice(0, 220).forEach((item, idx) => {
-      if (y > pageHeight - 18) {
+      if (y + 6.5 > pageHeight - 16) {
         doc.addPage();
         y = 16;
         drawUnredeemedHeader();
       }
       if (idx % 2 === 1) {
         doc.setFillColor(248, 250, 252);
-        doc.rect(margin, y - 3.5, pageWidth - margin * 2, 6, 'F');
+        doc.rect(margin, y, tableW, 6.5, 'F');
       }
       const dateStr = (item.serviceDateYmd || '-').slice(5);
-      const guestCell = `${item.bandCode || '-'} ${item.guestName || ''}`.trim().slice(0, 28);
-      const itemCell = (item.itemLabel || '-').slice(0, 28);
+      const guestCell = `${item.bandCode || '-'} ${item.guestName || ''}`.trim().slice(0, 26);
+      const itemCell = (item.itemLabel || '-').slice(0, 27);
       const reasonText = item.reason
         ? item.note
           ? `${item.reason} (${item.note})`
@@ -630,14 +634,17 @@ export function exportStaffReportToPdf(
         : 'Not specified';
 
       doc.setFontSize(7.5);
-      doc.text(dateStr, margin + 2, y);
-      doc.text(guestCell, margin + 22, y);
-      doc.text(itemCell, margin + 74, y);
-      doc.text(reasonText.slice(0, 36), margin + 124, y);
-      y += 6;
+      doc.setTextColor(15, 23, 42);
+      doc.text(dateStr, margin + 2.5, y + 4.4);
+      doc.text(guestCell, margin + 20, y + 4.4);
+      doc.text(itemCell, margin + 74, y + 4.4);
+      doc.text(reasonText.slice(0, 34), margin + 126, y + 4.4);
+      doc.setDrawColor(241, 245, 249);
+      doc.line(margin, y + 6.5, pageWidth - margin, y + 6.5);
+      y += 6.5;
     });
 
-    y += 5;
+    y += 7;
   }
 
   // Transaction Ledger Table
@@ -646,61 +653,71 @@ export function exportStaffReportToPdf(
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text(`Itemized Shift Log (${entries.length})`, margin, y);
-  y += 4;
+  y += 3.5;
 
   const drawLedgerHeader = () => {
     doc.setFillColor(15, 23, 42);
-    doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
+    doc.rect(margin, y, tableW, 7, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(255, 255, 255);
-    doc.text('Time', margin + 2, y + 4.4);
-    doc.text('Type', margin + 20, y + 4.4);
-    doc.text('Band / Guest', margin + 38, y + 4.4);
-    doc.text('Details', margin + 84, y + 4.4);
-    doc.text('Tender', margin + 138, y + 4.4);
-    doc.text('Amount', pageWidth - margin - 2, y + 4.4, { align: 'right' });
-    y += 7.5;
+    doc.text('Time', margin + 2.5, y + 4.7);
+    doc.text('Type', margin + 20, y + 4.7);
+    doc.text('Band / Guest', margin + 38, y + 4.7);
+    doc.text('Details', margin + 84, y + 4.7);
+    doc.text('Tender', margin + 138, y + 4.7);
+    doc.text('Amount', pageWidth - margin - 2.5, y + 4.7, { align: 'right' });
+    y += 7;
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(15, 23, 42);
   };
 
   drawLedgerHeader();
 
-  entries.slice(0, 220).forEach((entry, index) => {
-    if (y > pageHeight - 18) {
-      doc.addPage();
-      y = 16;
-      drawLedgerHeader();
-    }
-    if (index % 2 === 1) {
-      doc.setFillColor(248, 250, 252);
-      doc.rect(margin, y - 3.5, pageWidth - margin * 2, 6, 'F');
-    }
-    const timeStr = entry.timestamp
-      ? new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : entry.dateYmd;
-    const typeLabel =
-      entry.type === 'POS_SALE' ? 'POS' : entry.type === 'TOP_UP' ? 'Top Up' : 'Redeem';
-    const guestCell = `${entry.bandCode || '-'} ${entry.guestName || ''}`.trim().slice(0, 24);
-    const detailCell = (entry.summary || '-').slice(0, 34);
-    const tenderCell = (entry.paymentMethod || '-').slice(0, 14);
-    const amountCell =
-      entry.amountIdr > 0
-        ? fmtIdr(entry.amountIdr)
-        : entry.pointsDelta !== 0
-        ? `${entry.pointsDelta > 0 ? '+' : ''}${entry.pointsDelta} Pts`
-        : '—';
-
+  if (entries.length === 0) {
     doc.setFontSize(7.5);
-    doc.text(timeStr, margin + 2, y);
-    doc.text(typeLabel, margin + 20, y);
-    doc.text(guestCell, margin + 38, y);
-    doc.text(detailCell, margin + 84, y);
-    doc.text(tenderCell, margin + 138, y);
-    doc.text(amountCell, pageWidth - margin - 2, y, { align: 'right' });
-    y += 6;
-  });
+    doc.setTextColor(100, 116, 139);
+    doc.text('No shift log entries recorded in this period.', margin + 2.5, y + 4.6);
+    y += 7;
+  } else {
+    entries.slice(0, 220).forEach((entry, index) => {
+      if (y + 6.5 > pageHeight - 16) {
+        doc.addPage();
+        y = 16;
+        drawLedgerHeader();
+      }
+      if (index % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y, tableW, 6.5, 'F');
+      }
+      const timeStr = entry.timestamp
+        ? new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : entry.dateYmd;
+      const typeLabel =
+        entry.type === 'POS_SALE' ? 'POS' : entry.type === 'TOP_UP' ? 'Top Up' : 'Redeem';
+      const guestCell = `${entry.bandCode || '-'} ${entry.guestName || ''}`.trim().slice(0, 24);
+      const detailCell = (entry.summary || '-').slice(0, 32);
+      const tenderCell = (entry.paymentMethod || '-').slice(0, 14);
+      const amountCell =
+        entry.amountIdr > 0
+          ? fmtIdr(entry.amountIdr)
+          : entry.pointsDelta !== 0
+          ? `${entry.pointsDelta > 0 ? '+' : ''}${entry.pointsDelta} Pts`
+          : '—';
+
+      doc.setFontSize(7.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(timeStr, margin + 2.5, y + 4.4);
+      doc.text(typeLabel, margin + 20, y + 4.4);
+      doc.text(guestCell, margin + 38, y + 4.4);
+      doc.text(detailCell, margin + 84, y + 4.4);
+      doc.text(tenderCell, margin + 138, y + 4.4);
+      doc.text(amountCell, pageWidth - margin - 2.5, y + 4.4, { align: 'right' });
+      doc.setDrawColor(241, 245, 249);
+      doc.line(margin, y + 6.5, pageWidth - margin, y + 6.5);
+      y += 6.5;
+    });
+  }
 
   // Footer signature line
   if (y > pageHeight - 24) {
