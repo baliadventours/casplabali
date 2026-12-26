@@ -55,6 +55,7 @@ import { auth, db } from '../lib/firebase';
 import { useAuth } from '../lib/AuthContext';
 import { useSettings } from '../lib/SettingsContext';
 import { useCompanySettings } from '../lib/companySettings';
+import ModernDatePicker from '../components/ModernDatePicker';
 import {
   AgentProductContract,
   BookedLineItem,
@@ -1796,7 +1797,13 @@ export default function AgentPortal() {
           </div>
         )}
 
-        <main className="flex-1 px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1360px] w-full mx-auto space-y-4 sm:space-y-6">
+        <main
+          className={`flex-1 px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 lg:pb-8 max-w-[1360px] w-full mx-auto space-y-4 sm:space-y-6 ${
+            activeTab === 'new-booking' && bookingCalc.lines.length > 0
+              ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))]'
+              : 'pb-[calc(6.25rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
           {/* =============================================================== */}
           {/* TAB 1: OVERVIEW                                                 */}
           {/* =============================================================== */}
@@ -2370,30 +2377,37 @@ export default function AgentPortal() {
 
                 {/* Required Fields: Guest Name & Travel Date */}
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-2 border-t border-[#F1F5F9]">
-                  <div className="sm:col-span-7 space-y-1.5">
-                    <label className="text-xs font-bold text-[#0F172A]">
+                  <div className="sm:col-span-7 space-y-1.5 min-w-0">
+                    <label
+                      htmlFor="agent-guest-name-input"
+                      className="text-xs font-bold text-[#0F172A]"
+                    >
                       Guest Name <span className="text-red-600">*</span>
                     </label>
                     <input
+                      id="agent-guest-name-input"
                       type="text"
                       required
                       value={guestName}
                       onChange={(e) => setGuestName(e.target.value)}
                       placeholder="Enter lead guest name"
-                      className="w-full min-h-[44px] px-3.5 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
+                      className="w-full min-w-0 min-h-[44px] px-3.5 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none"
                     />
                   </div>
-                  <div className="sm:col-span-5 space-y-1.5">
-                    <label className="text-xs font-bold text-[#0F172A]">
+                  <div className="sm:col-span-5 space-y-1.5 min-w-0">
+                    <label
+                      htmlFor="agent-travel-date-btn"
+                      className="text-xs font-bold text-[#0F172A]"
+                    >
                       Travel Date <span className="text-red-600">*</span>
                     </label>
-                    <input
-                      type="date"
-                      required
-                      min={todayYmd()}
+                    <ModernDatePicker
+                      id="agent-travel-date-btn"
                       value={bookingDate}
-                      onChange={(e) => setBookingDate(e.target.value)}
-                      className="w-full min-h-[44px] px-3 text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl focus:bg-white focus:border-[#0F766E] outline-none tabular-nums"
+                      onChange={setBookingDate}
+                      minDate={todayYmd()}
+                      placeholder="Select date"
+                      ariaLabel="Select travel date"
                     />
                   </div>
                 </div>
@@ -2574,10 +2588,11 @@ export default function AgentPortal() {
                   </div>
                 </div>
 
+                {/* Desktop Inline Submit Button (Mobile uses the single floating summary/submit bar below) */}
                 <button
                   type="submit"
                   disabled={submittingBooking || bookingCalc.lines.length === 0}
-                  className="w-full min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                  className="hidden lg:flex w-full min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-semibold items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {submittingBooking ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -2595,26 +2610,52 @@ export default function AgentPortal() {
                 </button>
               </form>
 
-              {/* Mobile quick-jump strip when products are selected */}
+              {/* Single Floating Mobile Summary & Submit Button */}
               {bookingCalc.lines.length > 0 && (
-                <div className="lg:hidden fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] inset-x-4 z-30">
+                <div className="lg:hidden fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] inset-x-4 z-30 flex justify-center">
                   <button
                     type="button"
-                    onClick={() =>
-                      document
-                        .getElementById('agent-booking-checkout')
-                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                    }
-                    className="w-full min-h-[46px] px-4 rounded-xl bg-[#0F172A] text-white shadow-lg flex items-center justify-between gap-3 text-xs font-semibold cursor-pointer tabular-nums"
+                    disabled={submittingBooking}
+                    onClick={() => {
+                      if (!guestName.trim()) {
+                        const input = document.getElementById(
+                          'agent-guest-name-input'
+                        ) as HTMLInputElement | null;
+                        input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        window.setTimeout(() => input?.focus(), 300);
+                        showToast('error', 'Please enter guest name to confirm booking.');
+                        return;
+                      }
+                      if (!bookingDate) {
+                        const btn = document.getElementById('agent-travel-date-btn');
+                        btn?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        showToast('error', 'Please select a travel date.');
+                        return;
+                      }
+                      const formEl = document.getElementById(
+                        'agent-booking-checkout'
+                      ) as HTMLFormElement | null;
+                      formEl?.requestSubmit();
+                    }}
+                    className="w-full max-w-[390px] min-h-[50px] px-4 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] active:scale-[0.99] text-white shadow-[0_10px_28px_rgba(15,118,110,0.32)] flex items-center justify-between gap-3 text-xs font-semibold cursor-pointer tabular-nums transition-all disabled:opacity-60"
                   >
-                    <span>
-                      {bookingCalc.lines.length} item{bookingCalc.lines.length === 1 ? '' : 's'} ·{' '}
-                      {bookingCalc.totalPax} pax
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 text-[#5EEAD4]">
-                      <span>{formatIDR(bookingCalc.netPayableTotal)}</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </span>
+                    {submittingBooking ? (
+                      <span className="w-full flex items-center justify-center gap-2 text-sm">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Confirming...</span>
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-white/95">
+                          {bookingCalc.lines.length} item{bookingCalc.lines.length === 1 ? '' : 's'} ·{' '}
+                          {bookingCalc.totalPax} pax
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 font-bold text-sm text-white">
+                          <span>Confirm · {formatIDR(bookingCalc.netPayableTotal)}</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </span>
+                      </>
+                    )}
                   </button>
                 </div>
               )}
