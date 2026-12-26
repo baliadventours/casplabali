@@ -833,48 +833,34 @@ export default function ManualBookingModal({
   const activeContractMode: 'commission' | 'net_rate' =
     effectiveAttributionMode === 'agent' ? resolveAgentContractMode(activeAgentObj) : 'commission';
 
-  // Recalculate quantities & contract pricing (Net Rate vs Published Rate) on booked items
+  // Recalculate contract pricing (Net Rate vs Published Rate) per item without overwriting each item's independent quantity
   useEffect(() => {
-    const safeAdults = Math.max(1, Number(adults) || 1);
-    const safeChildren = Math.max(0, Number(children) || 0);
-    const totalPax = safeAdults + safeChildren;
-
     setBookedItems((prev) =>
       prev.map((bi) => {
+        const qty = Math.max(1, Number(bi.quantity) || 1);
         const src = allCatalogItems.find((x) => x.category === bi.category && x.id === bi.itemId);
         if (!src) {
-          if (bi.category !== 'tour' && bi.category !== 'activity' && bi.category !== 'meal') {
-            return bi;
-          }
           const aPrice = Number(bi.adultPrice ?? bi.unitPrice ?? 0);
-          const cPrice = Number(bi.childPrice ?? aPrice);
           return {
             ...bi,
-            quantity: totalPax,
-            adultQty: safeAdults,
-            childQty: safeChildren,
-            subtotal: Number((safeAdults * aPrice + safeChildren * cPrice).toFixed(2)),
+            quantity: qty,
+            adultQty: qty,
+            childQty: 0,
+            subtotal: Number((qty * aPrice).toFixed(2)),
           };
         }
 
-        const isPaxBased =
-          bi.category === 'tour' || bi.category === 'activity' || bi.category === 'meal';
         const pkg = src.packages?.find((p) => p.name === bi.packageName) || src.packages?.[0];
 
-        const { adultPrice, childPrice, isNetRateApplied } = resolveAgentAwareItemPrices(
+        const { adultPrice, isNetRateApplied } = resolveAgentAwareItemPrices(
           src,
           pkg,
-          isPaxBased ? totalPax : bi.quantity,
-          isPaxBased ? safeAdults : bi.quantity,
-          isPaxBased ? safeChildren : 0,
+          qty,
+          qty,
+          0,
           effectiveAttributionMode,
           activeAgentObj
         );
-
-        const nextQty = isPaxBased ? totalPax : bi.quantity;
-        const nextSubtotal = isPaxBased
-          ? Number((safeAdults * adultPrice + safeChildren * childPrice).toFixed(2))
-          : Number((nextQty * adultPrice).toFixed(2));
 
         return {
           ...bi,
@@ -883,17 +869,17 @@ export default function ManualBookingModal({
             : bi.packageName === 'Contract Net Rate'
             ? pkg?.name || 'Published Rate'
             : bi.packageName,
-          quantity: nextQty,
-          adultQty: isPaxBased ? safeAdults : nextQty,
-          childQty: isPaxBased ? safeChildren : 0,
+          quantity: qty,
+          adultQty: qty,
+          childQty: 0,
           unitPrice: adultPrice,
           adultPrice,
-          childPrice: isPaxBased ? childPrice : 0,
-          subtotal: nextSubtotal,
+          childPrice: 0,
+          subtotal: Number((qty * adultPrice).toFixed(2)),
         };
       })
     );
-  }, [adults, children, allCatalogItems, effectiveAttributionMode, activeAgentObj]);
+  }, [allCatalogItems, effectiveAttributionMode, activeAgentObj]);
 
   // Apply agent's configured contract mode & commission defaults when agent or attribution changes
   useEffect(() => {
@@ -935,7 +921,7 @@ export default function ManualBookingModal({
     }
   }, [effectiveAttributionMode, selectedAgentId, activeAgentObj?.id, activeAgentObj?.contractMode, activeAgentObj?.pricingMode, activeAgentTier?.id, otaChannelName, otaChannelsList]);
 
-  // Add or update item in `bookedItems` (Strictly prevents duplicate rows!)
+  // Add or increment an item in `bookedItems` with its own independent participant quantity
   const handleAddItem = (item?: LiveInventoryItem, explicitPkgName?: string) => {
     const target = item || currentlySelectedCatalogItem;
     if (!target) return;
@@ -948,29 +934,21 @@ export default function ManualBookingModal({
         : selectedPkgName || target.packages?.[0]?.name || '';
 
     const pkgObj = target.packages?.find((p) => p.name === rawPkgName) || target.packages?.[0];
-    const isPaxBased =
-      target.category === 'tour' || target.category === 'activity' || target.category === 'meal';
-    const safeAdults = Math.max(1, Number(adults) || 1);
-    const safeChildren = Math.max(0, Number(children) || 0);
-    const defaultQty = isPaxBased ? safeAdults + safeChildren : 1;
+    const defaultQty = 1;
 
-    const { adultPrice, childPrice, isNetRateApplied } = resolveAgentAwareItemPrices(
+    const { adultPrice, isNetRateApplied } = resolveAgentAwareItemPrices(
       target,
       pkgObj,
       defaultQty,
-      isPaxBased ? safeAdults : 1,
-      isPaxBased ? safeChildren : 0,
+      defaultQty,
+      0,
       effectiveAttributionMode,
       activeAgentObj
     );
     const pkgName = isNetRateApplied ? 'Contract Net Rate' : rawPkgName;
-    const effectiveChildPrice = isPaxBased ? childPrice : 0;
-    const initialSubtotal = isPaxBased
-      ? Number((safeAdults * adultPrice + safeChildren * effectiveChildPrice).toFixed(2))
-      : Number((defaultQty * adultPrice).toFixed(2));
 
     setBookedItems((prev) => {
-      // Match by category + normalized title + packageName so identical items NEVER duplicate
+      // Match by category + normalized title + packageName so identical items increment cleanly
       const matchIdx = prev.findIndex(
         (existing) =>
           existing.category === target.category &&
@@ -982,30 +960,24 @@ export default function ManualBookingModal({
       if (matchIdx >= 0) {
         const updated = [...prev];
         const current = updated[matchIdx];
-        if (isPaxBased) {
-          updated[matchIdx] = {
-            ...current,
-            quantity: defaultQty,
-            adultQty: safeAdults,
-            childQty: safeChildren,
-            unitPrice: adultPrice,
-            adultPrice,
-            childPrice: effectiveChildPrice,
-            subtotal: initialSubtotal,
-          };
-          return updated;
-        }
         const nextQty = current.quantity + 1;
-        const recalculatedUnit = isNetRateApplied
-          ? adultPrice
-          : pkgObj
-          ? resolvePackagePricing(pkgObj, nextQty, current.unitPrice).adultPrice
-          : current.unitPrice;
+        const recalculatedUnit = resolveAgentAwareItemPrices(
+          target,
+          pkgObj,
+          nextQty,
+          nextQty,
+          0,
+          effectiveAttributionMode,
+          activeAgentObj
+        ).adultPrice;
         updated[matchIdx] = {
           ...current,
           quantity: nextQty,
+          adultQty: nextQty,
+          childQty: 0,
           unitPrice: recalculatedUnit,
           adultPrice: recalculatedUnit,
+          childPrice: 0,
           subtotal: Number((nextQty * recalculatedUnit).toFixed(2)),
         };
         return updated;
@@ -1027,12 +999,12 @@ export default function ManualBookingModal({
           title: target.title,
           packageName: pkgName || undefined,
           quantity: defaultQty,
-          adultQty: isPaxBased ? safeAdults : defaultQty,
-          childQty: isPaxBased ? safeChildren : 0,
+          adultQty: defaultQty,
+          childQty: 0,
           unitPrice: adultPrice,
           adultPrice,
-          childPrice: isPaxBased ? effectiveChildPrice : 0,
-          subtotal: initialSubtotal,
+          childPrice: 0,
+          subtotal: Number((defaultQty * adultPrice).toFixed(2)),
           date: tourDate,
           timeSlot: target.timeSlots?.[0] || tourTime,
           ...(resolvedRedeemableItems ? { redeemableItems: resolvedRedeemableItems } : {}),
@@ -1042,61 +1014,42 @@ export default function ManualBookingModal({
     setErrorMessage(null);
   };
 
+  // Update quantity strictly for the selected item only — never affects other items in the booking
   const handleUpdateItemQuantity = (id: string, delta: number) => {
-    const targetItem = bookedItems.find((item) => item.id === id);
-    if (!targetItem) return;
-
-    const nextQty = targetItem.quantity + delta;
-    if (nextQty <= 0) {
-      setBookedItems((prev) => prev.filter((item) => item.id !== id));
-      return;
-    }
-
-    const isPaxBased =
-      targetItem.category === 'tour' ||
-      targetItem.category === 'activity' ||
-      targetItem.category === 'meal';
-
-    // Keep Participants (Adults/Children) and NFC Wristbands strictly in sync with pax-based item quantity
-    if (isPaxBased) {
-      const safeChildren = Math.max(0, Number(children) || 0);
-      if (nextQty <= safeChildren) {
-        setAdults(1);
-        setChildren(Math.max(0, nextQty - 1));
-      } else {
-        setAdults(Math.max(1, nextQty - safeChildren));
-      }
-      return;
-    }
-
     setBookedItems((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        const src = allCatalogItems.find((x) => x.category === item.category && x.id === item.itemId);
-        const pkg = src?.packages?.find((p) => p.name === item.packageName) || src?.packages?.[0];
+      prev
+        .map((item) => {
+          if (item.id !== id) return item;
+          const nextQty = item.quantity + delta;
+          if (nextQty <= 0) return null;
 
-        const nextUnitPrice = src
-          ? resolveAgentAwareItemPrices(
-              src,
-              pkg,
-              nextQty,
-              nextQty,
-              0,
-              effectiveAttributionMode,
-              activeAgentObj
-            ).adultPrice
-          : item.unitPrice;
+          const src = allCatalogItems.find((x) => x.category === item.category && x.id === item.itemId);
+          const pkg = src?.packages?.find((p) => p.name === item.packageName) || src?.packages?.[0];
 
-        return {
-          ...item,
-          quantity: nextQty,
-          adultQty: nextQty,
-          childQty: 0,
-          unitPrice: nextUnitPrice,
-          adultPrice: nextUnitPrice,
-          subtotal: Number((nextQty * nextUnitPrice).toFixed(2)),
-        };
-      })
+          const nextUnitPrice = src
+            ? resolveAgentAwareItemPrices(
+                src,
+                pkg,
+                nextQty,
+                nextQty,
+                0,
+                effectiveAttributionMode,
+                activeAgentObj
+              ).adultPrice
+            : item.unitPrice;
+
+          return {
+            ...item,
+            quantity: nextQty,
+            adultQty: nextQty,
+            childQty: 0,
+            unitPrice: nextUnitPrice,
+            adultPrice: nextUnitPrice,
+            childPrice: 0,
+            subtotal: Number((nextQty * nextUnitPrice).toFixed(2)),
+          };
+        })
+        .filter(Boolean) as BookedLineItem[]
     );
   };
 
@@ -1105,19 +1058,12 @@ export default function ManualBookingModal({
     setBookedItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const isPaxBased =
-          item.category === 'tour' || item.category === 'activity' || item.category === 'meal';
-        const aQty = isPaxBased ? (item.adultQty ?? Math.max(1, adults)) : item.quantity;
-        const cQty = isPaxBased ? (item.childQty ?? Math.max(0, children)) : 0;
-        const cPrice = isPaxBased ? (item.childPrice ?? 0) : 0;
-        const nextSubtotal = isPaxBased
-          ? Number((aQty * safePrice + cQty * cPrice).toFixed(2))
-          : Number((item.quantity * safePrice).toFixed(2));
+        const qty = Math.max(1, Number(item.quantity) || 1);
         return {
           ...item,
           unitPrice: safePrice,
           adultPrice: safePrice,
-          subtotal: nextSubtotal,
+          subtotal: Number((qty * safePrice).toFixed(2)),
         };
       })
     );
@@ -1128,8 +1074,8 @@ export default function ManualBookingModal({
     setBookedItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const aQty = item.adultQty ?? Math.max(1, adults);
-        const cQty = item.childQty ?? Math.max(0, children);
+        const aQty = item.adultQty ?? item.quantity;
+        const cQty = item.childQty ?? 0;
         const aPrice = item.adultPrice ?? item.unitPrice;
         return {
           ...item,
@@ -1178,10 +1124,16 @@ export default function ManualBookingModal({
     }
   };
 
+  // Total participants across all independent line items in this group booking
+  const totalBookingPax = useMemo(
+    () => bookedItems.reduce((sum, item) => sum + Math.max(1, Number(item.quantity) || 1), 0),
+    [bookedItems]
+  );
+
   // Financial Summary (supports Net Rate 0% comm, Per-Product Commission, Fixed, Custom & Manual)
   const productUnitsCount = useMemo(
-    () => countBookedProductUnits(bookedItems, Math.max(1, (Number(adults) || 1) + (Number(children) || 0))),
-    [bookedItems, adults, children]
+    () => countBookedProductUnits(bookedItems, Math.max(1, totalBookingPax)),
+    [bookedItems, totalBookingPax]
   );
 
   const financials = useMemo(() => {
@@ -1381,22 +1333,12 @@ export default function ManualBookingModal({
           : otaChannelName;
 
       const bookingRef = `BK-${Date.now().toString().slice(-6)}`;
-      const baseAdults = Math.max(1, Number(adults) || 1);
-      const baseChildren = Math.max(0, Number(children) || 0);
-      const primaryIsPax =
-        primaryItem.category === 'tour' ||
-        primaryItem.category === 'activity' ||
-        primaryItem.category === 'meal';
-      const primaryQty = Math.max(1, Number(primaryItem.quantity) || baseAdults + baseChildren);
-      const finalChildren =
-        primaryIsPax && primaryQty !== baseAdults + baseChildren
-          ? Math.min(baseChildren, Math.max(0, primaryQty - 1))
-          : baseChildren;
-      const finalAdults =
-        primaryIsPax && primaryQty !== baseAdults + baseChildren
-          ? Math.max(1, primaryQty - finalChildren)
-          : baseAdults;
-      const totalRequiredBands = Math.max(1, finalAdults + finalChildren);
+      const finalAdults = Math.max(
+        1,
+        sanitizedBookedItems.reduce((sum, item) => sum + Math.max(1, Number(item.quantity) || 1), 0)
+      );
+      const finalChildren = 0;
+      const totalRequiredBands = finalAdults;
 
       const bookingData: Omit<Booking, 'id'> = {
         customerId: lockedReferral?.customerId || finalCustomerId,
@@ -2324,9 +2266,9 @@ export default function ManualBookingModal({
                   </div>
                 </div>
 
-                {/* Row 2: Tour Date + Adults + Children */}
-                <div className="grid grid-cols-12 gap-3">
-                  <div className="col-span-6 sm:col-span-6 min-w-0">
+                {/* Row 2: Tour Date + Pick up (Yes/No) + Pick up address */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                  <div className="sm:col-span-4 min-w-0">
                     <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
                       Tour Date <span className="text-[#0F766E]">*</span>
                     </label>
@@ -2338,61 +2280,7 @@ export default function ManualBookingModal({
                       className="w-full h-11 min-w-0 appearance-none bg-white border border-slate-300 rounded-lg px-3 text-[15px] font-semibold tabular-nums text-slate-950 outline-none focus:border-slate-950 transition-colors"
                     />
                   </div>
-
-                  <div className="col-span-3 sm:col-span-3">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
-                      Adults
-                    </label>
-                    <div className="flex items-center justify-between h-11 bg-white border border-slate-300 rounded-lg px-1 tabular-nums">
-                      <button
-                        type="button"
-                        onClick={() => setAdults((v) => Math.max(1, v - 1))}
-                        className="h-8 w-8 rounded-md hover:bg-slate-100 text-slate-900 font-bold text-lg flex items-center justify-center cursor-pointer"
-                        aria-label="Decrease adults"
-                      >
-                        −
-                      </button>
-                      <span className="text-base font-bold text-slate-950">{adults}</span>
-                      <button
-                        type="button"
-                        onClick={() => setAdults((v) => v + 1)}
-                        className="h-8 w-8 rounded-md hover:bg-slate-100 text-slate-900 font-bold text-lg flex items-center justify-center cursor-pointer"
-                        aria-label="Increase adults"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="col-span-3 sm:col-span-3">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
-                      Kids
-                    </label>
-                    <div className="flex items-center justify-between h-11 bg-white border border-slate-300 rounded-lg px-1 tabular-nums">
-                      <button
-                        type="button"
-                        onClick={() => setChildren((v) => Math.max(0, v - 1))}
-                        className="h-8 w-8 rounded-md hover:bg-slate-100 text-slate-900 font-bold text-lg flex items-center justify-center cursor-pointer"
-                        aria-label="Decrease children"
-                      >
-                        −
-                      </button>
-                      <span className="text-base font-bold text-slate-950">{children}</span>
-                      <button
-                        type="button"
-                        onClick={() => setChildren((v) => v + 1)}
-                        className="h-8 w-8 rounded-md hover:bg-slate-100 text-slate-900 font-bold text-lg flex items-center justify-center cursor-pointer"
-                        aria-label="Increase children"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Row 3: Pick up (Yes/No) + Pick up address */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start pt-1">
-                  <div className="sm:col-span-4">
+                  <div className="sm:col-span-3">
                     <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
                       Pick up
                     </label>
@@ -2419,7 +2307,7 @@ export default function ManualBookingModal({
                       </button>
                     </div>
                   </div>
-                  <div className="sm:col-span-8">
+                  <div className="sm:col-span-5">
                     <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
                       Pick up address {needsPickup && <span className="text-[#0F766E]">*</span>}
                     </label>
@@ -2519,7 +2407,7 @@ export default function ManualBookingModal({
                       ))}
                     </div>
                     <span className="text-xs font-bold text-slate-500 tabular-nums shrink-0">
-                      {bookedItems.length} in order
+                      {bookedItems.length} in order{totalBookingPax > 0 ? ` · ${totalBookingPax} pax` : ''}
                     </span>
                   </div>
 
@@ -2608,17 +2496,12 @@ export default function ManualBookingModal({
                                 : true
                             )
                             .map((pkg, idx) => {
-                              const isPaxCategory =
-                                activeCatalogTab === 'tour' ||
-                                activeCatalogTab === 'boat' ||
-                                activeCatalogTab === 'activity' ||
-                                activeCatalogTab === 'meal';
                               const resolved = resolveAgentAwareItemPrices(
                                 currentlySelectedCatalogItem,
                                 pkg,
-                                Math.max(1, adults + children),
-                                isPaxCategory ? adults : 1,
-                                isPaxCategory ? children : 0,
+                                1,
+                                1,
+                                0,
                                 effectiveAttributionMode,
                                 activeAgentObj
                               );
@@ -2663,10 +2546,7 @@ export default function ManualBookingModal({
                           item.category === 'tour' ||
                           item.category === 'activity' ||
                           item.category === 'meal';
-                        const aQty = isPaxBased ? (item.adultQty ?? adults) : item.quantity;
-                        const cQty = isPaxBased ? (item.childQty ?? children) : 0;
                         const aPrice = item.adultPrice ?? item.unitPrice;
-                        const cPrice = item.childPrice ?? 0;
 
                         return (
                           <div
@@ -2678,58 +2558,42 @@ export default function ManualBookingModal({
                               <p className="text-xs font-medium text-slate-500 truncate mt-0.5">
                                 {item.packageName || item.category}
                                 {' · '}
-                                {isPaxBased && cQty > 0
-                                  ? `${aQty}A + ${cQty}C`
-                                  : `${item.quantity} ${isPaxBased ? 'pax' : 'qty'}`}
+                                {item.quantity} {isPaxBased ? 'pax' : 'qty'}
                               </p>
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">
-                              {!(isPaxBased && cQty > 0) && (
-                                <div className="inline-flex items-center border border-slate-300 rounded-md h-9 bg-white">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleUpdateItemQuantity(item.id, -1)}
-                                    className="px-2 h-full text-slate-700 hover:text-slate-950 font-bold cursor-pointer"
-                                  >
-                                    −
-                                  </button>
-                                  <span className="px-1.5 text-sm font-bold text-slate-950">
-                                    {item.quantity}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleUpdateItemQuantity(item.id, 1)}
-                                    className="px-2 h-full text-slate-700 hover:text-slate-950 font-bold cursor-pointer"
-                                  >
-                                    +
-                                  </button>
-                                </div>
-                              )}
+                              <div className="inline-flex items-center border border-slate-300 rounded-md h-9 bg-white">
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateItemQuantity(item.id, -1)}
+                                  className="px-2 h-full text-slate-700 hover:text-slate-950 font-bold cursor-pointer"
+                                  aria-label={`Decrease quantity for ${item.title}`}
+                                >
+                                  −
+                                </button>
+                                <span className="px-1.5 text-sm font-bold text-slate-950">
+                                  {item.quantity}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateItemQuantity(item.id, 1)}
+                                  className="px-2 h-full text-slate-700 hover:text-slate-950 font-bold cursor-pointer"
+                                  aria-label={`Increase quantity for ${item.title}`}
+                                >
+                                  +
+                                </button>
+                              </div>
 
                               <input
                                 type="number"
                                 min={0}
                                 step="any"
-                                aria-label="Adult or unit price"
+                                aria-label="Unit price"
                                 value={aPrice}
                                 onChange={(e) => handleUpdateItemPrice(item.id, Number(e.target.value))}
                                 className="w-24 h-9 text-right bg-slate-50 border border-slate-300 rounded-md px-2 text-sm font-bold text-slate-950 outline-none focus:bg-white focus:border-slate-950"
                               />
-
-                              {isPaxBased && cQty > 0 && (
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="any"
-                                  aria-label="Child price"
-                                  value={cPrice}
-                                  onChange={(e) =>
-                                    handleUpdateItemChildPrice(item.id, Number(e.target.value))
-                                  }
-                                  className="w-20 h-9 text-right bg-slate-50 border border-slate-300 rounded-md px-2 text-sm font-bold text-slate-950 outline-none focus:bg-white focus:border-slate-950"
-                                />
-                              )}
 
                               <span className="text-sm font-bold text-slate-950 min-w-[82px] text-right">
                                 {formatPrice(item.subtotal)}
@@ -2836,9 +2700,9 @@ export default function ManualBookingModal({
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <span className="text-slate-500">Pax</span>
+                        <span className="text-slate-500">Total Pax</span>
                         <span className="font-bold text-slate-950 tabular-nums">
-                          {adults}A{children > 0 ? ` + ${children}C` : ''}
+                          {totalBookingPax} pax
                         </span>
                       </div>
                       <div className="flex justify-between gap-2 items-start">
