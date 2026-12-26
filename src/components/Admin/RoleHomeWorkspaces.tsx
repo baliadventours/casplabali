@@ -160,7 +160,7 @@ const QUICK_FIELD_ADDONS = [
 
 const AREA_CAPACITY = 150;
 
-// Flat, Swiss Minimalist KPI stat box
+// Warm-stone KPI stat box tuned for clean 2-column mobile grids
 function KpiCard({
   label,
   value,
@@ -177,34 +177,60 @@ function KpiCard({
   detailsLabel?: string;
 }) {
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col justify-between">
-      <div>
-        <div className="flex items-start justify-between gap-2">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">{label}</div>
+    <div
+      onClick={onDetails}
+      role={onDetails ? 'button' : undefined}
+      tabIndex={onDetails ? 0 : undefined}
+      onKeyDown={
+        onDetails
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onDetails();
+              }
+            }
+          : undefined
+      }
+      className={cn(
+        'bg-white border border-[#E9E7E0] rounded-[20px] p-3.5 sm:p-5 flex flex-col justify-between min-w-0 shadow-[0_2px_10px_rgba(24,24,22,0.03)]',
+        onDetails && 'cursor-pointer hover:border-[#00A88F]/60 transition-colors'
+      )}
+    >
+      <div className="min-w-0">
+        <div className="flex items-start justify-between gap-1.5">
+          <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] leading-snug line-clamp-2">
+            {label}
+          </div>
           {onDetails && (
             <button
               type="button"
-              onClick={onDetails}
-              className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-[#0F766E] text-slate-700 hover:text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDetails();
+              }}
+              aria-label={`${detailsLabel} for ${label}`}
+              className="px-1.5 sm:px-2 py-0.5 rounded-full bg-[#EFECE6] hover:bg-[#008C76] text-[#57554E] hover:text-white text-[10px] sm:text-[11px] font-bold inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             >
-              <span>{detailsLabel}</span>
+              <span className="hidden sm:inline">{detailsLabel}</span>
               <ChevronRight className="h-3 w-3" />
             </button>
           )}
         </div>
         <div
           className={cn(
-            'text-xl sm:text-[22px] font-bold tracking-tight tabular-nums mt-1.5 leading-tight truncate',
-            tone === 'accent' && 'text-[#0F766E]',
-            tone === 'good' && 'text-emerald-700',
-            tone === 'warn' && 'text-red-600',
-            tone === 'default' && 'text-slate-950'
+            'text-[15px] sm:text-xl font-extrabold tracking-tight tabular-nums mt-1.5 leading-tight whitespace-nowrap truncate',
+            tone === 'accent' && 'text-[#008C76]',
+            tone === 'good' && 'text-[#008C76]',
+            tone === 'warn' && 'text-rose-600',
+            tone === 'default' && 'text-[#181816]'
           )}
         >
           {value}
         </div>
       </div>
-      <div className="text-xs font-medium text-slate-500 mt-1.5 tabular-nums truncate">{subtext}</div>
+      <div className="text-[10.5px] sm:text-xs font-medium text-[#6E6C64] mt-1.5 tabular-nums line-clamp-2 leading-snug">
+        {subtext}
+      </div>
     </div>
   );
 }
@@ -3987,16 +4013,16 @@ export default function RoleHomeWorkspaces({
     };
 
     return (
-      <div className="max-w-6xl mx-auto space-y-5 tabular-nums">
+      <div className="max-w-6xl mx-auto space-y-4 sm:space-y-5 tabular-nums">
         {sharedBanners}
 
         {/* Accounting Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3">
           <div>
-            <div className="text-xs font-semibold text-slate-500">
+            <div className="text-[11px] font-bold text-[#6E6C64]">
               Accounting Financial Summary · {todayDisplay}
             </div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-950 mt-0.5">
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#181816] mt-0.5">
               Accounting Overview
             </h1>
           </div>
@@ -4004,69 +4030,69 @@ export default function RoleHomeWorkspaces({
             <button
               type="button"
               onClick={() => onNavigate('acc-reports')}
-              className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-700 hover:text-slate-950 inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              className="px-3.5 py-2 rounded-full bg-white border border-[#E9E7E0] hover:bg-[#ECEAE3] text-xs font-bold text-[#181816] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
             >
-              <BarChart3 className="h-3.5 w-3.5 text-[#0F766E]" />
+              <BarChart3 className="h-3.5 w-3.5 text-[#008C76]" />
               <span>Financial Reports</span>
             </button>
             <button
               type="button"
               onClick={() => onNavigate('invoices')}
-              className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              className="px-3.5 py-2 rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
             >
-              <Wallet className="h-3.5 w-3.5" />
+              <Wallet className="h-3.5 w-3.5 text-[#00A88F]" />
               <span>Invoices &amp; AR</span>
             </button>
           </div>
         </div>
 
-        {/* Top 4 Real-Data Financial KPIs (each with Details action) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {/* Top 4 Real-Data Financial KPIs (2 columns on mobile, 4 on desktop) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
           <KpiCard
-            label="Collected (Paid & POS)"
+            label="Collected"
             value={formatAccountingPrice(totalCollectedIDR, currency)}
-            subtext={`${paidBookingsList.length} paid (${formatAccountingPrice(paidBookingsIDR, currency)}) · POS ${formatAccountingPrice(totalPosAllIDR, currency)}`}
+            subtext={`${paidBookingsList.length} paid · POS ${formatAccountingPrice(totalPosAllIDR, currency)}`}
             tone="accent"
             onDetails={() => setAccountingDetailTab('collected')}
           />
           <KpiCard
-            label="Receivables (Unpaid)"
+            label="Receivables"
             value={formatAccountingPrice(receivablesIDR, currency)}
-            subtext={`${unpaidBookingsList.length} unpaid / invoiced booking${unpaidBookingsList.length === 1 ? '' : 's'}`}
+            subtext={`${unpaidBookingsList.length} unpaid booking${unpaidBookingsList.length === 1 ? '' : 's'}`}
             tone={receivablesIDR > 0 ? 'warn' : 'good'}
             onDetails={() => setAccountingDetailTab('receivables')}
           />
           <KpiCard
-            label="Total Booking Value"
+            label="Booking Value"
             value={formatAccountingPrice(totalBookingGrossIDR, currency)}
-            subtext={`${activeAccountingBookings.length} active · Recognized ${formatAccountingPrice(totalRecognizedIDR, currency)}`}
+            subtext={`${activeAccountingBookings.length} active · Rec. ${formatAccountingPrice(totalRecognizedIDR, currency)}`}
             tone="good"
             onDetails={() => setAccountingDetailTab('revenue')}
           />
           <KpiCard
-            label="Agent Commissions"
+            label="Commissions"
             value={formatAccountingPrice(totalCommissionIDR, currency)}
-            subtext={`${agentBookingCount} agent booking${agentBookingCount === 1 ? '' : 's'} · ${agentSummaries.length} partner${agentSummaries.length === 1 ? '' : 's'}`}
+            subtext={`${agentBookingCount} booking${agentBookingCount === 1 ? '' : 's'} · ${agentSummaries.length} partner${agentSummaries.length === 1 ? '' : 's'}`}
             onDetails={() => setAccountingDetailTab('commissions')}
           />
         </div>
 
-        {/* Revenue, Expenses & Deposit Summary (every cell has Details) */}
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-950">
-                Revenue, Expenses &amp; Deposit Summary
+        {/* Revenue, Expenses & Deposit Summary (2 columns on mobile, 4 on desktop) */}
+        <div className="bg-white border border-[#E9E7E0] rounded-[24px] overflow-hidden shadow-[0_2px_12px_rgba(24,24,22,0.03)]">
+          <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E9E7E0] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <h2 className="text-[15px] sm:text-lg font-extrabold tracking-tight text-[#181816]">
+                Revenue, Expenses &amp; Deposit
               </h2>
-              <p className="text-xs sm:text-sm font-medium text-slate-500 mt-0.5">
-                Live totals across Paid Bookings, POS &amp; Add-Ons, Global Expenses, and Refundable Band Deposits
+              <p className="text-[11px] sm:text-xs font-medium text-[#6E6C64] mt-0.5">
+                Live totals across Bookings, POS, Expenses &amp; Band Deposits
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => onNavigate('acc-gl')}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
+                className="min-h-[34px] px-3 py-1.5 rounded-full bg-[#008C76] hover:bg-[#00705E] text-white text-[11px] sm:text-xs font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
               >
                 <Wallet className="h-3.5 w-3.5" />
                 <span>General Ledger</span>
@@ -4074,103 +4100,107 @@ export default function RoleHomeWorkspaces({
               <button
                 type="button"
                 onClick={() => onNavigate('agents')}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-900 cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
+                className="min-h-[34px] px-3 py-1.5 rounded-full border border-[#E9E7E0] bg-white hover:bg-[#ECEAE3] text-[11px] sm:text-xs font-bold text-[#181816] cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 transition-colors"
               >
-                <HandCoins className="h-3.5 w-3.5 text-slate-500" />
+                <HandCoins className="h-3.5 w-3.5 text-[#008C76]" />
                 <span>Agent Payouts</span>
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-slate-200 tabular-nums">
-            <div className="p-5 flex flex-col justify-between gap-2">
-              <div className="flex items-start justify-between gap-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Paid Bookings</div>
+          <div className="grid grid-cols-2 md:grid-cols-4 tabular-nums">
+            <div className="p-3.5 sm:p-5 flex flex-col justify-between gap-1.5 min-w-0 border-b border-r border-[#E9E7E0] md:border-b-0">
+              <div className="flex items-start justify-between gap-1">
+                <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] truncate">Paid Bookings</div>
                 <button
                   type="button"
                   onClick={() => setAccountingDetailTab('collected')}
-                  className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                  className="text-[10px] sm:text-[11px] font-bold text-[#008C76] hover:underline inline-flex items-center cursor-pointer shrink-0"
+                  aria-label="Paid Bookings details"
                 >
-                  <span>Details</span>
+                  <span className="hidden sm:inline">Details</span>
                   <ChevronRight className="h-3 w-3" />
                 </button>
               </div>
-              <div className="text-lg sm:text-xl font-bold tracking-tight text-slate-950">
+              <div className="text-[15px] sm:text-xl font-extrabold tracking-tight text-[#181816] whitespace-nowrap truncate">
                 {formatAccountingPrice(paidBookingsIDR, currency)}
               </div>
-              <div className="text-xs font-medium text-slate-500">
-                Today paid {formatAccountingPrice(todayPaidBookingIDR, currency)} · Scheduled {formatAccountingPrice(todayBookedIDR, currency)}
+              <div className="text-[10.5px] sm:text-xs font-medium text-[#6E6C64] line-clamp-2 leading-snug">
+                Today paid {formatAccountingPrice(todayPaidBookingIDR, currency)}
               </div>
             </div>
 
-            <div className="p-5 flex flex-col justify-between gap-2">
-              <div className="flex items-start justify-between gap-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">POS &amp; Add-Ons</div>
+            <div className="p-3.5 sm:p-5 flex flex-col justify-between gap-1.5 min-w-0 border-b md:border-b-0 md:border-r border-[#E9E7E0]">
+              <div className="flex items-start justify-between gap-1">
+                <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] truncate">POS &amp; Add-Ons</div>
                 <button
                   type="button"
                   onClick={() => setAccountingDetailTab('pos')}
-                  className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                  className="text-[10px] sm:text-[11px] font-bold text-[#008C76] hover:underline inline-flex items-center cursor-pointer shrink-0"
+                  aria-label="POS and Add-Ons details"
                 >
-                  <span>Details</span>
+                  <span className="hidden sm:inline">Details</span>
                   <ChevronRight className="h-3 w-3" />
                 </button>
               </div>
-              <div className="text-lg sm:text-xl font-bold tracking-tight text-emerald-700">
+              <div className="text-[15px] sm:text-xl font-extrabold tracking-tight text-[#008C76] whitespace-nowrap truncate">
                 {formatAccountingPrice(totalPosAllIDR + todayAddOnIDR, currency)}
               </div>
-              <div className="text-xs font-medium text-slate-500">
-                Today POS {formatAccountingPrice(todayPosIDR, currency)} · Add-Ons {formatAccountingPrice(todayAddOnIDR, currency)}
+              <div className="text-[10.5px] sm:text-xs font-medium text-[#6E6C64] line-clamp-2 leading-snug">
+                Today POS {formatAccountingPrice(todayPosIDR, currency)}
               </div>
             </div>
 
-            <div className="p-5 flex flex-col justify-between gap-2">
-              <div className="flex items-start justify-between gap-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Global Expenses</div>
+            <div className="p-3.5 sm:p-5 flex flex-col justify-between gap-1.5 min-w-0 border-r border-[#E9E7E0]">
+              <div className="flex items-start justify-between gap-1">
+                <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] truncate">Expenses</div>
                 <button
                   type="button"
                   onClick={() => setAccountingDetailTab('expenses')}
-                  className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                  className="text-[10px] sm:text-[11px] font-bold text-[#008C76] hover:underline inline-flex items-center cursor-pointer shrink-0"
+                  aria-label="Expenses details"
                 >
-                  <span>Details</span>
+                  <span className="hidden sm:inline">Details</span>
                   <ChevronRight className="h-3 w-3" />
                 </button>
               </div>
-              <div className="text-lg sm:text-xl font-bold tracking-tight text-rose-600">
+              <div className="text-[15px] sm:text-xl font-extrabold tracking-tight text-rose-600 whitespace-nowrap truncate">
                 {formatAccountingPrice(totalExpensesIDR, currency)}
               </div>
-              <div className="text-xs font-medium text-slate-500">
-                Net position {netPositionIDR >= 0 ? '+' : ''}{formatAccountingPrice(netPositionIDR, currency)}
+              <div className="text-[10.5px] sm:text-xs font-medium text-[#6E6C64] line-clamp-2 leading-snug">
+                Net {netPositionIDR >= 0 ? '+' : ''}{formatAccountingPrice(netPositionIDR, currency)}
               </div>
             </div>
 
-            <div className="p-5 flex flex-col justify-between gap-2">
-              <div className="flex items-start justify-between gap-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Band Deposits</div>
+            <div className="p-3.5 sm:p-5 flex flex-col justify-between gap-1.5 min-w-0">
+              <div className="flex items-start justify-between gap-1">
+                <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] truncate">Band Deposits</div>
                 <button
                   type="button"
                   onClick={() => setAccountingDetailTab('deposits')}
-                  className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                  className="text-[10px] sm:text-[11px] font-bold text-[#008C76] hover:underline inline-flex items-center cursor-pointer shrink-0"
+                  aria-label="Band Deposits details"
                 >
-                  <span>Details</span>
+                  <span className="hidden sm:inline">Details</span>
                   <ChevronRight className="h-3 w-3" />
                 </button>
               </div>
-              <div className="text-lg sm:text-xl font-bold tracking-tight text-[#0F766E]">
+              <div className="text-[15px] sm:text-xl font-extrabold tracking-tight text-[#008C76] whitespace-nowrap truncate">
                 {formatAccountingPrice(ops.activeCoinLiabilityIDR, currency)}
               </div>
-              <div className="text-xs font-medium text-slate-500">
-                {ops.activeCoinsTotal.toLocaleString()} unspent pts · {projectedActiveBands.length} active band{projectedActiveBands.length === 1 ? '' : 's'}
+              <div className="text-[10.5px] sm:text-xs font-medium text-[#6E6C64] line-clamp-2 leading-snug">
+                {ops.activeCoinsTotal.toLocaleString()} pts · {projectedActiveBands.length} active
               </div>
             </div>
           </div>
         </div>
 
         {/* Daily Accounting Checklist (Finance-Focused) */}
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-base font-bold tracking-tight text-slate-950">Daily Accounting Checklist</h2>
+        <div className="bg-white border border-[#E9E7E0] rounded-[24px] overflow-hidden shadow-[0_2px_12px_rgba(24,24,22,0.03)]">
+          <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E9E7E0]">
+            <h2 className="text-[15px] sm:text-base font-extrabold tracking-tight text-[#181816]">Daily Accounting Checklist</h2>
           </div>
-          <div className="divide-y divide-slate-200">
+          <div className="divide-y divide-[#E9E7E0]">
             {[
               {
                 id: 'receivables',
@@ -4206,16 +4236,16 @@ export default function RoleHomeWorkspaces({
             ].map((row) => (
               <div
                 key={row.id}
-                className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
+                className="px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2.5 hover:bg-[#F4F3EE]/60 transition-colors"
               >
-                <div>
-                  <div className="text-sm sm:text-base font-bold text-slate-950">{row.label}</div>
-                  <div className="text-xs sm:text-sm font-medium text-slate-600 mt-0.5 tabular-nums">{row.detail}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-extrabold text-[#181816]">{row.label}</div>
+                  <div className="text-xs font-medium text-[#6E6C64] mt-0.5 tabular-nums">{row.detail}</div>
                 </div>
                 <button
                   type="button"
                   onClick={row.onClick}
-                  className="min-h-[38px] px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs sm:text-sm font-bold text-slate-900 cursor-pointer whitespace-nowrap transition-colors"
+                  className="min-h-[34px] px-3.5 py-1.5 rounded-full border border-[#E9E7E0] bg-white hover:bg-[#ECEAE3] text-xs font-bold text-[#181816] cursor-pointer whitespace-nowrap transition-colors shrink-0"
                 >
                   {row.action}
                 </button>

@@ -1129,18 +1129,18 @@ export default function AgentPaymentTracker({
   };
 
   return (
-    <div className="space-y-5 max-w-[1440px] mx-auto">
+    <div className="space-y-4 sm:space-y-5 max-w-[1440px] mx-auto">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2.5 sm:gap-3">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#6E6C64]">
             Accounts Receivable · Partner Settlement
           </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-950 mt-0.5">
+          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#181816] mt-0.5">
             Agent Payment Tracker
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Review payment proofs submitted by agents, track unpaid balances, and record verified settlements.
+          <p className="text-xs sm:text-sm text-[#6E6C64] mt-0.5">
+            Review payment proofs, track unpaid balances, and record verified settlements.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -1148,9 +1148,9 @@ export default function AgentPaymentTracker({
             type="button"
             onClick={handleExportCsv}
             disabled={tab === 'receipts'}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-[#E9E7E0] bg-white text-xs font-bold text-[#181816] hover:bg-[#ECEAE3] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <Download className="h-4 w-4 text-slate-500" />
+            <Download className="h-3.5 w-3.5 text-[#008C76]" />
             <span>Export CSV</span>
           </button>
         </div>
@@ -1160,9 +1160,9 @@ export default function AgentPaymentTracker({
       {toast && (
         <div
           className={cn(
-            'flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium',
+            'flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs sm:text-sm font-bold',
             toast.type === 'success'
-              ? 'bg-[#F0FDFA] border-[#99F6E4] text-[#115E59]'
+              ? 'bg-[#E6F7F4] border-[#A8E4DA] text-[#008C76]'
               : 'bg-red-50 border-red-200 text-red-700'
           )}
         >
@@ -1177,7 +1177,7 @@ export default function AgentPaymentTracker({
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer shrink-0"
+            className="p-1 rounded-full hover:bg-black/5 cursor-pointer shrink-0"
             aria-label="Dismiss notification"
           >
             <X className="h-4 w-4" />
@@ -1193,18 +1193,18 @@ export default function AgentPaymentTracker({
             setTab('submissions');
             setSubmissionFilter('pending');
           }}
-          className="w-full flex items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-left hover:bg-amber-100/70 transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between gap-3 rounded-2xl border border-[#A8E4DA] bg-[#E6F7F4] px-4 py-3 text-left hover:bg-[#D7F1EC] transition-colors cursor-pointer"
         >
-          <div className="flex items-center gap-2.5 text-[13px] font-semibold text-amber-900">
-            <Clock className="h-4 w-4 text-amber-600 shrink-0" />
-            <span>
-              {kpis.pendingSubCount} agent payment confirmation
-              {kpis.pendingSubCount === 1 ? '' : 's'} awaiting verification (
+          <div className="flex items-center gap-2.5 text-xs sm:text-[13px] font-bold text-[#008C76] min-w-0">
+            <Clock className="h-4 w-4 text-[#008C76] shrink-0" />
+            <span className="truncate">
+              {kpis.pendingSubCount} payment confirmation
+              {kpis.pendingSubCount === 1 ? '' : 's'} to verify (
               <span className="tabular-nums">{formatIdr(kpis.pendingSubTotal)}</span>)
             </span>
           </div>
-          <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-900 shrink-0">
-            Review proofs <ArrowRight className="h-3.5 w-3.5" />
+          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#008C76] shrink-0">
+            Review <ArrowRight className="h-3.5 w-3.5" />
           </span>
         </button>
       )}
@@ -1217,24 +1217,24 @@ export default function AgentPaymentTracker({
             setStatusFilter('overdue');
             setTab('agents');
           }}
-          className="w-full flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/90 px-4 py-2.5 text-left hover:bg-red-50 transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50/90 px-4 py-2.5 text-left hover:bg-red-50 transition-colors cursor-pointer"
         >
-          <div className="flex items-center gap-2 text-[13px] font-semibold text-red-700">
+          <div className="flex items-center gap-2 text-xs sm:text-[13px] font-bold text-red-700 min-w-0">
             <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>
-              {kpis.overdueBookingsCount} overdue agent invoice
+            <span className="truncate">
+              {kpis.overdueBookingsCount} overdue invoice
               {kpis.overdueBookingsCount === 1 ? '' : 's'} ({formatCompactIdr(kpis.totalOverdue)}) across{' '}
               {kpis.overdueAgentsCount} partner{kpis.overdueAgentsCount === 1 ? '' : 's'}
             </span>
           </div>
-          <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 shrink-0">
-            Filter overdue <ArrowRight className="h-3.5 w-3.5" />
+          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-red-700 shrink-0">
+            Filter <ArrowRight className="h-3.5 w-3.5" />
           </span>
         </button>
       )}
 
-      {/* Top KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+      {/* Top KPI Cards (2 columns on mobile, 4 on desktop) */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3.5">
         <div
           onClick={() => {
             setTab('submissions');
@@ -1249,68 +1249,67 @@ export default function AgentPaymentTracker({
             }
           }}
           className={cn(
-            'rounded-2xl border bg-white p-4 shadow-[0_1px_2px_0_rgb(15_23_42/0.03)] transition-colors cursor-pointer',
+            'rounded-[20px] border bg-white p-3.5 sm:p-4 shadow-[0_2px_10px_rgba(24,24,22,0.03)] transition-colors cursor-pointer min-w-0',
             kpis.pendingSubCount > 0
-              ? 'border-amber-300 hover:border-amber-400'
-              : 'border-slate-200 hover:border-[#99F6E4]'
+              ? 'border-[#00A88F] hover:border-[#008C76]'
+              : 'border-[#E9E7E0] hover:border-[#00A88F]/60'
           )}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Pending Verification
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] truncate">
+              Pending Verify
             </span>
             <Clock
-              className={cn('h-4 w-4', kpis.pendingSubCount > 0 ? 'text-amber-600' : 'text-slate-400')}
+              className={cn('h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0', kpis.pendingSubCount > 0 ? 'text-[#008C76]' : 'text-[#8C8A82]')}
             />
           </div>
           <p
             className={cn(
-              'text-2xl font-bold mt-2 tabular-nums',
-              kpis.pendingSubCount > 0 ? 'text-amber-700' : 'text-slate-950'
+              'text-[15px] sm:text-xl lg:text-2xl font-extrabold mt-1.5 tabular-nums whitespace-nowrap truncate',
+              kpis.pendingSubCount > 0 ? 'text-[#008C76]' : 'text-[#181816]'
             )}
           >
             {formatIdr(kpis.pendingSubTotal)}
           </p>
-          <p className="text-xs text-slate-500 mt-1 tabular-nums">
-            {kpis.pendingSubCount} submitted confirmation{kpis.pendingSubCount === 1 ? '' : 's'} to review
+          <p className="text-[10.5px] sm:text-xs font-medium text-[#6E6C64] mt-1 tabular-nums truncate">
+            {kpis.pendingSubCount} to review
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_0_rgb(15_23_42/0.03)]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Total Agent Billed
+        <div className="rounded-[20px] border border-[#E9E7E0] bg-white p-3.5 sm:p-4 shadow-[0_2px_10px_rgba(24,24,22,0.03)] min-w-0">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] truncate">
+              Total Billed
             </span>
-            <Wallet className="h-4 w-4 text-slate-400" />
+            <Wallet className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#8C8A82] shrink-0" />
           </div>
-          <p className="text-2xl font-bold text-slate-950 mt-2 tabular-nums">
+          <p className="text-[15px] sm:text-xl lg:text-2xl font-extrabold text-[#181816] mt-1.5 tabular-nums whitespace-nowrap truncate">
             {formatIdr(kpis.totalBilled)}
           </p>
-          <p className="text-xs text-slate-500 mt-1 tabular-nums">
-            {kpis.bookingsCount} booking{kpis.bookingsCount === 1 ? '' : 's'} ·{' '}
-            {agentSummaries.filter((a) => a.bookingsCount > 0).length} active partner
+          <p className="text-[10.5px] sm:text-xs font-medium text-[#6E6C64] mt-1 tabular-nums truncate">
+            {kpis.bookingsCount} bookings · {agentSummaries.filter((a) => a.bookingsCount > 0).length} partner
             {agentSummaries.filter((a) => a.bookingsCount > 0).length === 1 ? '' : 's'}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_0_rgb(15_23_42/0.03)]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Collected from Agents
+        <div className="rounded-[20px] border border-[#E9E7E0] bg-white p-3.5 sm:p-4 shadow-[0_2px_10px_rgba(24,24,22,0.03)] min-w-0">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] truncate">
+              Collected
             </span>
-            <CheckCircle2 className="h-4 w-4 text-[#0F766E]" />
+            <CheckCircle2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#008C76] shrink-0" />
           </div>
-          <p className="text-2xl font-bold text-[#0F766E] mt-2 tabular-nums">
+          <p className="text-[15px] sm:text-xl lg:text-2xl font-extrabold text-[#008C76] mt-1.5 tabular-nums whitespace-nowrap truncate">
             {formatIdr(kpis.totalCollected)}
           </p>
-          <div className="mt-2 flex items-center gap-2">
-            <div className="h-1.5 flex-1 rounded-full bg-slate-100 overflow-hidden">
+          <div className="mt-2 flex items-center gap-1.5">
+            <div className="h-1.5 flex-1 rounded-full bg-[#EFECE6] overflow-hidden">
               <div
-                className="h-full rounded-full bg-[#0F766E] transition-all duration-300"
+                className="h-full rounded-full bg-[#00A88F] transition-all duration-300"
                 style={{ width: `${kpis.collectionPct}%` }}
               />
             </div>
-            <span className="text-xs font-semibold text-[#115E59] tabular-nums">
+            <span className="text-[10.5px] sm:text-xs font-extrabold text-[#008C76] tabular-nums">
               {kpis.collectionPct}%
             </span>
           </div>
@@ -1329,78 +1328,82 @@ export default function AgentPaymentTracker({
               setStatusFilter('outstanding');
             }
           }}
-          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_0_rgb(15_23_42/0.03)] hover:border-[#99F6E4] transition-colors cursor-pointer"
+          className="rounded-[20px] border border-[#E9E7E0] bg-white p-3.5 sm:p-4 shadow-[0_2px_10px_rgba(24,24,22,0.03)] hover:border-[#00A88F]/60 transition-colors cursor-pointer min-w-0"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Outstanding Balance
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#6E6C64] truncate">
+              Outstanding
             </span>
-            <HandCoins className="h-4 w-4 text-amber-600" />
+            <HandCoins className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#008C76] shrink-0" />
           </div>
-          <p className="text-2xl font-bold text-slate-950 mt-2 tabular-nums">
+          <p className="text-[15px] sm:text-xl lg:text-2xl font-extrabold text-[#181816] mt-1.5 tabular-nums whitespace-nowrap truncate">
             {formatIdr(kpis.totalBalanceDue)}
           </p>
-          <p className="text-xs text-slate-500 mt-1 tabular-nums">
+          <p className="text-[10.5px] sm:text-xs font-medium text-[#6E6C64] mt-1 tabular-nums truncate">
             {kpis.openBookingsCount} open invoice{kpis.openBookingsCount === 1 ? '' : 's'}
             {kpis.overdueBookingsCount > 0 ? ` · ${kpis.overdueBookingsCount} overdue` : ''}
           </p>
         </div>
       </div>
 
-      {/* Controls Bar: Tabs + Search + Filters */}
-      <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-[0_1px_2px_0_rgb(15_23_42/0.03)]">
-        <div className="p-3.5 border-b border-slate-100 flex flex-col xl:flex-row xl:items-center gap-3 justify-between">
-          {/* Segmented View Tabs */}
-          <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-slate-100 border border-slate-200/70 self-start gap-0.5">
-            {(
-              [
-                {
-                  id: 'submissions',
-                  label: 'Submitted Payments',
-                  count: kpis.pendingSubCount > 0 ? kpis.pendingSubCount : submissions.length,
-                  highlight: kpis.pendingSubCount > 0,
-                },
-                { id: 'agents', label: 'By Agent', count: filteredAgents.length },
-                { id: 'bookings', label: 'Bookings', count: filteredBookings.length },
-                { id: 'receipts', label: 'Receipts Log', count: filteredReceipts.length },
-              ] as Array<{ id: ViewTab; label: string; count: number; highlight?: boolean }>
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={cn(
-                  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
-                  tab === t.id
-                    ? 'bg-white text-slate-950 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                )}
-              >
-                <span>{t.label}</span>
-                <span
+      {/* Controls Bar: Single-Row Scrollable Tabs + Search + Filters */}
+      <div className="rounded-[24px] border border-[#E9E7E0] bg-white overflow-hidden shadow-[0_2px_12px_rgba(24,24,22,0.03)]">
+        <div className="p-3 sm:p-3.5 border-b border-[#E9E7E0] flex flex-col xl:flex-row xl:items-center gap-2.5 sm:gap-3 justify-between">
+          {/* Segmented View Tabs (single scrollable row on mobile) */}
+          <div className="w-full xl:w-auto overflow-x-auto scrollbar-none">
+            <div className="inline-flex flex-nowrap min-w-max items-center p-1 rounded-full bg-[#EFECE6] gap-0.5">
+              {(
+                [
+                  {
+                    id: 'submissions',
+                    label: 'Submitted',
+                    count: kpis.pendingSubCount > 0 ? kpis.pendingSubCount : submissions.length,
+                    highlight: kpis.pendingSubCount > 0,
+                  },
+                  { id: 'agents', label: 'By Agent', count: filteredAgents.length },
+                  { id: 'bookings', label: 'Bookings', count: filteredBookings.length },
+                  { id: 'receipts', label: 'Receipts', count: filteredReceipts.length },
+                ] as Array<{ id: ViewTab; label: string; count: number; highlight?: boolean }>
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTab(t.id)}
                   className={cn(
-                    'px-1.5 py-0.2 rounded-md text-[10px] font-bold tabular-nums',
-                    t.highlight
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-slate-200/80 text-slate-700'
+                    'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0',
+                    tab === t.id
+                      ? 'bg-[#181816] text-white'
+                      : 'text-[#57554E] hover:text-[#181816]'
                   )}
                 >
-                  {t.count}
-                </span>
-              </button>
-            ))}
+                  <span>{t.label}</span>
+                  <span
+                    className={cn(
+                      'px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums leading-none',
+                      t.highlight
+                        ? 'bg-[#00A88F] text-white'
+                        : tab === t.id
+                        ? 'bg-white/20 text-white'
+                        : 'bg-white text-[#57554E]'
+                    )}
+                  >
+                    {t.count}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Search & Dropdown Filters */}
-          <div className="flex flex-wrap items-center gap-2 flex-1 xl:justify-end">
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 flex-1 xl:justify-end">
+            <div className="relative flex-1 sm:min-w-[200px] sm:max-w-xs">
+              <Search className="h-4 w-4 text-[#6E6C64] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search agent, ref, invoice..."
-                className="w-full h-9 pl-9 pr-3 rounded-[10px] border border-slate-200 bg-slate-50/70 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15 transition-colors"
+                className="w-full h-9 pl-9 pr-3 rounded-full border border-[#E9E7E0] bg-[#F4F3EE] text-xs font-semibold text-[#181816] placeholder:text-[#8C8A82] focus:bg-white focus:border-[#00A88F] focus:outline-none transition-colors"
               />
             </div>
 
