@@ -26,6 +26,7 @@ import {
   physicalIdsMatch,
 } from '../../lib/nfcEngine';
 import {
+  clearPendingSanitationBands,
   getBandCoinBalance,
   playNfcBeep,
   RegisteredBandItem,
@@ -33,6 +34,7 @@ import {
   removeBandFromInventory,
   resolveBandFromInventory,
   StoredWristbandDoc,
+  updateRegisteredBandItem,
   useRegisteredBandInventory,
 } from './nfcHubHelpers';
 import BandReturnCleanModal from './BandReturnCleanModal';
@@ -55,6 +57,7 @@ interface BandRow {
   activeDoc?: StoredWristbandDoc;
   activeBooking?: Booking;
   inUse: boolean;
+  needsClear: boolean;
   coins: number;
   guestName: string;
   bookingCode: string;
@@ -77,8 +80,10 @@ export default function NfcBandInventoryView({
 
   const [manualInput, setManualInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterTab, setFilterTab] = useState<'all' | 'ready' | 'in_use'>('all');
+  const [filterTab, setFilterTab] = useState<'all' | 'ready' | 'needs_clear' | 'in_use'>('all');
   const [isSaving, setIsSaving] = useState(false);
+  const [clearingId, setClearingId] = useState<string | null>(null);
+  const [isClearingAll, setIsClearingAll] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -143,9 +148,39 @@ export default function NfcBandInventoryView({
         return;
       }
 
-      // Check existing stock first
+      // Check existing stock first (if it needs clear, 1 tap immediately clears it to Ready!)
       const existingMatch = resolveBandFromInventory(parsed.canonical, bandsRef.current);
       if (existingMatch) {
+        if (existingMatch.condition === 'pending_sanitation') {
+          setIsSaving(true);
+          try {
+            const staffName =
+              currentUserProfile?.displayName ||
+              auth.currentUser?.displayName ||
+              auth.currentUser?.email ||
+              'Staff';
+            const nowIso = new Date().toISOString();
+            await updateRegisteredBandItem(existingMatch.id, {
+              condition: 'active',
+              retired: false,
+              sanitizedAt: nowIso,
+              sanitizedBy: staffName,
+              conditionUpdatedAt: nowIso,
+            });
+            playNfcBeep('ok', soundEnabled);
+            setHighlightedId(existingMatch.id);
+            setTimeout(() => setHighlightedId((prev) => (prev === existingMatch.id ? null : prev)), 2400);
+            setFeedback({
+              type: 'success',
+              title: `Cleared & Ready · ${existingMatch.bandId}`,
+              message: 'Band is now ready to write.',
+            });
+            if (source === 'manual') setManualInput('');
+          } finally {
+            setIsSaving(false);
+          }
+          return;
+        }
         playNfcBeep('ok', soundEnabled);
         setHighlightedId(existingMatch.id);
         setTimeout(() => setHighlightedId((prev) => (prev === existingMatch.id ? null : prev)), 2400);
@@ -245,11 +280,14 @@ export default function NfcBandInventoryView({
         const activeBooking = activeDoc
           ? bookings.find((b) => b.id === activeDoc.bookingId)
           : undefined;
+        const inUse = Boolean(activeDoc);
+        const needsClear = !inUse && band.condition === 'pending_sanitation';
         return {
           band,
           activeDoc,
           activeBooking,
-          inUse: Boolean(activeDoc),
+          inUse,
+          needsClear,
           coins: activeDoc ? getBandCoinBalance(activeDoc) : 0,
           guestName: activeDoc?.guestName || activeBooking?.customerData?.fullName || '',
           bookingCode: activeDoc?.bookingId
@@ -272,9 +310,11 @@ export default function NfcBandInventoryView({
 
   const counts = useMemo(() => {
     const inUse = rows.filter((r) => r.inUse).length;
+    const needsClear = rows.filter((r) => r.needsClear).length;
     return {
       all: rows.length,
-      ready: rows.length - inUse,
+      ready: rows.length - inUse - needsClear,
+      needsClear,
       inUse,
     };
   }, [rows]);
@@ -282,7 +322,8 @@ export default function NfcBandInventoryView({
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rows.filter((r) => {
-      if (filterTab === 'ready' && r.inUse) return false;
+      if (filterTab === 'ready' && (r.inUse || r.needsClear)) return false;
+      if (filterTab === 'needs_clear' && !r.needsClear) return false;
       if (filterTab === 'in_use' && !r.inUse) return false;
       if (!q) return true;
       return (
@@ -295,6 +336,80 @@ export default function NfcBandInventoryView({
       );
     });
   }, [rows, filterTab, searchQuery]);
+
+  // 1-click Clear single band to Ready
+  const handleClearSingleBand = async (row: BandRow) => {
+    setClearingId(row.band.id);
+    try {
+      const staffName =
+        currentUserProfile?.displayName ||
+        auth.currentUser?.displayName ||
+        auth.currentUser?.email ||
+        'Staff';
+      const nowIso = new Date().toISOString();
+      await updateRegisteredBandItem(row.band.id, {
+        condition: 'active',
+        retired: false,
+        sanitizedAt: nowIso,
+        sanitizedBy: staffName,
+        conditionUpdatedAt: nowIso,
+      });
+      playNfcBeep('ok', soundEnabled);
+      setHighlightedId(row.band.id);
+      setTimeout(() => setHighlightedId((prev) => (prev === row.band.id ? null : prev)), 2000);
+      setFeedback({
+        type: 'success',
+        title: `Band ${row.band.bandId} Cleared & Ready`,
+      });
+    } catch (err: any) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Clear Failed',
+        message: err?.message || 'Unable to clear band.',
+      });
+    } finally {
+      setClearingId(null);
+    }
+  };
+
+  // 1-click Clear All pending bands to Ready
+  const handleClearAllPending = async () => {
+    if (counts.needsClear === 0 || isClearingAll) return;
+    setIsClearingAll(true);
+    try {
+      const staffName =
+        currentUserProfile?.displayName ||
+        auth.currentUser?.displayName ||
+        auth.currentUser?.email ||
+        'Staff';
+      const clearedCount = await clearPendingSanitationBands(staffName);
+      playNfcBeep('ok', soundEnabled);
+      if (filterTab === 'needs_clear') setFilterTab('ready');
+      setFeedback({
+        type: 'success',
+        title: `Cleared ${clearedCount} Band${clearedCount === 1 ? '' : 's'} to Ready`,
+        message: 'All cleared bands can now be written to guests immediately.',
+      });
+      logSystemEvent({
+        category: 'nfc',
+        action: 'Cleared Pending Bands to Ready',
+        summary: `Cleared ${clearedCount} returned bands in Band Stock to Ready`,
+        targetCollection: 'settings',
+        targetId: 'nfc_band_inventory',
+        actorName: staffName,
+      });
+    } catch (err: any) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Clear All Failed',
+        message: err?.message || 'Unable to clear bands.',
+      });
+    } finally {
+      setIsClearingAll(false);
+    }
+  };
 
   // Direct 1-click Remove band from stock
   const handleRemoveBand = async (row: BandRow) => {
@@ -487,10 +602,13 @@ export default function NfcBandInventoryView({
       <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
         {/* Filter Tabs + Search */}
         <div className="px-5 pt-3 pb-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-6 text-xs overflow-x-auto">
+          <div className="flex items-center gap-5 text-xs overflow-x-auto">
             {[
               { id: 'all' as const, label: `All (${counts.all})` },
               { id: 'ready' as const, label: `Ready (${counts.ready})` },
+              ...(counts.needsClear > 0
+                ? [{ id: 'needs_clear' as const, label: `Needs Clear (${counts.needsClear})` }]
+                : []),
               { id: 'in_use' as const, label: `In Use (${counts.inUse})` },
             ].map((tab) => (
               <button
@@ -501,6 +619,8 @@ export default function NfcBandInventoryView({
                   'pb-1.5 whitespace-nowrap transition-colors cursor-pointer',
                   filterTab === tab.id
                     ? 'border-b-2 border-[#0F766E] text-slate-950 font-bold'
+                    : tab.id === 'needs_clear'
+                    ? 'text-amber-700 font-semibold hover:text-amber-900'
                     : 'text-slate-500 font-medium hover:text-slate-900'
                 )}
               >
@@ -509,15 +629,28 @@ export default function NfcBandInventoryView({
             ))}
           </div>
 
-          <div className="relative w-full sm:w-64">
-            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search band # or UID..."
-              className="w-full h-9 bg-slate-50 focus:bg-white border border-slate-200 rounded-lg pl-8 pr-3 text-xs font-medium text-slate-950 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
-            />
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            {canManageStock && counts.needsClear > 0 && (
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={() => void handleClearAllPending()}
+                className="h-9 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>{isClearingAll ? 'Clearing...' : `Clear All (${counts.needsClear})`}</span>
+              </button>
+            )}
+            <div className="relative flex-1 sm:w-60">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search band # or UID..."
+                className="w-full h-9 bg-slate-50 focus:bg-white border border-slate-200 rounded-lg pl-8 pr-3 text-xs font-medium text-slate-950 placeholder:text-slate-400 outline-none focus:border-[#0F766E]"
+              />
+            </div>
           </div>
         </div>
 
@@ -574,10 +707,14 @@ export default function NfcBandInventoryView({
                         <span
                           className={cn(
                             'text-xs font-bold',
-                            row.inUse ? 'text-[#0F766E]' : 'text-emerald-700'
+                            row.inUse
+                              ? 'text-[#0F766E]'
+                              : row.needsClear
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
                           )}
                         >
-                          {row.inUse ? 'In Use' : 'Ready'}
+                          {row.inUse ? 'In Use' : row.needsClear ? 'Needs Clear' : 'Ready'}
                         </span>
                       </td>
                       <td className="py-3 px-3 align-middle min-w-0">
@@ -628,14 +765,27 @@ export default function NfcBandInventoryView({
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRemoveId(row.band.id)}
-                            className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:border-rose-300 hover:bg-rose-50 text-slate-600 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Remove</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            {row.needsClear && (
+                              <button
+                                type="button"
+                                disabled={clearingId === row.band.id}
+                                onClick={() => void handleClearSingleBand(row)}
+                                className="h-8 px-2.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                <span>{clearingId === row.band.id ? '...' : 'Clear'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(row.band.id)}
+                              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:border-rose-300 hover:bg-rose-50 text-slate-600 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -669,10 +819,14 @@ export default function NfcBandInventoryView({
                         <span
                           className={cn(
                             'font-bold',
-                            row.inUse ? 'text-[#0F766E]' : 'text-emerald-700'
+                            row.inUse
+                              ? 'text-[#0F766E]'
+                              : row.needsClear
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
                           )}
                         >
-                          {row.inUse ? 'In Use' : 'Ready'}
+                          {row.inUse ? 'In Use' : row.needsClear ? 'Needs Clear' : 'Ready'}
                         </span>
                         {row.inUse && row.guestName && (
                           <>
@@ -713,14 +867,27 @@ export default function NfcBandInventoryView({
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRemoveId(row.band.id)}
-                            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Remove</span>
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            {row.needsClear && (
+                              <button
+                                type="button"
+                                disabled={clearingId === row.band.id}
+                                onClick={() => void handleClearSingleBand(row)}
+                                className="h-9 px-3 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                <span>Clear</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(row.band.id)}
+                              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
                         )}
                       </div>
                     )}

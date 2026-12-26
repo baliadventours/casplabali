@@ -12,6 +12,7 @@ import SmartImage from '../components/SmartImage';
 import { Helmet } from 'react-helmet-async';
 import { generateBlogSchema } from '../lib/seoUtils';
 import { useSettings } from '../lib/SettingsContext';
+import { sanitizeRichHtml } from '../lib/security';
 
 function splitHtmlContent(html: string): [string, string] {
   if (!html) return ['', ''];
@@ -353,7 +354,7 @@ export default function BlogPostDetail() {
               </div>
 
               {(() => {
-                const [firstHalf, secondHalf] = splitHtmlContent(post.content);
+                const [firstHalf, secondHalf] = splitHtmlContent(sanitizeRichHtml(post.content));
                 return (
                   <div ref={contentRef} className="space-y-12">
                     <div 

@@ -21,3 +21,20 @@ Rules:
 - Run `python3 .agents/skills/ui-ux-pro-max/scripts/search.py "<query>" --domain <domain>` (or `--stack react` / `--stack html-tailwind`) for targeted UX, layout, accessibility, chart, or component guidance.
 - Maintain a single unified font family (`DM Sans`) with weights 400/500/600/700 and `tabular-nums`, zero horizontal scrolling on data tables, and progressive disclosure (simple list views with full details in the Details drawer).
 
+## security-hardening
+
+This project has the **Security Hardening** skill installed at `.agents/skills/security-hardening/` (and `.gemini/skills/security-hardening/`, `.claude/skills/security-hardening/`).
+
+Rules:
+- Consult `.agents/skills/security-hardening/SKILL.md` whenever modifying backend routes (`server.ts`, `api/`, `worker/`), auth, `firestore.rules`, file uploads, URL proxies, or rich HTML/JSON rendering.
+- Keep private keys on the server, enforce `verifyAdmin` on `/api/admin/*`, validate file IDs and `path.sep` confinement, block SSRF on proxies, and use `src/lib/security.ts` (`sanitizeRichHtml`, `escapeJsonForHtmlScript`, `isSafeExternalHttpUrl`, `isSafeStorageId`).
+
+## clean-architecture
+
+This project has the **Clean Architecture** skill installed at `.agents/skills/clean-architecture/` (and `.gemini/skills/clean-architecture/`, `.claude/skills/clean-architecture/`).
+
+Rules:
+- Consult `.agents/skills/clean-architecture/SKILL.md` when refactoring, adding modules, or cleaning dead code.
+- Keep dependencies flowing inward (Domain/Pure Core → Application/Adapters → Infrastructure → Presentation/UI) with zero circular imports and zero orphaned legacy components or unused backend adapters.
+
+

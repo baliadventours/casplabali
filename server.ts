@@ -17,6 +17,12 @@ import { resolveEmailConfig } from "./src/services/email/recipientResolver.js";
 import { handleChatbotRequest } from "./src/services/chatbotHandler.js";
 import { fallbackHtmlTemplate } from "./src/indexHtmlFallback.js";
 import { registerLocalD1Routes } from "./worker/expressD1Routes.js";
+import {
+  escapeJsonForHtmlScript,
+  isSafeExternalHttpUrl,
+  isSafeStorageId,
+  SAFE_IMAGE_MIME_TYPES,
+} from "./src/lib/security.js";
 
 dotenv.config();
 
@@ -287,6 +293,13 @@ export async function createServer() {
     console.warn("[Server] Firebase Admin initialization skipped on startup:", (err as any)?.message || err);
   }
   const app = express();
+  app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "geolocation=(), microphone=()");
+    next();
+  });
   const httpServer = http.createServer(app);
   const PORT = resolveListenPort();
 
@@ -442,6 +455,10 @@ export async function createServer() {
       }
 
       const file = req.file;
+      const normalizedMime = String(file.mimetype || "").toLowerCase().split(";")[0].trim();
+      if (!SAFE_IMAGE_MIME_TYPES.has(normalizedMime)) {
+        return res.status(400).json({ error: "Unsupported file type. Only JPEG, PNG, WebP, GIF, and AVIF images are allowed." });
+      }
       const sanitizedName = file.originalname.replace(/[^a-zA-Z0-9_.-]/g, "_");
       const base64Data = file.buffer.toString("base64");
 
@@ -507,30 +524,46 @@ export async function createServer() {
   // API Route: Serve files from memory cache, disk cache, or Firestore uploads collection
   app.get("/api/uploads/:id", async (req: any, res: any) => {
     try {
-      const id = req.params.id;
+      const id = String(req.params.id || "").trim();
+      if (!isSafeStorageId(id)) {
+        return res.status(400).send("Invalid file identifier");
+      }
 
       // 1. Check in-memory cache first (0ms)
       const cached = uploadsMemoryCache.get(id);
       if (cached) {
-        res.setHeader("Content-Type", cached.mimetype || "image/webp");
+        const safeMime = SAFE_IMAGE_MIME_TYPES.has(String(cached.mimetype || "").toLowerCase())
+          ? cached.mimetype
+          : "image/webp";
+        res.setHeader("Content-Type", safeMime);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Disposition", "inline");
         res.setHeader("Cache-Control", "public, max-age=31536000");
         return res.end(cached.buffer);
       }
 
-      // 2. Check local disk cache if present
-      const diskPath = path.resolve(process.cwd(), "public", "uploads", id);
+      // 2. Check local disk cache if present (strictly confined inside public/uploads)
+      const uploadsDir = path.resolve(process.cwd(), "public", "uploads");
+      const diskPath = path.resolve(uploadsDir, id);
+      if (!diskPath.startsWith(uploadsDir + path.sep)) {
+        return res.status(400).send("Invalid file path");
+      }
       if (fs.existsSync(diskPath)) {
         let mimetype = "image/webp";
         const metaPath = `${diskPath}.meta.json`;
         if (fs.existsSync(metaPath)) {
           try {
             const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
-            mimetype = meta.mimetype || mimetype;
+            if (SAFE_IMAGE_MIME_TYPES.has(String(meta.mimetype || "").toLowerCase())) {
+              mimetype = meta.mimetype;
+            }
           } catch (e) {}
         }
         const buffer = fs.readFileSync(diskPath);
         uploadsMemoryCache.set(id, { buffer, mimetype, name: id });
         res.setHeader("Content-Type", mimetype);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Disposition", "inline");
         res.setHeader("Cache-Control", "public, max-age=31536000");
         return res.end(buffer);
       }
@@ -575,8 +608,7 @@ export async function createServer() {
     } catch (error: any) {
       console.error("[Email Proxy Error]:", error);
       res.status(500).json({ 
-        error: error.message || "Internal server error",
-        stack: process.env.NODE_ENV !== 'production' ? error.stack : undefined
+        error: error.message || "Internal server error"
       });
     }
   });
@@ -584,29 +616,38 @@ export async function createServer() {
   // API Route: Image Proxy to bypass Hotlinking/Referer protections on ImgBB and other CDNs
   app.get("/api/image-proxy", async (req, res) => {
     try {
-      const imageUrl = req.query.url as string;
+      const imageUrl = String(req.query.url || "").trim();
       if (!imageUrl) {
         return res.status(400).send("url query parameter is required");
       }
 
-      const parsedUrl = new URL(imageUrl);
-      console.log(`[Image Proxy] Fetching: ${imageUrl}`);
+      const urlCheck = isSafeExternalHttpUrl(imageUrl);
+      if (!urlCheck.safe || !urlCheck.parsed) {
+        return res.status(400).send(urlCheck.reason || "Blocked URL");
+      }
+      const parsedUrl = urlCheck.parsed;
 
-      const response = await axios.get(imageUrl, {
+      const response = await axios.get(parsedUrl.toString(), {
         responseType: 'arraybuffer',
+        maxContentLength: 10 * 1024 * 1024,
+        maxRedirects: 3,
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
           "Referer": `${parsedUrl.protocol}//${parsedUrl.host}/`,
-          "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+          "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
         },
         timeout: 10000
       });
 
-      let contentType = response.headers["content-type"] || "image/jpeg";
-      if (typeof contentType !== "string") {
-        contentType = "image/jpeg";
+      const rawContentType = typeof response.headers["content-type"] === "string"
+        ? response.headers["content-type"].split(";")[0].trim().toLowerCase()
+        : "";
+      if (!rawContentType.startsWith("image/") || rawContentType === "image/svg+xml") {
+        return res.status(415).send("Proxied resource is not a supported raster image");
       }
-      res.setHeader("Content-Type", contentType);
+
+      res.setHeader("Content-Type", rawContentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "public, max-age=2592000"); // 30 days caching
 
       res.send(Buffer.from(response.data));
@@ -616,9 +657,15 @@ export async function createServer() {
     }
   });
 
-  // API Route: Email Diagnostic
+  // API Route: Email Diagnostic (Admin Only)
   app.get("/api/admin/email-diagnostic", async (req, res) => {
     try {
+      const authHeader = req.headers.authorization;
+      const idToken = authHeader?.startsWith("Bearer ") ? authHeader.split("Bearer ")[1] : undefined;
+      const authResult = await verifyAdmin(idToken);
+      if (!authResult.isAdmin) {
+        return res.status(403).json({ error: "Unauthorized: Admin access required." });
+      }
       // Use the safe resolver which handles Admin SDK and REST fallbacks
       const resolvedConfig = await resolveEmailConfig();
 
@@ -711,7 +758,7 @@ export async function createServer() {
       });
     } catch (err: any) {
       console.error("[Email Diagnostic Error]:", err);
-      res.status(500).json({ error: err.message, stack: err.stack });
+      res.status(500).json({ error: err.message || "Diagnostic check failed" });
     }
   });
 
@@ -3406,8 +3453,8 @@ RULES:
     const safeKeywords = (seo.keywords || '').replace(/"/g, '&quot;');
     const debugTag = `\n    <!-- SEO INJECTED BY SERVER (${seo.status}) - ${new Date().toISOString()} -->\n    <meta name="seo-engine" content="express-ssr-v3" />\n    <meta name="seo-status" content="${seo.status}" />`;
 
-    // Data injection for hydration
-    const dataScript = seo.preloadedData ? `\n    <script id="preloaded-data" type="application/json">${JSON.stringify(seo.preloadedData)}</script>\n    <script>window.__PRELOADED_DATA__ = JSON.parse(document.getElementById('preloaded-data').innerHTML);</script>` : '';
+    // Data injection for hydration (HTML-escaped to prevent script-tag breakout XSS)
+    const dataScript = seo.preloadedData ? `\n    <script id="preloaded-data" type="application/json">${escapeJsonForHtmlScript(seo.preloadedData)}</script>\n    <script>window.__PRELOADED_DATA__ = JSON.parse(document.getElementById('preloaded-data').textContent || 'null');</script>` : '';
 
     // Preload critical assets (Removed broken direct gstatic URL to avoid 404s)
     const preloadTags = `

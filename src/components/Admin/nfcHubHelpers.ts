@@ -1322,6 +1322,52 @@ export async function updateRegisteredBandItem(
   );
 }
 
+export async function clearPendingSanitationBands(
+  staffName = 'Staff',
+  bandIds?: string[]
+): Promise<number> {
+  const snap = await getDoc(BAND_INVENTORY_DOC_REF());
+  if (!snap.exists() || !Array.isArray(snap.data()?.bands)) return 0;
+  const existing: RegisteredBandItem[] = [...snap.data().bands];
+  const nowIso = new Date().toISOString();
+  let clearedCount = 0;
+
+  const next = existing.map((b) => {
+    if (b.condition !== 'pending_sanitation') return b;
+    if (
+      bandIds &&
+      bandIds.length > 0 &&
+      !bandIds.some(
+        (id) =>
+          b.id === id ||
+          b.bandId === id ||
+          physicalIdsMatch(b.bandId, id) ||
+          physicalIdsMatch(b.chipUid, id)
+      )
+    ) {
+      return b;
+    }
+    clearedCount += 1;
+    return {
+      ...b,
+      condition: 'active' as const,
+      retired: false,
+      sanitizedAt: nowIso,
+      sanitizedBy: staffName,
+      conditionUpdatedAt: nowIso,
+    };
+  });
+
+  if (clearedCount > 0) {
+    await setDoc(
+      BAND_INVENTORY_DOC_REF(),
+      { bands: next, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  }
+  return clearedCount;
+}
+
 export async function removeBandFromInventory(bandKeyOrId: string): Promise<void> {
   const snap = await getDoc(BAND_INVENTORY_DOC_REF());
   if (!snap.exists() || !Array.isArray(snap.data()?.bands)) return;

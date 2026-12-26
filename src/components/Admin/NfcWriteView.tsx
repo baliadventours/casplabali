@@ -58,6 +58,7 @@ import {
 } from '../../lib/nfcEngine';
 import {
   BandActionHistoryEntry,
+  clearPendingSanitationBands,
   getBandDocId,
   getBookingNfcSummary,
   getNfcDateKey,
@@ -67,6 +68,7 @@ import {
   registerPhysicalBandsToInventory,
   resolveBandFromInventory,
   StoredWristbandDoc,
+  updateRegisteredBandItem,
   useLiveNfcCatalog,
   useRegisteredBandInventory,
 } from './nfcHubHelpers';
@@ -242,6 +244,38 @@ export default function NfcWriteView({
     () => stockOptions.filter((o) => !o.activeOn && !o.needsClear && !o.wasRecentlyWritten),
     [stockOptions]
   );
+
+  const needsClearStockBands = useMemo(
+    () => stockOptions.filter((o) => !o.activeOn && o.needsClear && !o.wasRecentlyWritten),
+    [stockOptions]
+  );
+
+  const [isClearingPendingBands, setIsClearingPendingBands] = useState(false);
+
+  const handleClearAllNeedsClearBands = async () => {
+    if (needsClearStockBands.length === 0 || isClearingPendingBands) return;
+    setIsClearingPendingBands(true);
+    try {
+      const staffName =
+        auth.currentUser?.displayName || auth.currentUser?.email || 'Ticketing Desk';
+      const cleared = await clearPendingSanitationBands(staffName);
+      playNfcBeep('ok', soundEnabled);
+      setFeedback({
+        type: 'success',
+        title: `Cleared ${cleared} Band${cleared === 1 ? '' : 's'} to Ready`,
+        message: 'Ready to tap or select from Band Stock.',
+      });
+    } catch (err: any) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Clear Failed',
+        message: err?.message || 'Unable to clear pending bands.',
+      });
+    } finally {
+      setIsClearingPendingBands(false);
+    }
+  };
 
   const getNextReadyBandId = (excludeIds: string[] = []): string => {
     const candidate = readyStockBands.find(
@@ -1164,15 +1198,16 @@ export default function NfcWriteView({
       return;
     }
 
-    // HARD GUARD 3: Returned band waiting in Needs Clear & Reset cannot be overwritten until scanned & cleared
+    // Auto-clear returned band if it was still flagged pending_sanitation (zero friction)
     if (stockEntry && stockEntry.condition === 'pending_sanitation') {
-      playNfcBeep('err', soundEnabled);
-      setFeedback({
-        type: 'error',
-        title: 'Band Needs Clear & Reset First',
-        message: `Band ${canonicalUid} was returned and is waiting in Needs Clear & Reset. Scan & clear the band before writing it to a new guest.`,
-      });
-      return;
+      const nowClearIso = new Date().toISOString();
+      await updateRegisteredBandItem(stockEntry.id, {
+        condition: 'active',
+        retired: false,
+        sanitizedAt: nowClearIso,
+        sanitizedBy: staffEmail,
+        conditionUpdatedAt: nowClearIso,
+      }).catch(() => {});
     }
 
     let synced = true;
@@ -1674,15 +1709,7 @@ export default function NfcWriteView({
       return;
     }
 
-    if (stockMatch && stockMatch.condition === 'pending_sanitation') {
-      playNfcBeep('err', soundEnabled);
-      setFeedback({
-        type: 'error',
-        title: 'Band Needs Clear & Reset',
-        message: `${canonicalUid} must be cleared before reuse. Tap a different band.`,
-      });
-      return;
-    }
+    // Returned bands flagged pending_sanitation auto-clear seamlessly when tapped/written
 
     const shouldAutoWrite = massWriteQueue.length > 0 || autoWriteOnScan;
     if (!shouldAutoWrite) {
@@ -2601,19 +2628,48 @@ export default function NfcWriteView({
                       )}
 
                       {!liveBandResolution?.activeConflict && liveBandResolution?.needsClear && (
-                        <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 font-semibold">
-                          Band <span className="font-mono font-bold">{liveBandResolution.canonical}</span> needs Clear &amp; Reset before reuse.
+                        <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2 text-xs text-amber-900">
+                          <span className="font-medium">
+                            Returned band <span className="font-mono font-bold">{liveBandResolution.canonical}</span> will auto-clear when written.
+                          </span>
+                        </div>
+                      )}
+
+                      {needsClearStockBands.length > 0 && (
+                        <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-amber-900">
+                            <span className="font-bold">{needsClearStockBands.length}</span> returned band{needsClearStockBands.length === 1 ? '' : 's'} waiting to clear
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isClearingPendingBands}
+                            onClick={() => void handleClearAllNeedsClearBands()}
+                            className="h-7 px-2.5 rounded-md bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>
+                              {isClearingPendingBands
+                                ? 'Clearing...'
+                                : `Clear All (${needsClearStockBands.length})`}
+                            </span>
+                          </button>
                         </div>
                       )}
 
                       {stockOptions.length > 0 && (
                         <select
                           value={
-                            readyStockBands.some((o) =>
-                              physicalIdsMatch(o.band.bandId, bandIdInput.trim().toUpperCase())
+                            stockOptions.some(
+                              (o) =>
+                                !o.activeOn &&
+                                !o.wasRecentlyWritten &&
+                                physicalIdsMatch(o.band.bandId, bandIdInput.trim().toUpperCase())
                             )
-                              ? readyStockBands.find((o) =>
-                                  physicalIdsMatch(o.band.bandId, bandIdInput.trim().toUpperCase())
+                              ? stockOptions.find(
+                                  (o) =>
+                                    !o.activeOn &&
+                                    !o.wasRecentlyWritten &&
+                                    physicalIdsMatch(o.band.bandId, bandIdInput.trim().toUpperCase())
                                 )?.band.bandId || ''
                               : ''
                           }
@@ -2626,13 +2682,17 @@ export default function NfcWriteView({
                           className="w-full h-10 bg-white border border-slate-200 rounded-lg px-3 text-xs font-semibold text-slate-700 outline-none focus:border-[#0F766E]"
                         >
                           <option value="">
-                            Choose from Band Stock ({readyStockBands.length} ready)...
+                            Choose from Band Stock ({readyStockBands.length} ready
+                            {needsClearStockBands.length > 0
+                              ? ` · ${needsClearStockBands.length} returned`
+                              : ''}
+                            )...
                           </option>
                           {stockOptions.map(({ band, activeOn, needsClear, wasRecentlyWritten }) => (
                             <option
                               key={band.id}
                               value={band.bandId}
-                              disabled={Boolean(activeOn || needsClear || wasRecentlyWritten)}
+                              disabled={Boolean(activeOn || wasRecentlyWritten)}
                             >
                               {band.bandId}
                               {activeOn
@@ -2640,7 +2700,7 @@ export default function NfcWriteView({
                                 : wasRecentlyWritten
                                 ? ' · Just Written'
                                 : needsClear
-                                ? ' · Needs Clear'
+                                ? ' · Auto-Clear on Write'
                                 : ' · Ready'}
                             </option>
                           ))}
@@ -2655,8 +2715,7 @@ export default function NfcWriteView({
                         disabled={Boolean(
                           isWriting ||
                             !bandIdInput.trim() ||
-                            liveBandResolution?.activeConflict ||
-                            liveBandResolution?.needsClear
+                            liveBandResolution?.activeConflict
                         )}
                         onClick={() => void handleManualOrUsbBind('manual')}
                         className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer transition-colors disabled:opacity-45 shadow-xs"

@@ -26,7 +26,6 @@
     "axios": "^1.15.2",
     "clsx": "^2.1.1",
     "compression": "^1.8.1",
-    "convex": "^1.51.2",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase-admin": "^13.8.0",

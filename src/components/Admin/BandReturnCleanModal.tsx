@@ -102,7 +102,7 @@ export default function BandReturnCleanModal({
 }: BandReturnCleanModalProps) {
   const capabilities = useMemo(() => detectDeviceNfcCapabilities(), []);
   const [refundMethod, setRefundMethod] = useState<ReimbursementMethod>('Cash Refund');
-  const [sendToWarehouseCleaning, setSendToWarehouseCleaning] = useState(true);
+  const [sendToWarehouseCleaning, setSendToWarehouseCleaning] = useState(false);
   const [note, setNote] = useState('');
   const [isBandScanVerified, setIsBandScanVerified] = useState(Boolean(initialScanVerified));
   const [scanInput, setScanInput] = useState('');
@@ -182,7 +182,7 @@ export default function BandReturnCleanModal({
       return;
     }
     setRefundMethod('Cash Refund');
-    setSendToWarehouseCleaning(true);
+    setSendToWarehouseCleaning(false);
     setNote('');
     setIsBandScanVerified(Boolean(initialScanVerified));
     setScanInput('');
@@ -885,23 +885,6 @@ export default function BandReturnCleanModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setSendToWarehouseCleaning(true)}
-                  className={cn(
-                    'text-left p-3 rounded-xl border transition-colors cursor-pointer',
-                    sendToWarehouseCleaning
-                      ? 'bg-[#F0FDFA] border-[#0F766E] text-slate-900'
-                      : 'bg-[#F8FAFC] border-[#EEF2F6] text-slate-600 hover:bg-slate-100'
-                  )}
-                >
-                  <div className="text-xs font-bold text-slate-900">
-                    Send to Warehouse Cleaning
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Drop box → sanitize, inspect &amp; reset in Band Stock
-                  </div>
-                </button>
-                <button
-                  type="button"
                   onClick={() => setSendToWarehouseCleaning(false)}
                   className={cn(
                     'text-left p-3 rounded-xl border transition-colors cursor-pointer',
@@ -914,7 +897,24 @@ export default function BandReturnCleanModal({
                     Cleaned Here · Ready Now
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    Already sanitized &amp; checked — ready for next guest
+                    Ready immediately for the next guest
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSendToWarehouseCleaning(true)}
+                  className={cn(
+                    'text-left p-3 rounded-xl border transition-colors cursor-pointer',
+                    sendToWarehouseCleaning
+                      ? 'bg-[#F0FDFA] border-[#0F766E] text-slate-900'
+                      : 'bg-[#F8FAFC] border-[#EEF2F6] text-slate-600 hover:bg-slate-100'
+                  )}
+                >
+                  <div className="text-xs font-bold text-slate-900">
+                    Hold for Cleaning
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Mark Needs Clear until wiped &amp; inspected
                   </div>
                 </button>
               </div>
