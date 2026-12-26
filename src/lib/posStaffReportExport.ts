@@ -40,11 +40,31 @@ export interface ShiftReconciliationSummary {
   handoverNote?: string;
 }
 
+export interface RedeemTrackerExportRow {
+  itemLabel: string;
+  category: string;
+  toRedeem: number;
+  redeemed: number;
+  remaining: number;
+}
+
+export interface UnredeemedBandExportRow {
+  serviceDateYmd: string;
+  bandCode: string;
+  guestName: string;
+  itemLabel: string;
+  category: string;
+  reason: string;
+  note?: string;
+  updatedBy?: string;
+}
+
 export interface StaffReportSummary {
   companyName: string;
   staffLabel: string;
   dateRangeLabel: string;
   generatedAtLabel: string;
+  isRedeemOnlyStation?: boolean;
   totalCashInIdr: number;
   totalPosSalesIdr: number;
   totalPosPointsUsed: number;
@@ -55,6 +75,8 @@ export interface StaffReportSummary {
   redeemCount: number;
   tenderBreakdown: Array<{ method: string; count: number; amountIdr: number }>;
   categoryBreakdown: Array<{ category: string; count: number; amountIdr: number }>;
+  redeemTracker?: RedeemTrackerExportRow[];
+  unredeemedBands?: UnredeemedBandExportRow[];
   shiftReconciliation?: ShiftReconciliationSummary;
 }
 
@@ -119,10 +141,64 @@ export function exportStaffReportToExcel(
       ]
     : [];
 
+  const trackerRows: Array<Array<string | number>> =
+    summary.redeemTracker && summary.redeemTracker.length > 0
+      ? [
+          ['Redeem Tracker', 'Category', 'To Redeem', 'Redeemed', 'Not Redeemed'],
+          ...summary.redeemTracker.map((r) => [
+            r.itemLabel,
+            r.category,
+            r.toRedeem,
+            r.redeemed,
+            r.remaining,
+          ]),
+          ['', ''],
+        ]
+      : [];
+
+  const monetarySummaryRows: Array<Array<string | number>> = summary.isRedeemOnlyStation
+    ? [
+        ['Metric', 'Value'],
+        ['Item Redemptions Count', summary.redeemCount],
+        [
+          'Total Scheduled (To Redeem)',
+          (summary.redeemTracker || []).reduce((acc, r) => acc + r.toRedeem, 0),
+        ],
+        [
+          'Total Redeemed',
+          (summary.redeemTracker || []).reduce((acc, r) => acc + r.redeemed, 0),
+        ],
+        [
+          'Total Not Redeemed',
+          (summary.redeemTracker || []).reduce((acc, r) => acc + r.remaining, 0),
+        ],
+        ['', ''],
+      ]
+    : [
+        ['Metric', 'Value'],
+        ['Total Cash / Non-Points Collected (IDR)', summary.totalCashInIdr],
+        ['POS Add-On Sales (IDR Value)', summary.totalPosSalesIdr],
+        ['POS Band Points Deducted (Pts)', summary.totalPosPointsUsed],
+        ['Counter Top-Up Deposits (IDR)', summary.totalTopUpIdr],
+        ['Counter Top-Up Points Issued (Pts)', summary.totalTopUpPoints],
+        ['POS Orders Count', summary.posOrderCount],
+        ['Top-Up Count', summary.topUpCount],
+        ['Item Redemptions Count', summary.redeemCount],
+        ['', ''],
+        ['Payment Tender Breakdown', 'Count', 'Amount (IDR)'],
+        ...summary.tenderBreakdown.map((t) => [t.method, t.count, t.amountIdr]),
+        ['', ''],
+        ['Category Breakdown', 'Count', 'Amount (IDR)'],
+        ...summary.categoryBreakdown.map((c) => [c.category, c.count, c.amountIdr]),
+        ['', ''],
+      ];
+
   const summaryRows: Array<Array<string | number>> = [
     [
       rec
         ? 'Caspla Bali Group — Staff Shift Close Z-Report'
+        : summary.isRedeemOnlyStation
+        ? 'Caspla Bali Group — Station Redeem Report'
         : 'Caspla Bali Group — Staff POS & Counter Shift Report',
       '',
     ],
@@ -131,22 +207,31 @@ export function exportStaffReportToExcel(
     ['Period', summary.dateRangeLabel],
     ['', ''],
     ...shiftRows,
-    ['Metric', 'Value'],
-    ['Total Cash / Non-Points Collected (IDR)', summary.totalCashInIdr],
-    ['POS Add-On Sales (IDR Value)', summary.totalPosSalesIdr],
-    ['POS Band Points Deducted (Pts)', summary.totalPosPointsUsed],
-    ['Counter Top-Up Deposits (IDR)', summary.totalTopUpIdr],
-    ['Counter Top-Up Points Issued (Pts)', summary.totalTopUpPoints],
-    ['POS Orders Count', summary.posOrderCount],
-    ['Top-Up Count', summary.topUpCount],
-    ['Item Redemptions Count', summary.redeemCount],
-    ['', ''],
-    ['Payment Tender Breakdown', 'Count', 'Amount (IDR)'],
-    ...summary.tenderBreakdown.map((t) => [t.method, t.count, t.amountIdr]),
-    ['', ''],
-    ['Category Breakdown', 'Count', 'Amount (IDR)'],
-    ...summary.categoryBreakdown.map((c) => [c.category, c.count, c.amountIdr]),
+    ...monetarySummaryRows,
+    ...trackerRows,
   ];
+
+  const unredeemedHeader = [
+    'Service Date',
+    'Band Code',
+    'Guest Name',
+    'Unredeemed Item',
+    'Category',
+    'Reason',
+    'Extra Note',
+    'Updated By',
+  ];
+
+  const unredeemedRows = (summary.unredeemedBands || []).map((u) => [
+    u.serviceDateYmd || '-',
+    u.bandCode || '-',
+    u.guestName || 'Guest',
+    u.itemLabel || '-',
+    u.category || '-',
+    u.reason || 'Not Specified',
+    u.note || '',
+    u.updatedBy || '',
+  ]);
 
   const txHeader = [
     'Date & Time',
@@ -192,6 +277,16 @@ export function exportStaffReportToExcel(
       })
       .join('\n');
 
+  const unredeemedSheetXml =
+    summary.unredeemedBands !== undefined
+      ? `
+  <Worksheet ss:Name="Unredeemed Bands">
+    <Table>
+      ${renderRowsXml([unredeemedHeader, ...unredeemedRows], true)}
+    </Table>
+  </Worksheet>`
+      : '';
+
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
@@ -211,7 +306,7 @@ export function exportStaffReportToExcel(
     <Table>
       ${renderRowsXml(summaryRows, false)}
     </Table>
-  </Worksheet>
+  </Worksheet>${unredeemedSheetXml}
   <Worksheet ss:Name="Transactions">
     <Table>
       ${renderRowsXml([txHeader, ...txRows], true)}
@@ -236,6 +331,13 @@ export function exportStaffReportToPdf(
   const margin = 14;
   let y = 16;
 
+  const ensureSpace = (neededMm: number) => {
+    if (y + neededMm > pageHeight - 16) {
+      doc.addPage();
+      y = 16;
+    }
+  };
+
   // Brand Header Band
   doc.setFillColor(15, 118, 110); // Coastal Lagoon Teal #0F766E
   doc.rect(0, 0, pageWidth, 26, 'F');
@@ -247,7 +349,11 @@ export function exportStaffReportToPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.text(
-    rec ? 'Staff Shift Close Cash Handover (Z-Report)' : 'Staff POS, Top Up & Redeem Shift Report',
+    rec
+      ? 'Staff Shift Close Cash Handover (Z-Report)'
+      : summary.isRedeemOnlyStation
+      ? 'Station Redeem Tracker & Unredeemed Bands Report'
+      : 'Staff POS, Top Up & Redeem Shift Report',
     margin,
     17.5
   );
@@ -336,69 +442,206 @@ export function exportStaffReportToPdf(
     y += 39;
   }
 
-  // KPI Grid (4 boxes)
-  const boxW = (pageWidth - margin * 2 - 9) / 4;
-  const kpis = [
-    { label: 'Cash / Card / QRIS In', value: fmtIdr(summary.totalCashInIdr) },
-    { label: 'POS Sales Value', value: fmtIdr(summary.totalPosSalesIdr) },
-    { label: 'Top-Up Deposits', value: fmtIdr(summary.totalTopUpIdr) },
-    {
-      label: 'Operations Count',
-      value: `${summary.posOrderCount} POS · ${summary.topUpCount} TopUp · ${summary.redeemCount} Red`,
-    },
-  ];
+  // KPI Grid
+  const trackerList = summary.redeemTracker || [];
+  const totalScheduled = trackerList.reduce((acc, r) => acc + r.toRedeem, 0);
+  const totalTrackerRedeemed = trackerList.reduce((acc, r) => acc + r.redeemed, 0);
+  const totalTrackerRemaining = trackerList.reduce((acc, r) => acc + r.remaining, 0);
 
-  kpis.forEach((k, idx) => {
-    const x = margin + idx * (boxW + 3);
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(226, 232, 240);
-    doc.roundedRect(x, y, boxW, 18, 2, 2, 'FD');
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(100, 116, 139);
-    doc.text(k.label, x + 3, y + 6);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(idx === 3 ? 7.5 : 9.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text(k.value, x + 3, y + 13.5, { maxWidth: boxW - 6 });
-  });
-  y += 24;
-
-  // Payment Tender Breakdown
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(15, 23, 42);
-  doc.text('Payment Tender Breakdown', margin, y);
-  y += 4;
-
-  doc.setFillColor(241, 245, 249);
-  doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
-  doc.setFontSize(8);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Tender / Method', margin + 3, y + 4.4);
-  doc.text('Transactions', margin + 100, y + 4.4, { align: 'right' });
-  doc.text('Amount (IDR)', pageWidth - margin - 3, y + 4.4, { align: 'right' });
-  y += 7;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(15, 23, 42);
-  if (summary.tenderBreakdown.length === 0) {
-    doc.text('No monetary transactions recorded in this period.', margin + 3, y + 4);
-    y += 7;
-  } else {
-    summary.tenderBreakdown.forEach((row) => {
-      doc.text(row.method, margin + 3, y + 4);
-      doc.text(String(row.count), margin + 100, y + 4, { align: 'right' });
-      doc.text(fmtIdr(row.amountIdr), pageWidth - margin - 3, y + 4, { align: 'right' });
-      doc.setDrawColor(241, 245, 249);
-      doc.line(margin, y + 6, pageWidth - margin, y + 6);
-      y += 6.5;
+  if (summary.isRedeemOnlyStation) {
+    const boxW = (pageWidth - margin * 2 - 6) / 3;
+    const redeemKpis = [
+      { label: 'To Redeem (Scheduled)', value: String(totalScheduled) },
+      { label: 'Redeemed', value: String(totalTrackerRedeemed) },
+      { label: 'Not Redeemed (Remaining)', value: String(totalTrackerRemaining) },
+    ];
+    redeemKpis.forEach((k, idx) => {
+      const x = margin + idx * (boxW + 3);
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(x, y, boxW, 18, 2, 2, 'FD');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(k.label, x + 3, y + 6);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(idx === 1 ? 15 : 15, idx === 1 ? 118 : 23, idx === 1 ? 110 : 42);
+      doc.text(k.value, x + 3, y + 13.5);
     });
+    y += 24;
+  } else {
+    const boxW = (pageWidth - margin * 2 - 9) / 4;
+    const kpis = [
+      { label: 'Cash / Card / QRIS In', value: fmtIdr(summary.totalCashInIdr) },
+      { label: 'POS Sales Value', value: fmtIdr(summary.totalPosSalesIdr) },
+      { label: 'Top-Up Deposits', value: fmtIdr(summary.totalTopUpIdr) },
+      {
+        label: 'Operations Count',
+        value: `${summary.posOrderCount} POS · ${summary.topUpCount} TopUp · ${summary.redeemCount} Red`,
+      },
+    ];
+
+    kpis.forEach((k, idx) => {
+      const x = margin + idx * (boxW + 3);
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(x, y, boxW, 18, 2, 2, 'FD');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(k.label, x + 3, y + 6);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(idx === 3 ? 7.5 : 9.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(k.value, x + 3, y + 13.5, { maxWidth: boxW - 6 });
+    });
+    y += 24;
+
+    // Payment Tender Breakdown
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Payment Tender Breakdown', margin, y);
+    y += 4;
+
+    doc.setFillColor(241, 245, 249);
+    doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Tender / Method', margin + 3, y + 4.4);
+    doc.text('Transactions', margin + 100, y + 4.4, { align: 'right' });
+    doc.text('Amount (IDR)', pageWidth - margin - 3, y + 4.4, { align: 'right' });
+    y += 7;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    if (summary.tenderBreakdown.length === 0) {
+      doc.text('No monetary transactions recorded in this period.', margin + 3, y + 4);
+      y += 7;
+    } else {
+      summary.tenderBreakdown.forEach((row) => {
+        ensureSpace(7);
+        doc.text(row.method, margin + 3, y + 4);
+        doc.text(String(row.count), margin + 100, y + 4, { align: 'right' });
+        doc.text(fmtIdr(row.amountIdr), pageWidth - margin - 3, y + 4, { align: 'right' });
+        doc.setDrawColor(241, 245, 249);
+        doc.line(margin, y + 6, pageWidth - margin, y + 6);
+        y += 6.5;
+      });
+    }
+
+    y += 6;
   }
 
-  y += 6;
+  // Redeem Tracker Table (To Redeem vs Redeemed vs Remaining)
+  if (trackerList.length > 0) {
+    ensureSpace(24);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Redeem Tracker (To Redeem vs Redeemed)', margin, y);
+    y += 4;
+
+    const drawTrackerHeader = () => {
+      doc.setFillColor(15, 118, 110);
+      doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(255, 255, 255);
+      doc.text('Item / Activity', margin + 3, y + 4.4);
+      doc.text('Category', margin + 92, y + 4.4);
+      doc.text('To Redeem', margin + 132, y + 4.4, { align: 'right' });
+      doc.text('Redeemed', margin + 156, y + 4.4, { align: 'right' });
+      doc.text('Not Redeemed', pageWidth - margin - 3, y + 4.4, { align: 'right' });
+      y += 7.5;
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(15, 23, 42);
+    };
+
+    drawTrackerHeader();
+
+    trackerList.forEach((row, idx) => {
+      if (y > pageHeight - 18) {
+        doc.addPage();
+        y = 16;
+        drawTrackerHeader();
+      }
+      if (idx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y - 3.5, pageWidth - margin * 2, 6, 'F');
+      }
+      doc.setFontSize(8);
+      doc.text(row.itemLabel.slice(0, 46), margin + 3, y);
+      doc.text(row.category.slice(0, 16), margin + 92, y);
+      doc.text(String(row.toRedeem), margin + 132, y, { align: 'right' });
+      doc.text(String(row.redeemed), margin + 156, y, { align: 'right' });
+      doc.text(String(row.remaining), pageWidth - margin - 3, y, { align: 'right' });
+      y += 6;
+    });
+
+    y += 5;
+  }
+
+  // Unredeemed Bands & Extra Information / Reasons Table
+  const unredeemedList = summary.unredeemedBands || [];
+  if (unredeemedList.length > 0) {
+    ensureSpace(24);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Unredeemed Bands & Reasons (${unredeemedList.length})`, margin, y);
+    y += 4;
+
+    const drawUnredeemedHeader = () => {
+      doc.setFillColor(51, 65, 85);
+      doc.rect(margin, y, pageWidth - margin * 2, 6.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text('Date', margin + 2, y + 4.4);
+      doc.text('Band / Guest', margin + 22, y + 4.4);
+      doc.text('Unredeemed Item', margin + 74, y + 4.4);
+      doc.text('Reason / Extra Information', margin + 124, y + 4.4);
+      y += 7.5;
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(15, 23, 42);
+    };
+
+    drawUnredeemedHeader();
+
+    unredeemedList.slice(0, 220).forEach((item, idx) => {
+      if (y > pageHeight - 18) {
+        doc.addPage();
+        y = 16;
+        drawUnredeemedHeader();
+      }
+      if (idx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y - 3.5, pageWidth - margin * 2, 6, 'F');
+      }
+      const dateStr = (item.serviceDateYmd || '-').slice(5);
+      const guestCell = `${item.bandCode || '-'} ${item.guestName || ''}`.trim().slice(0, 28);
+      const itemCell = (item.itemLabel || '-').slice(0, 28);
+      const reasonText = item.reason
+        ? item.note
+          ? `${item.reason} (${item.note})`
+          : item.reason
+        : 'Not specified';
+
+      doc.setFontSize(7.5);
+      doc.text(dateStr, margin + 2, y);
+      doc.text(guestCell, margin + 22, y);
+      doc.text(itemCell, margin + 74, y);
+      doc.text(reasonText.slice(0, 36), margin + 124, y);
+      y += 6;
+    });
+
+    y += 5;
+  }
 
   // Transaction Ledger Table
+  ensureSpace(22);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
@@ -471,7 +714,7 @@ export function exportStaffReportToPdf(
   doc.line(pageWidth - margin - 55, y + 8, pageWidth - margin, y + 8);
   doc.setFontSize(8);
   doc.setTextColor(100, 116, 139);
-  doc.text('Prepared by (Counter Staff)', margin, y + 13);
+  doc.text('Prepared by (Station Staff)', margin, y + 13);
   doc.text('Verified by (Supervisor / Finance)', pageWidth - margin - 55, y + 13);
 
   const safeDate = summary.dateRangeLabel.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32);

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import {
+  AlertCircle,
   Banknote,
   BarChart3,
   Calendar,
+  Check,
   CheckCircle2,
   Coins,
   Compass,
@@ -26,11 +28,18 @@ import { CategoryModuleKey, CATEGORY_MODULE_BY_KEY } from '../../lib/categoryMod
 import {
   exportStaffReportToExcel,
   exportStaffReportToPdf,
+  RedeemTrackerExportRow,
   StaffLedgerEntry,
   StaffLedgerEntryType,
   StaffReportSummary,
+  UnredeemedBandExportRow,
 } from '../../lib/posStaffReportExport';
 import { todayLocalYmd } from '../../lib/erpBlueprintEngine';
+import {
+  BandRedeemTrackerRecord,
+  NOT_REDEEMED_REASONS,
+  NotRedeemedReason,
+} from './nfcHubHelpers';
 import PosShiftZReport from './PosShiftZReport';
 
 interface PosTransactionsAndReportProps {
@@ -43,6 +52,13 @@ interface PosTransactionsAndReportProps {
   enableCashDrawer?: boolean;
   categoryFilter?: CategoryModuleKey | null;
   roleLabel?: string;
+  bandRedeemRecords?: BandRedeemTrackerRecord[];
+  onSaveNotRedeemedReason?: (
+    bandDocId: string,
+    itemId: string,
+    reason: NotRedeemedReason | '',
+    note?: string
+  ) => Promise<void>;
   onSelectBandCode?: (bandCode: string) => void;
 }
 
@@ -102,6 +118,8 @@ export default function PosTransactionsAndReport({
   enableCashDrawer = true,
   categoryFilter = null,
   roleLabel,
+  bandRedeemRecords = [],
+  onSaveNotRedeemedReason,
   onSelectBandCode,
 }: PosTransactionsAndReportProps) {
   const [posOrders, setPosOrders] = useState<any[]>([]);
@@ -120,6 +138,10 @@ export default function PosTransactionsAndReport({
   const [staffScope, setStaffScope] = useState<'mine' | 'all'>(canViewAllStaff ? 'all' : 'mine');
   const [divisionOnly, setDivisionOnly] = useState<boolean>(Boolean(categoryFilter));
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [unredeemedFilter, setUnredeemedFilter] = useState<'all' | 'missing' | 'tagged'>('all');
+  const [savingReasonKey, setSavingReasonKey] = useState<string | null>(null);
+  const [savedReasonKey, setSavedReasonKey] = useState<string | null>(null);
+  const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setDivisionOnly(Boolean(categoryFilter));
@@ -415,6 +437,104 @@ export default function PosTransactionsAndReport({
     };
   }, [filteredEntries]);
 
+  // Filter bandRedeemRecords by selected period and division for Redeem Tracker & Unredeemed Bands
+  const filteredBandRecords = useMemo(() => {
+    const activeCatKey = divisionOnly && categoryFilter ? categoryFilter : null;
+    return bandRedeemRecords.filter((rec) => {
+      if (activeCatKey && rec.categoryKey !== activeCatKey) return false;
+      const redeemedYmd = rec.isRedeemed && rec.redeemedAt ? toLocalYmd(rec.redeemedAt) : '';
+      const inRange = (ymd: string) => {
+        if (!ymd) return false;
+        if (dateBounds.from && ymd < dateBounds.from) return false;
+        if (dateBounds.to && ymd > dateBounds.to) return false;
+        return true;
+      };
+      if (!dateBounds.from && !dateBounds.to) return true;
+      return inRange(rec.serviceDateYmd) || (redeemedYmd ? inRange(redeemedYmd) : false);
+    });
+  }, [bandRedeemRecords, divisionOnly, categoryFilter, dateBounds]);
+
+  const redeemTrackerRows = useMemo<RedeemTrackerExportRow[]>(() => {
+    const map = new Map<string, RedeemTrackerExportRow>();
+    filteredBandRecords.forEach((rec) => {
+      const existing = map.get(rec.itemLabel) || {
+        itemLabel: rec.itemLabel,
+        category: rec.categoryLabel,
+        toRedeem: 0,
+        redeemed: 0,
+        remaining: 0,
+      };
+      existing.toRedeem += 1;
+      if (rec.isRedeemed) existing.redeemed += 1;
+      else existing.remaining += 1;
+      map.set(rec.itemLabel, existing);
+    });
+    return Array.from(map.values()).sort(
+      (a, b) => b.toRedeem - a.toRedeem || a.itemLabel.localeCompare(b.itemLabel)
+    );
+  }, [filteredBandRecords]);
+
+  const trackerTotals = useMemo(() => {
+    const toRedeem = redeemTrackerRows.reduce((s, r) => s + r.toRedeem, 0);
+    const redeemed = redeemTrackerRows.reduce((s, r) => s + r.redeemed, 0);
+    const remaining = redeemTrackerRows.reduce((s, r) => s + r.remaining, 0);
+    return { toRedeem, redeemed, remaining };
+  }, [redeemTrackerRows]);
+
+  const unredeemedBandRecords = useMemo(() => {
+    return filteredBandRecords
+      .filter((r) => !r.isRedeemed)
+      .sort(
+        (a, b) =>
+          b.serviceDateYmd.localeCompare(a.serviceDateYmd) ||
+          a.itemLabel.localeCompare(b.itemLabel) ||
+          a.guestName.localeCompare(b.guestName)
+      );
+  }, [filteredBandRecords]);
+
+  const visibleUnredeemedRecords = useMemo(() => {
+    if (unredeemedFilter === 'missing') {
+      return unredeemedBandRecords.filter((r) => !r.notRedeemedReason?.reason);
+    }
+    if (unredeemedFilter === 'tagged') {
+      return unredeemedBandRecords.filter((r) => Boolean(r.notRedeemedReason?.reason));
+    }
+    return unredeemedBandRecords;
+  }, [unredeemedBandRecords, unredeemedFilter]);
+
+  const unredeemedReasonStats = useMemo(() => {
+    const tagged = unredeemedBandRecords.filter((r) => Boolean(r.notRedeemedReason?.reason)).length;
+    const missing = unredeemedBandRecords.length - tagged;
+    return { total: unredeemedBandRecords.length, tagged, missing };
+  }, [unredeemedBandRecords]);
+
+  const handleReasonChange = async (
+    rec: BandRedeemTrackerRecord,
+    nextReason: NotRedeemedReason | '',
+    explicitNote?: string
+  ) => {
+    if (!onSaveNotRedeemedReason) return;
+    setSavingReasonKey(rec.key);
+    try {
+      const noteToSave =
+        explicitNote !== undefined
+          ? explicitNote
+          : draftNotes[rec.key] ?? rec.notRedeemedReason?.note ?? '';
+      await onSaveNotRedeemedReason(
+        rec.bandDocId,
+        rec.itemId,
+        nextReason,
+        nextReason ? noteToSave : ''
+      );
+      setSavedReasonKey(rec.key);
+      window.setTimeout(() => {
+        setSavedReasonKey((cur) => (cur === rec.key ? null : cur));
+      }, 1800);
+    } finally {
+      setSavingReasonKey((cur) => (cur === rec.key ? null : cur));
+    }
+  };
+
   const reportSummary = useMemo<StaffReportSummary>(() => {
     let totalCashInIdr = 0;
     let totalPosSalesIdr = 0;
@@ -467,14 +587,28 @@ export default function PosTransactionsAndReport({
       }
     });
 
+    const unredeemedBands: UnredeemedBandExportRow[] = unredeemedBandRecords.map((r) => ({
+      serviceDateYmd: r.serviceDateYmd,
+      bandCode: r.bandCode,
+      guestName: r.guestName,
+      itemLabel: r.itemLabel,
+      category: r.categoryLabel,
+      reason: r.notRedeemedReason?.reason || '',
+      note: r.notRedeemedReason?.note || '',
+      updatedBy: r.notRedeemedReason?.updatedBy || '',
+    }));
+
     return {
       companyName,
       staffLabel:
         staffScope === 'all'
-          ? 'All Counter & Station Staff'
+          ? roleLabel
+            ? `${roleLabel} — All Station Staff`
+            : 'All Counter & Station Staff'
           : `${staffDisplayName || staffEmail || 'Current Staff'} (${staffEmail})`,
       dateRangeLabel: dateBounds.label,
       generatedAtLabel: new Date().toLocaleString('en-GB'),
+      isRedeemOnlyStation: !enableCashDrawer,
       totalCashInIdr,
       totalPosSalesIdr,
       totalPosPointsUsed,
@@ -489,8 +623,21 @@ export default function PosTransactionsAndReport({
       categoryBreakdown: Array.from(catMap.entries())
         .map(([category, v]) => ({ category, ...v }))
         .sort((a, b) => b.amountIdr - a.amountIdr),
+      redeemTracker: redeemTrackerRows,
+      unredeemedBands,
     };
-  }, [filteredEntries, companyName, staffScope, staffDisplayName, staffEmail, dateBounds.label]);
+  }, [
+    filteredEntries,
+    companyName,
+    staffScope,
+    staffDisplayName,
+    staffEmail,
+    dateBounds.label,
+    roleLabel,
+    enableCashDrawer,
+    redeemTrackerRows,
+    unredeemedBandRecords,
+  ]);
 
   const handleExportPdf = () => {
     exportStaffReportToPdf(reportSummary, filteredEntries);
@@ -529,7 +676,7 @@ export default function PosTransactionsAndReport({
                 : 'text-[#475569] hover:text-[#0F172A]'
             }`}
           >
-            Period Summary &amp; Ledger
+            Redeem Tracker &amp; Period Report
           </button>
         </div>
       )}
@@ -1009,44 +1156,330 @@ export default function PosTransactionsAndReport({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
             <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
-              <span>Total Redeemed</span>
-              <ScanLine className="w-4 h-4 text-[#0F766E]" />
-            </div>
-            <div className="text-2xl font-bold text-[#0F766E] mt-2 tabular-nums">
-              {reportSummary.redeemCount.toLocaleString()}
-            </div>
-            <div className="text-[11px] text-[#64748B] mt-0.5">
-              Completed scans in selected period
-            </div>
-          </div>
-
-          <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
-              <span>Unique Guests</span>
-              <Users className="w-4 h-4 text-[#0F766E]" />
+              <span>To Redeem</span>
+              <BarChart3 className="w-4 h-4 text-[#0F766E]" />
             </div>
             <div className="text-2xl font-bold text-[#0F172A] mt-2 tabular-nums">
-              {redeemStats.uniqueGuests.toLocaleString()}
+              {trackerTotals.toRedeem.toLocaleString()}
             </div>
             <div className="text-[11px] text-[#64748B] mt-0.5">
-              Distinct wristbands served
+              Scheduled items on guest bands
             </div>
           </div>
 
           <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
             <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
-              <span>Top Activity / Leg</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <span>Redeemed</span>
+              <CheckCircle2 className="w-4 h-4 text-[#0F766E]" />
             </div>
-            <div className="text-base font-bold text-[#0F172A] mt-2 truncate">
-              {redeemStats.topItems[0]?.label || '—'}
+            <div className="text-2xl font-bold text-[#0F766E] mt-2 tabular-nums">
+              {trackerTotals.redeemed.toLocaleString()}
             </div>
             <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
-              {redeemStats.topItems[0]
-                ? `${redeemStats.topItems[0].count.toLocaleString()} scans`
-                : 'No activity yet'}
+              {redeemStats.uniqueGuests.toLocaleString()} unique wristbands scanned
             </div>
           </div>
+
+          <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#64748B]">
+              <span>Not Redeemed</span>
+              <AlertCircle className="w-4 h-4 text-amber-600" />
+            </div>
+            <div className="text-2xl font-bold text-amber-700 mt-2 tabular-nums">
+              {trackerTotals.remaining.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+              {unredeemedReasonStats.tagged} tagged · {unredeemedReasonStats.missing} missing reason
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REDEEM TRACKER SECTION (Shown on Report & Stats — included in PDF / Excel exports) */}
+      {(mode === 'report' || mode === 'stats') && (
+        <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#F1F5F9] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-[#0F766E]" />
+              <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+                Redeem Tracker{roleLabel ? ` · ${roleLabel}` : ''}
+              </h3>
+            </div>
+            <div className="text-[11px] font-semibold text-[#64748B] tabular-nums">
+              To Redeem: <span className="text-[#0F172A] font-bold">{trackerTotals.toRedeem}</span>{' '}
+              · Redeemed:{' '}
+              <span className="text-[#0F766E] font-bold">{trackerTotals.redeemed}</span> · Not
+              Redeemed:{' '}
+              <span className="text-amber-700 font-bold">{trackerTotals.remaining}</span>
+            </div>
+          </div>
+
+          {redeemTrackerRows.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[#64748B]">
+              No scheduled wristband items found for this period and division.
+            </div>
+          ) : (
+            <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4 tabular-nums">
+              {/* Left: To Redeem */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+                    To Redeem ({datePreset === 'today' ? 'Today' : 'Period'})
+                  </span>
+                  <span className="text-xs font-bold text-[#0F172A]">
+                    {trackerTotals.toRedeem.toLocaleString()}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {redeemTrackerRows.map((row) => (
+                    <div
+                      key={`rep-to-${row.itemLabel}`}
+                      className="flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#0F172A] truncate">{row.itemLabel}</div>
+                        {!divisionOnly && (
+                          <div className="text-[10px] text-[#64748B]">{row.category}</div>
+                        )}
+                      </div>
+                      <div className="font-bold text-[#0F172A] shrink-0">
+                        {row.toRedeem.toLocaleString()}
+                        {row.remaining > 0 && (
+                          <span className="ml-1.5 text-[10px] font-semibold text-amber-700">
+                            ({row.remaining} not redeemed)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Right: Redeemed */}
+              <div className="rounded-xl bg-[#F0FDFA] border border-[#99F6E4] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-[#99F6E4] pb-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                    Redeemed ({datePreset === 'today' ? 'Today' : 'Period'})
+                  </span>
+                  <span className="text-xs font-bold text-[#0F766E]">
+                    {trackerTotals.redeemed.toLocaleString()}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {redeemTrackerRows.map((row) => {
+                    const pct =
+                      row.toRedeem > 0
+                        ? Math.min(100, Math.round((row.redeemed / row.toRedeem) * 100))
+                        : 0;
+                    return (
+                      <div key={`rep-red-${row.itemLabel}`} className="space-y-1">
+                        <div className="flex items-center justify-between gap-3 text-xs">
+                          <span className="font-semibold text-[#0F172A] truncate">
+                            {row.itemLabel}
+                          </span>
+                          <span className="font-bold text-[#0F766E] shrink-0">
+                            {row.redeemed.toLocaleString()}
+                            <span className="ml-1 text-[10px] font-medium text-[#64748B]">
+                              ({pct}%)
+                            </span>
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-white/80 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#0F766E] transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* UNREDEEMED BANDS & EXTRA INFORMATION REASON PICKER (Report Mode) */}
+      {mode === 'report' && (
+        <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#F1F5F9] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600" />
+              <div>
+                <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+                  Unredeemed Bands · Extra Information ({unredeemedReasonStats.total})
+                </h3>
+                <p className="text-[11px] text-[#64748B] tabular-nums">
+                  {unredeemedReasonStats.tagged} tagged · {unredeemedReasonStats.missing} awaiting
+                  reason · Saved automatically &amp; included in PDF/Excel
+                </p>
+              </div>
+            </div>
+
+            {unredeemedReasonStats.total > 0 && (
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
+                {(
+                  [
+                    { id: 'all', label: `All (${unredeemedReasonStats.total})` },
+                    { id: 'missing', label: `Missing (${unredeemedReasonStats.missing})` },
+                    { id: 'tagged', label: `Tagged (${unredeemedReasonStats.tagged})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setUnredeemedFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                      unredeemedFilter === opt.id
+                        ? 'bg-white text-[#0F172A] shadow-2xs'
+                        : 'text-[#64748B] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {visibleUnredeemedRecords.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[#64748B]">
+              {unredeemedReasonStats.total === 0
+                ? 'All scheduled items for this period have been redeemed.'
+                : 'No unredeemed bands match this filter.'}
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                <tr>
+                  <th className="py-2.5 px-4">Band &amp; Guest</th>
+                  <th className="py-2.5 px-3">Unredeemed Item</th>
+                  <th className="py-2.5 px-4">Extra Information / Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1F5F9]">
+                {visibleUnredeemedRecords.slice(0, 150).map((rec) => {
+                  const currentReason = rec.notRedeemedReason?.reason || '';
+                  const currentNote =
+                    draftNotes[rec.key] !== undefined
+                      ? draftNotes[rec.key]
+                      : rec.notRedeemedReason?.note || '';
+                  const isSaving = savingReasonKey === rec.key;
+                  const isSaved = savedReasonKey === rec.key;
+                  const showNoteInput = currentReason === 'Others' || Boolean(currentNote);
+
+                  return (
+                    <tr key={rec.key} className="hover:bg-[#F8FAFC] transition-colors align-top">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[#0F172A] truncate max-w-[170px]">
+                          {rec.guestName}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          {rec.bandCode && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectBandCode?.(rec.bandCode)}
+                              className="font-mono text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
+                            >
+                              {rec.bandCode}
+                            </button>
+                          )}
+                          <span className="text-[11px] text-[#94A3B8]">
+                            · {rec.serviceDateYmd.slice(5)}
+                          </span>
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3">
+                        <div className="font-semibold text-[#0F172A]">{rec.itemLabel}</div>
+                        <div className="text-[11px] text-[#64748B]">
+                          {rec.categoryLabel} · {rec.source === 'pos_addon' ? 'Add-On' : 'Package'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-4">
+                        <div className="flex flex-col gap-1.5 max-w-[300px]">
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={currentReason}
+                              disabled={!onSaveNotRedeemedReason || isSaving}
+                              onChange={(e) =>
+                                handleReasonChange(
+                                  rec,
+                                  (e.target.value || '') as NotRedeemedReason | ''
+                                )
+                              }
+                              className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium bg-white focus:outline-none focus:border-[#0F766E] cursor-pointer disabled:opacity-60 ${
+                                currentReason
+                                  ? 'border-[#0F766E]/40 text-[#0F172A] bg-[#F0FDFA]/50'
+                                  : 'border-[#CBD5E1] text-[#64748B]'
+                              }`}
+                            >
+                              <option value="">— Select reason —</option>
+                              {NOT_REDEEMED_REASONS.map((reasonOpt) => (
+                                <option key={reasonOpt} value={reasonOpt}>
+                                  {reasonOpt}
+                                </option>
+                              ))}
+                            </select>
+
+                            {isSaving && (
+                              <span className="text-[10px] font-semibold text-[#64748B] shrink-0">
+                                Saving...
+                              </span>
+                            )}
+                            {!isSaving && isSaved && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
+                                <Check className="w-3 h-3" />
+                                Saved
+                              </span>
+                            )}
+                          </div>
+
+                          {showNoteInput && currentReason && (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={currentNote}
+                                onChange={(e) =>
+                                  setDraftNotes((prev) => ({
+                                    ...prev,
+                                    [rec.key]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleReasonChange(rec, currentReason, currentNote);
+                                  }
+                                }}
+                                onBlur={() => {
+                                  if (currentNote !== (rec.notRedeemedReason?.note || '')) {
+                                    handleReasonChange(rec, currentReason, currentNote);
+                                  }
+                                }}
+                                placeholder="Add extra details..."
+                                className="flex-1 px-2.5 py-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white focus:border-[#0F766E] focus:outline-none text-[11px] text-[#0F172A]"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => handleReasonChange(rec, currentReason, currentNote)}
+                                className="px-2.5 py-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
 

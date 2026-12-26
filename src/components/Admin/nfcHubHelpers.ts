@@ -230,8 +230,42 @@ export interface StoredWristbandDoc {
   cleanedBy?: string;
   reimbursedPoints?: number;
   reimbursementMethod?: string;
+  notRedeemedReasons?: Record<string, NotRedeemedReasonRecord>;
   issuedAt?: string;
   updatedAt?: any;
+}
+
+export const NOT_REDEEMED_REASONS = [
+  'No show',
+  'Guest not taking the activity',
+  'Injured/Sick',
+  'Weather',
+  'Others',
+] as const;
+
+export type NotRedeemedReason = (typeof NOT_REDEEMED_REASONS)[number];
+
+export interface NotRedeemedReasonRecord {
+  reason: NotRedeemedReason;
+  note?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface BandRedeemTrackerRecord {
+  key: string;
+  bandDocId: string;
+  bandCode: string;
+  guestName: string;
+  serviceDateYmd: string;
+  itemId: string;
+  itemLabel: string;
+  categoryKey: 'package' | 'tour' | 'watersport' | 'boat' | 'fnb';
+  categoryLabel: string;
+  source: 'package' | 'pos_addon';
+  isRedeemed: boolean;
+  redeemedAt?: string;
+  notRedeemedReason?: NotRedeemedReasonRecord;
 }
 
 export function resolveBandGuestTypeAndNumber(

@@ -23,6 +23,8 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Coins,
   Compass,
   CreditCard,
@@ -94,11 +96,14 @@ import {
 } from '../../lib/posAddonEngine';
 import { recognizeBookingRevenueOnRedeem, RfidEntitlementItem } from '../../plugins/PluginContext';
 import {
+  BandRedeemTrackerRecord,
   formatBandBookingCode,
   getBandBookingId,
   getBandCoinBalance,
   idrToNfcCoins,
   NFC_COIN_VALUE_IDR,
+  NotRedeemedReason,
+  NotRedeemedReasonRecord,
   playNfcBeep,
   StoredWristbandDoc,
   useRegisteredBandInventory,
@@ -549,6 +554,7 @@ export default function UnifiedCounterStation({
 
   // Redeem state
   const [redeemingItemId, setRedeemingItemId] = useState<string | null>(null);
+  const [showRedeemTracker, setShowRedeemTracker] = useState<boolean>(true);
 
   useEffect(() => {
     if (initialBandId) {
@@ -1223,6 +1229,186 @@ export default function UnifiedCounterStation({
   const redeemedItems = useMemo(
     () => visibleRedeemItems.filter((i) => i.isRedeemed),
     [visibleRedeemItems]
+  );
+
+  // =========================================================================
+  // REDEEM TRACKER & UNREDEEMED BANDS ENGINE (PER REDEEM POINT + REPORT)
+  // =========================================================================
+  const extractServiceDateYmd = useCallback((raw: any): string | null => {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+      const parsed = new Date(trimmed);
+      if (!Number.isNaN(parsed.getTime())) {
+        return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(
+          parsed.getDate()
+        ).padStart(2, '0')}`;
+      }
+      return null;
+    }
+    if (typeof raw?.toDate === 'function') {
+      try {
+        const d: Date = raw.toDate();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+          d.getDate()
+        ).padStart(2, '0')}`;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }, []);
+
+  const bandRedeemRecords = useMemo<BandRedeemTrackerRecord[]>(() => {
+    const bookingsById = new Map<string, Booking>();
+    bookings.forEach((b) => {
+      if (b?.id) bookingsById.set(b.id, b);
+    });
+
+    const todayYmd = todayLocalYmd();
+    const records: BandRedeemTrackerRecord[] = [];
+
+    wristbands.forEach((band) => {
+      if (!band || band.status === 'lost' || band.reassignedToBandBookingId) return;
+      const booking = band.bookingId ? bookingsById.get(band.bookingId) || null : null;
+      const serviceDateYmd =
+        extractServiceDateYmd(band.bookingDate) ||
+        extractServiceDateYmd(booking?.date) ||
+        extractServiceDateYmd((booking as any)?.tourDate) ||
+        extractServiceDateYmd(band.issuedAt) ||
+        extractServiceDateYmd((band as any).createdAt) ||
+        todayYmd;
+
+      const { allItems } = resolveBandItems(band, booking);
+      if (allItems.length === 0) return;
+
+      const bandCode =
+        band.bandCode ||
+        (band.bookingId && band.bandSuffix
+          ? formatBandBookingCode(band.bookingId, band.bandSuffix)
+          : '') ||
+        band.casplaSerial ||
+        band.uid ||
+        band.id;
+      const guestName =
+        band.guestName ||
+        (booking as any)?.customerData?.fullName ||
+        (booking as any)?.customerName ||
+        'Guest';
+      const reasonsMap = band.notRedeemedReasons || {};
+
+      allItems.forEach((item) => {
+        const cleanLabel = item.label.replace(/\s*\(×1\)\s*$/i, '').trim() || item.label;
+        const savedReason =
+          reasonsMap[item.id] ||
+          (item.sourceEntitlementId ? reasonsMap[item.sourceEntitlementId] : undefined);
+        const catMeta = CATEGORY_MODULE_BY_KEY[item.categoryKey];
+        records.push({
+          key: `${band.id}__${item.id}`,
+          bandDocId: band.id,
+          bandCode,
+          guestName,
+          serviceDateYmd,
+          itemId: item.id,
+          itemLabel: cleanLabel,
+          categoryKey: item.categoryKey,
+          categoryLabel: catMeta?.label || item.category,
+          source: item.source,
+          isRedeemed: item.isRedeemed,
+          redeemedAt: item.redeemedAt,
+          notRedeemedReason: savedReason,
+        });
+      });
+    });
+
+    return records;
+  }, [wristbands, bookings, resolveBandItems, extractServiceDateYmd]);
+
+  const todayRedeemTracker = useMemo(() => {
+    const todayYmd = todayLocalYmd();
+    const map = new Map<
+      string,
+      { itemLabel: string; categoryLabel: string; toRedeem: number; redeemed: number; remaining: number }
+    >();
+
+    let totalToRedeem = 0;
+    let totalRedeemed = 0;
+
+    bandRedeemRecords.forEach((rec) => {
+      if (activeCounterFilter && rec.categoryKey !== activeCounterFilter) return;
+      const redeemedYmd = rec.isRedeemed ? extractServiceDateYmd(rec.redeemedAt) : null;
+      const matchesToday = rec.serviceDateYmd === todayYmd || redeemedYmd === todayYmd;
+      if (!matchesToday) return;
+
+      const existing = map.get(rec.itemLabel) || {
+        itemLabel: rec.itemLabel,
+        categoryLabel: rec.categoryLabel,
+        toRedeem: 0,
+        redeemed: 0,
+        remaining: 0,
+      };
+      existing.toRedeem += 1;
+      totalToRedeem += 1;
+      if (rec.isRedeemed) {
+        existing.redeemed += 1;
+        totalRedeemed += 1;
+      } else {
+        existing.remaining += 1;
+      }
+      map.set(rec.itemLabel, existing);
+    });
+
+    const items = Array.from(map.values()).sort(
+      (a, b) => b.toRedeem - a.toRedeem || a.itemLabel.localeCompare(b.itemLabel)
+    );
+
+    return {
+      todayYmd,
+      totalToRedeem,
+      totalRedeemed,
+      totalRemaining: Math.max(0, totalToRedeem - totalRedeemed),
+      items,
+    };
+  }, [bandRedeemRecords, activeCounterFilter, extractServiceDateYmd]);
+
+  const handleSaveNotRedeemedReason = useCallback(
+    async (
+      bandDocId: string,
+      itemId: string,
+      reason: NotRedeemedReason | '',
+      note?: string
+    ) => {
+      const band = wristbands.find((w) => w.id === bandDocId);
+      const nextMap: Record<string, NotRedeemedReasonRecord> = {};
+      if (band?.notRedeemedReasons) {
+        Object.entries(band.notRedeemedReasons).forEach(([k, v]) => {
+          if (!v || !v.reason) return;
+          nextMap[k] = v.note
+            ? { reason: v.reason, note: v.note, updatedAt: v.updatedAt, updatedBy: v.updatedBy }
+            : { reason: v.reason, updatedAt: v.updatedAt, updatedBy: v.updatedBy };
+        });
+      }
+
+      if (!reason) {
+        delete nextMap[itemId];
+      } else {
+        const cleanNote = note?.trim();
+        const entry: NotRedeemedReasonRecord = {
+          reason,
+          updatedAt: new Date().toISOString(),
+          updatedBy: currentUserProfile?.displayName || userEmail || 'Staff',
+        };
+        if (cleanNote) entry.note = cleanNote;
+        nextMap[itemId] = entry;
+      }
+
+      await updateDoc(doc(db, 'rfid_wristbands', bandDocId), {
+        notRedeemedReasons: nextMap,
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [wristbands, currentUserProfile?.displayName, userEmail]
   );
 
   // =========================================================================
@@ -3353,6 +3539,138 @@ export default function UnifiedCounterStation({
                   </div>
                 )}
 
+                {/* REDEEM TRACKER FOR THIS REDEEM POINT (To Redeem Today vs Redeemed Today) */}
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden shadow-2xs">
+                  <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRedeemTracker((prev) => !prev)}
+                      className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                    >
+                      <div className="w-7 h-7 rounded-lg bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center shrink-0">
+                        <BarChart3 className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#0F172A] truncate">
+                          {activeCounterLabel} · Redeem Tracker
+                        </div>
+                        <div className="text-[11px] text-[#64748B] tabular-nums">
+                          Today ({todayRedeemTracker.todayYmd}) · {todayRedeemTracker.totalRedeemed}{' '}
+                          / {todayRedeemTracker.totalToRedeem} redeemed
+                          {todayRedeemTracker.totalRemaining > 0
+                            ? ` · ${todayRedeemTracker.totalRemaining} left`
+                            : ''}
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('report')}
+                        className="text-[11px] font-bold text-[#0F766E] hover:text-[#115E59] hover:underline cursor-pointer"
+                      >
+                        Report
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowRedeemTracker((prev) => !prev)}
+                        aria-label="Toggle Redeem Tracker"
+                        className="w-7 h-7 rounded-lg bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-[#475569] flex items-center justify-center cursor-pointer"
+                      >
+                        {showRedeemTracker ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showRedeemTracker && (
+                    <div className="p-3.5">
+                      {todayRedeemTracker.items.length === 0 ? (
+                        <div className="py-3 text-center text-xs text-[#64748B]">
+                          No {activeCounterLabel.toLowerCase()} items scheduled on wristbands for
+                          today yet.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 tabular-nums">
+                          {/* Column 1: To Redeem Today */}
+                          <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3 space-y-2">
+                            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-1.5">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+                                To Redeem Today
+                              </span>
+                              <span className="text-xs font-bold text-[#0F172A]">
+                                {todayRedeemTracker.totalToRedeem.toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="space-y-1.5">
+                              {todayRedeemTracker.items.map((row) => (
+                                <div
+                                  key={`to-${row.itemLabel}`}
+                                  className="flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <span className="font-medium text-[#0F172A] truncate">
+                                    {row.itemLabel}
+                                  </span>
+                                  <span className="font-bold text-[#0F172A] shrink-0">
+                                    {row.toRedeem.toLocaleString()}
+                                    {row.remaining > 0 && (
+                                      <span className="ml-1.5 text-[10px] font-semibold text-amber-700">
+                                        ({row.remaining} left)
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* Column 2: Redeemed Today */}
+                          <div className="rounded-xl bg-[#F0FDFA] border border-[#99F6E4] p-3 space-y-2">
+                            <div className="flex items-center justify-between border-b border-[#99F6E4] pb-1.5">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                                Redeemed Today
+                              </span>
+                              <span className="text-xs font-bold text-[#0F766E]">
+                                {todayRedeemTracker.totalRedeemed.toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="space-y-1.5">
+                              {todayRedeemTracker.items.map((row) => {
+                                const pct =
+                                  row.toRedeem > 0
+                                    ? Math.min(100, Math.round((row.redeemed / row.toRedeem) * 100))
+                                    : 0;
+                                return (
+                                  <div key={`red-${row.itemLabel}`} className="space-y-1">
+                                    <div className="flex items-center justify-between gap-2 text-xs">
+                                      <span className="font-medium text-[#0F172A] truncate">
+                                        {row.itemLabel}
+                                      </span>
+                                      <span className="font-bold text-[#0F766E] shrink-0">
+                                        {row.redeemed.toLocaleString()}
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-1 rounded-full bg-white/80 overflow-hidden">
+                                      <div
+                                        className="h-full rounded-full bg-[#0F766E] transition-all"
+                                        style={{ width: `${pct}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {!attachedBand ? (
                   <div className="bg-white border border-[#E2E8F0] rounded-3xl p-8 sm:p-10 text-center space-y-5">
                     <button
@@ -3547,6 +3865,8 @@ export default function UnifiedCounterStation({
                   enableCashDrawer={!isRedeemOnly}
                   categoryFilter={activeCounterFilter}
                   roleLabel={stationMeta.title}
+                  bandRedeemRecords={bandRedeemRecords}
+                  onSaveNotRedeemedReason={handleSaveNotRedeemedReason}
                   onSelectBandCode={(code) => {
                     handleAttachByScanPayload(code, true);
                     setActiveTab(homeTab);
