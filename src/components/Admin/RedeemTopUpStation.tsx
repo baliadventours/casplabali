@@ -51,6 +51,7 @@ import {
   AgentDirectoryEntry,
   executePointsOnlyAddonCheckout,
   recognizeItemRedemptionFinalRevenue,
+  reconcilePosOrderFromBand,
   resolveBandAgentAttribution,
 } from '../../lib/posAddonEngine';
 import {
@@ -942,28 +943,68 @@ export default function RedeemTopUpStation({
         }
       );
 
-      const allRedeemed =
-        updatedEntitlements.length > 0 &&
-        updatedEntitlements.every((e) => !e.active || e.status === 'inactive');
+      const entIdToRedeem = item.sourceEntitlementId || item.id;
+      const bandRef = doc(db, 'rfid_wristbands', attachedBand.id);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(bandRef);
+        if (!snap.exists()) throw new Error('Wristband record not found.');
+        const data = snap.data() as any;
+        const freshEnts: any[] = Array.isArray(data.entitlements) ? data.entitlements : [];
+        let patchedFresh = false;
+        const nextEnts =
+          freshEnts.length > 0
+            ? freshEnts.map((e: any) => {
+                if (String(e?.id || '') === entIdToRedeem) {
+                  patchedFresh = true;
+                  return {
+                    ...e,
+                    active: false,
+                    status: 'inactive',
+                    scannedAt: nowIso,
+                    scannedBy: staffEmail,
+                    redeemedAt: nowIso,
+                    redeemedBy: staffEmail,
+                  };
+                }
+                return e;
+              })
+            : updatedEntitlements;
+        const finalEnts = patchedFresh || freshEnts.length === 0 ? nextEnts : updatedEntitlements;
+        const redeemedIdSet = new Set<string>(
+          [
+            ...(Array.isArray(data.redeemedEntitlements) ? data.redeemedEntitlements : []),
+            entIdToRedeem,
+          ].map((id: any) => String(id || ''))
+        );
+        const freshAllDone =
+          finalEnts.length > 0 &&
+          finalEnts.every(
+            (e: any) =>
+              !e?.active ||
+              e?.status === 'inactive' ||
+              e?.status === 'redeemed' ||
+              redeemedIdSet.has(String(e?.id || ''))
+          );
 
-      const updates: Record<string, any> = {
-        entitlements: updatedEntitlements,
-        redeemedEntitlements: arrayUnion(item.sourceEntitlementId || item.id),
-        hasAnyRedemption: true,
-        redeemed: allRedeemed,
-        lastActionAt: nowIso,
-        lastActionSummary: `Redeemed: ${item.label}`,
-      };
+        const updates: Record<string, any> = {
+          entitlements: finalEnts,
+          redeemedEntitlements: arrayUnion(entIdToRedeem),
+          hasAnyRedemption: true,
+          redeemed: freshAllDone,
+          lastActionAt: nowIso,
+          lastActionSummary: `Redeemed: ${item.label}`,
+        };
 
-      if (item.kind === 'depart_boat') {
-        updates.fastboatDepartStatus = 'redeemed';
-        updates.fastboatDepartRedeemedAt = nowIso;
-      } else if (item.kind === 'return_boat') {
-        updates.fastboatReturnStatus = 'redeemed';
-        updates.fastboatReturnRedeemedAt = nowIso;
-      }
+        if (item.kind === 'depart_boat') {
+          updates.fastboatDepartStatus = 'redeemed';
+          updates.fastboatDepartRedeemedAt = nowIso;
+        } else if (item.kind === 'return_boat') {
+          updates.fastboatReturnStatus = 'redeemed';
+          updates.fastboatReturnRedeemedAt = nowIso;
+        }
 
-      await updateDoc(doc(db, 'rfid_wristbands', attachedBand.id), updates);
+        tx.update(bandRef, updates);
+      });
 
       const bandBookingId = getBandBookingIdForDoc(attachedBand);
       const bandCode = getBandCodeForDoc(attachedBand);
@@ -1044,8 +1085,17 @@ export default function RedeemTopUpStation({
           allocatedCommissionIDR: item.allocatedCommissionIDR,
           staffEmail,
         });
-      } catch {
-        // Non-blocking auto-journal sync
+        if (isPosAddon && (item.posOrderId || item.posOrderRef)) {
+          await reconcilePosOrderFromBand({
+            posOrderId: item.posOrderId,
+            posOrderRef: item.posOrderRef,
+            bandDocId: attachedBand.id,
+            fallbackRedeemedAt: nowIso,
+            staffEmail,
+          }).catch((err) => console.warn('[RedeemTopUpStation] pos_orders reconcile failed:', err));
+        }
+      } catch (err) {
+        console.warn('[RedeemTopUpStation] Final revenue sync failed:', err);
       }
 
       playNfcBeep('ok', soundEnabled);

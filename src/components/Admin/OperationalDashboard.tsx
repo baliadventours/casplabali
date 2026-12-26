@@ -739,42 +739,44 @@ export default function OperationalDashboard({
           </div>
         </div>
 
-        {/* 4 Financial Summary Cards (Each with Details Button) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* 4 Financial Summary Cards (2 columns on mobile, 4 on desktop; each with Details button) */}
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
           {/* Card 1: Today's Sale */}
-          <div className="bg-white rounded-2xl border border-[#EEF2F6] p-5 shadow-2xs flex flex-col justify-between gap-3 hover:border-slate-200 transition-colors">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="bg-white rounded-2xl border border-[#EEF2F6] p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between gap-2.5 sm:gap-3 hover:border-slate-200 transition-colors min-w-0">
+            <div className="min-w-0">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
                   Today&apos;s Sale
                 </span>
                 <span
                   className={cn(
-                    'text-[11px] font-semibold px-2 py-0.5 rounded-md',
+                    'text-[10px] sm:text-[11px] font-semibold px-1.5 sm:px-2 py-0.5 rounded-md shrink-0 whitespace-nowrap',
                     businessSummary.todayDeltaPct >= 0
                       ? 'bg-emerald-50 text-emerald-700'
                       : 'bg-rose-50 text-rose-700'
                   )}
                 >
-                  {businessSummary.todayDeltaPct >= 0 ? '↑' : '↓'}{' '}
+                  {businessSummary.todayDeltaPct >= 0 ? '↑' : '↓'}
                   {Math.abs(businessSummary.todayDeltaPct)}%
                 </span>
               </div>
-              <div className="text-xl font-bold text-[#0F766E] tracking-tight mt-2 truncate">
+              <div className="text-sm sm:text-xl font-bold text-[#0F766E] tracking-tight mt-1.5 sm:mt-2 truncate">
                 {formatAccountingPrice(businessSummary.todaySaleGross, currency)}
               </div>
-              <p className="text-xs text-slate-500 mt-1">
-                {businessSummary.todayRows.length}{' '}
-                {businessSummary.todayRows.length === 1 ? 'booking' : 'bookings'} ·{' '}
-                {businessSummary.todayPax} pax today
+              <p className="text-[10px] sm:text-xs text-slate-500 mt-1 truncate">
+                {businessSummary.todayRows.length} bkg · {businessSummary.todayPax} pax
+                <span className="hidden sm:inline"> today</span>
               </p>
             </div>
-            <div className="pt-3 border-t border-[#EEF2F6] flex items-center justify-between">
-              <span className="text-[11px] text-slate-400">Gross sales booked today</span>
+            <div className="pt-2 sm:pt-3 border-t border-[#EEF2F6] flex items-center justify-between gap-1.5">
+              <span className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+                <span className="sm:hidden">Booked</span>
+                <span className="hidden sm:inline">Gross sales booked today</span>
+              </span>
               <button
                 type="button"
                 onClick={() => setDetailTopic({ kind: 'today_sale' })}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F4F6F9] hover:bg-slate-900 hover:text-white text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-0.5 sm:gap-1 px-2 sm:px-2.5 py-1 rounded-lg bg-[#F4F6F9] hover:bg-slate-900 hover:text-white text-slate-700 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span>Details</span>
                 <ChevronRight className="h-3 w-3" />
@@ -783,33 +785,37 @@ export default function OperationalDashboard({
           </div>
 
           {/* Card 2: Confirmed Revenue (Redeemed) */}
-          <div className="bg-white rounded-2xl border border-[#EEF2F6] p-5 shadow-2xs flex flex-col justify-between gap-3 hover:border-slate-200 transition-colors">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Confirmed Revenue
+          <div className="bg-white rounded-2xl border border-[#EEF2F6] p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between gap-2.5 sm:gap-3 hover:border-slate-200 transition-colors min-w-0">
+            <div className="min-w-0">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+                  <span className="sm:hidden">Confirmed</span>
+                  <span className="hidden sm:inline">Confirmed Revenue</span>
                 </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
+                <span className="inline-flex items-center gap-0.5 sm:gap-1 text-[10px] sm:text-[11px] font-semibold px-1.5 sm:px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 shrink-0 whitespace-nowrap">
                   <CheckCircle2 className="h-3 w-3" />
-                  Redeemed
+                  <span className="hidden sm:inline">Redeemed</span>
                 </span>
               </div>
-              <div className="text-xl font-bold text-emerald-700 tracking-tight mt-2 truncate">
+              <div className="text-sm sm:text-xl font-bold text-emerald-700 tracking-tight mt-1.5 sm:mt-2 truncate">
                 {formatAccountingPrice(businessSummary.confirmedNet, currency)}
               </div>
-              <p className="text-xs text-slate-500 mt-1">
-                {businessSummary.redeemedBands}/{businessSummary.totalBands} bands redeemed · Net
-                after comm.
+              <p className="text-[10px] sm:text-xs text-slate-500 mt-1 truncate">
+                {businessSummary.redeemedBands}/{businessSummary.totalBands} bands
+                <span className="hidden sm:inline"> redeemed · Net after comm.</span>
               </p>
             </div>
-            <div className="pt-3 border-t border-[#EEF2F6] flex items-center justify-between">
-              <span className="text-[11px] text-slate-400 truncate pr-2">
-                Gross: {formatAccountingPrice(businessSummary.confirmedGross, currency)}
+            <div className="pt-2 sm:pt-3 border-t border-[#EEF2F6] flex items-center justify-between gap-1.5">
+              <span className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+                <span className="sm:hidden">Net</span>
+                <span className="hidden sm:inline">
+                  Gross: {formatAccountingPrice(businessSummary.confirmedGross, currency)}
+                </span>
               </span>
               <button
                 type="button"
                 onClick={() => setDetailTopic({ kind: 'confirmed_revenue' })}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F4F6F9] hover:bg-slate-900 hover:text-white text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center gap-0.5 sm:gap-1 px-2 sm:px-2.5 py-1 rounded-lg bg-[#F4F6F9] hover:bg-slate-900 hover:text-white text-slate-700 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span>Details</span>
                 <ChevronRight className="h-3 w-3" />
@@ -818,32 +824,38 @@ export default function OperationalDashboard({
           </div>
 
           {/* Card 3: Pending Revenue */}
-          <div className="bg-white rounded-2xl border border-[#EEF2F6] p-5 shadow-2xs flex flex-col justify-between gap-3 hover:border-slate-200 transition-colors">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Pending Revenue
+          <div className="bg-white rounded-2xl border border-[#EEF2F6] p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between gap-2.5 sm:gap-3 hover:border-slate-200 transition-colors min-w-0">
+            <div className="min-w-0">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+                  <span className="sm:hidden">Pending</span>
+                  <span className="hidden sm:inline">Pending Revenue</span>
                 </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-red-50 text-red-700">
+                <span className="inline-flex items-center gap-0.5 sm:gap-1 text-[10px] sm:text-[11px] font-semibold px-1.5 sm:px-2 py-0.5 rounded-md bg-red-50 text-red-700 shrink-0 whitespace-nowrap">
                   <Clock className="h-3 w-3" />
-                  Unredeemed
+                  <span className="hidden sm:inline">Unredeemed</span>
                 </span>
               </div>
-              <div className="text-xl font-bold text-red-600 tracking-tight mt-2 truncate">
+              <div className="text-sm sm:text-xl font-bold text-red-600 tracking-tight mt-1.5 sm:mt-2 truncate">
                 {formatAccountingPrice(businessSummary.pendingRevenue, currency)}
               </div>
-              <p className="text-xs text-slate-500 mt-1">
-                {businessSummary.pendingBands} bands awaiting redemption
+              <p className="text-[10px] sm:text-xs text-slate-500 mt-1 truncate">
+                {businessSummary.pendingBands} bands
+                <span className="hidden sm:inline"> awaiting redemption</span>
+                <span className="sm:hidden"> pending</span>
               </p>
             </div>
-            <div className="pt-3 border-t border-[#EEF2F6] flex items-center justify-between">
-              <span className="text-[11px] text-slate-400 truncate pr-2">
-                Comm. hold: {formatAccountingPrice(businessSummary.commissionPending, currency)}
+            <div className="pt-2 sm:pt-3 border-t border-[#EEF2F6] flex items-center justify-between gap-1.5">
+              <span className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+                <span className="sm:hidden">Hold</span>
+                <span className="hidden sm:inline">
+                  Comm. hold: {formatAccountingPrice(businessSummary.commissionPending, currency)}
+                </span>
               </span>
               <button
                 type="button"
                 onClick={() => setDetailTopic({ kind: 'pending_revenue' })}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F4F6F9] hover:bg-slate-900 hover:text-white text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center gap-0.5 sm:gap-1 px-2 sm:px-2.5 py-1 rounded-lg bg-[#F4F6F9] hover:bg-slate-900 hover:text-white text-slate-700 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span>Details</span>
                 <ChevronRight className="h-3 w-3" />
@@ -852,18 +864,19 @@ export default function OperationalDashboard({
           </div>
 
           {/* Card 4: Total Revenue & Gross Volume + Mini Trend */}
-          <div className="bg-white rounded-2xl border border-[#EEF2F6] p-5 shadow-2xs flex flex-col justify-between gap-3 hover:border-slate-200 transition-colors">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Total Gross Sales
+          <div className="bg-white rounded-2xl border border-[#EEF2F6] p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between gap-2.5 sm:gap-3 hover:border-slate-200 transition-colors min-w-0">
+            <div className="min-w-0">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+                  <span className="sm:hidden">Total Sales</span>
+                  <span className="hidden sm:inline">Total Gross Sales</span>
                 </span>
-                <TrendingUp className="h-3.5 w-3.5 text-slate-400" />
+                <TrendingUp className="h-3.5 w-3.5 text-slate-400 shrink-0" />
               </div>
-              <div className="text-xl font-bold text-slate-900 tracking-tight mt-2 truncate">
+              <div className="text-sm sm:text-xl font-bold text-slate-900 tracking-tight mt-1.5 sm:mt-2 truncate">
                 {formatAccountingPrice(businessSummary.totalGross, currency)}
               </div>
-              <div className="h-9 w-full mt-1.5">
+              <div className="h-8 sm:h-9 w-full mt-1.5">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={sparkData}>
                     <Tooltip
@@ -891,14 +904,14 @@ export default function OperationalDashboard({
                 </ResponsiveContainer>
               </div>
             </div>
-            <div className="pt-3 border-t border-[#EEF2F6] flex items-center justify-between">
-              <span className="text-[11px] text-slate-400">
-                {businessSummary.totalBookings} bookings · {businessSummary.totalPax} pax
+            <div className="pt-2 sm:pt-3 border-t border-[#EEF2F6] flex items-center justify-between gap-1.5">
+              <span className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+                {businessSummary.totalBookings} bkg · {businessSummary.totalPax} pax
               </span>
               <button
                 type="button"
                 onClick={() => setDetailTopic({ kind: 'total_revenue' })}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F4F6F9] hover:bg-slate-900 hover:text-white text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center gap-0.5 sm:gap-1 px-2 sm:px-2.5 py-1 rounded-lg bg-[#F4F6F9] hover:bg-slate-900 hover:text-white text-slate-700 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span>Details</span>
                 <ChevronRight className="h-3 w-3" />
@@ -910,12 +923,12 @@ export default function OperationalDashboard({
         {/* Row 2: Booking Stats by Channel (Website, OTA, Walk-In, Agent) + NFC Cashless Card */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Booking Stats by Channel Card (8 cols) */}
-          <div className="lg:col-span-8 bg-white rounded-2xl border border-[#EEF2F6] p-5 shadow-2xs space-y-4">
+          <div className="lg:col-span-8 bg-white rounded-2xl border border-[#EEF2F6] p-4 sm:p-5 shadow-2xs space-y-3.5 sm:space-y-4">
             <div className="flex items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900">Booking Stats by Channel</h3>
-                <p className="text-xs text-slate-500">
-                  Breakdown across Website, OTA, Walk-In, and Agent referral sources
+                <p className="text-xs text-slate-500 truncate">
+                  Breakdown across Website, OTA, Walk-In, and Agent sources
                 </p>
               </div>
               <button
@@ -928,7 +941,7 @@ export default function OperationalDashboard({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3">
               {CHANNEL_CONFIG.map((ch) => {
                 const stats = businessSummary.channels[ch.id];
                 const sharePct =
@@ -939,28 +952,32 @@ export default function OperationalDashboard({
                 return (
                   <div
                     key={ch.id}
-                    className="rounded-xl border border-[#EEF2F6] bg-[#FAFBFD] p-3.5 flex flex-col justify-between gap-3 hover:border-slate-300 transition-colors"
+                    className="rounded-xl border border-[#EEF2F6] bg-[#FAFBFD] p-3 sm:p-3.5 flex flex-col justify-between gap-2.5 sm:gap-3 hover:border-slate-300 transition-colors min-w-0"
                   >
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center justify-between gap-1.5">
                         <span
                           className={cn(
-                            'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold',
+                            'inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md border text-[10px] sm:text-[11px] font-semibold truncate',
                             ch.badgeClass
                           )}
                         >
-                          <Icon className="h-3 w-3" />
-                          {ch.label}
+                          <Icon className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{ch.label}</span>
                         </span>
-                        <span className="text-xs font-bold text-slate-500">{sharePct}%</span>
+                        <span className="text-[11px] sm:text-xs font-bold text-slate-500 shrink-0">
+                          {sharePct}%
+                        </span>
                       </div>
 
-                      <div>
-                        <div className="text-xl font-bold text-slate-900 leading-tight">
+                      <div className="min-w-0">
+                        <div className="text-lg sm:text-xl font-bold text-slate-900 leading-tight">
                           {stats.count}{' '}
-                          <span className="text-xs font-medium text-slate-400">bookings</span>
+                          <span className="text-[10px] sm:text-xs font-medium text-slate-400">
+                            bkg
+                          </span>
                         </div>
-                        <div className="text-xs font-semibold text-slate-700 mt-1 truncate">
+                        <div className="text-[11px] sm:text-xs font-semibold text-slate-700 mt-0.5 truncate">
                           {formatAccountingPrice(stats.gross, currency)}
                         </div>
                       </div>
@@ -974,11 +991,13 @@ export default function OperationalDashboard({
                     </div>
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-200/70">
-                      <span className="text-[11px] text-slate-400">{stats.pax} pax</span>
+                      <span className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+                        {stats.pax} pax
+                      </span>
                       <button
                         type="button"
                         onClick={() => setDetailTopic({ kind: 'channel', channel: ch.id })}
-                        className="text-[11px] font-semibold text-slate-700 hover:text-[#0F766E] inline-flex items-center gap-0.5 cursor-pointer"
+                        className="text-[10px] sm:text-[11px] font-semibold text-slate-700 hover:text-[#0F766E] inline-flex items-center gap-0.5 cursor-pointer shrink-0"
                       >
                         <span>Details</span>
                         <ChevronRight className="h-3 w-3" />

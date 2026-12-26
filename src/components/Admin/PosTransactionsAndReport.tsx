@@ -243,7 +243,10 @@ export default function PosTransactionsAndReport({
     });
 
     nfcTxs
-      .filter((t) => String(t.type || '').toUpperCase() === 'TOP_UP')
+      .filter((t) => {
+        const type = String(t.type || '').toUpperCase();
+        return type === 'TOP_UP' || type === 'TOPUP' || type === 'POINTS_TOPUP';
+      })
       .forEach((t) => {
         const ts = toIsoStringSafe(t.createdAt || t.serverCreatedAt || t.timestamp);
         const pts = Number(t.pointsDelta ?? t.points ?? 0);

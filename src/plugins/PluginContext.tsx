@@ -58,6 +58,10 @@ export interface RfidEntitlementItem {
   status: 'active' | 'inactive';
   scannedAt?: string;
   scannedBy?: string;
+  purchasedAt?: string;
+  redeemedAt?: string;
+  redeemedBy?: string;
+  redeemLocation?: string;
   /** Optional link to an extra POS booking so redeeming this entitlement recognizes that booking's revenue & commission */
   sourceBookingId?: string;
   sourceBandBookingId?: string;

@@ -1970,6 +1970,19 @@ export async function d1PosAtomicCommit(
     prependHistory?: Record<string, any> | null;
     prependPurchases?: any[];
     redeemedEntitlementId?: string;
+    redeemPatch?: {
+      entitlementId: string;
+      scannedAt: string;
+      scannedBy: string;
+      itemLabel?: string;
+      redeemLocation?: string;
+    };
+    posOrderRedeemSync?: {
+      posOrderId?: string;
+      posOrderRef?: string;
+      lastRedeemedAt: string;
+      lastRedeemedBy: string;
+    };
     extraWrites?: Array<{
       collection: string;
       docId: string;
@@ -2021,12 +2034,38 @@ export async function d1PosAtomicCommit(
   const nowIso = new Date().toISOString();
 
   const existingEnts = Array.isArray(band.entitlements) ? [...band.entitlements] : [];
-  const nextEntitlements =
-    Array.isArray(args.bandPatch?.entitlements)
-      ? args.bandPatch!.entitlements
-      : Array.isArray(args.appendEntitlements) && args.appendEntitlements.length > 0
-      ? [...existingEnts, ...args.appendEntitlements]
-      : existingEnts;
+  let nextEntitlements: any[];
+  if (args.redeemPatch?.entitlementId && existingEnts.length > 0) {
+    const targetId = String(args.redeemPatch.entitlementId);
+    let patched = false;
+    nextEntitlements = existingEnts.map((e: any) => {
+      if (String(e?.id || '') === targetId) {
+        patched = true;
+        return {
+          ...e,
+          active: false,
+          status: 'inactive',
+          scannedAt: args.redeemPatch!.scannedAt || nowIso,
+          scannedBy: args.redeemPatch!.scannedBy || actor.email || 'staff',
+          redeemedAt: args.redeemPatch!.scannedAt || nowIso,
+          redeemedBy: args.redeemPatch!.scannedBy || actor.email || 'staff',
+          ...(args.redeemPatch!.redeemLocation
+            ? { redeemLocation: args.redeemPatch!.redeemLocation }
+            : {}),
+        };
+      }
+      return e;
+    });
+    if (!patched && Array.isArray(args.bandPatch?.entitlements)) {
+      nextEntitlements = args.bandPatch!.entitlements;
+    }
+  } else if (Array.isArray(args.bandPatch?.entitlements)) {
+    nextEntitlements = args.bandPatch!.entitlements;
+  } else if (Array.isArray(args.appendEntitlements) && args.appendEntitlements.length > 0) {
+    nextEntitlements = [...existingEnts, ...args.appendEntitlements];
+  } else {
+    nextEntitlements = existingEnts;
+  }
 
   const existingHistory = Array.isArray(band.bandHistory) ? band.bandHistory : [];
   const nextHistory = args.prependHistory
@@ -2048,6 +2087,19 @@ export async function d1PosAtomicCommit(
   ) {
     existingRedeemedIds.push(args.redeemedEntitlementId);
   }
+  const redeemedIdSet = new Set(existingRedeemedIds.map((id) => String(id || '')));
+
+  const allEntsRedeemed =
+    args.mode === 'redeem'
+      ? nextEntitlements.length > 0 &&
+        nextEntitlements.every(
+          (e: any) =>
+            !e?.active ||
+            e?.status === 'inactive' ||
+            e?.status === 'redeemed' ||
+            redeemedIdSet.has(String(e?.id || ''))
+        )
+      : args.bandPatch?.redeemed;
 
   const nextBand: Record<string, any> = {
     ...band,
@@ -2060,6 +2112,7 @@ export async function d1PosAtomicCommit(
     bandHistory: nextHistory,
     purchases: nextPurchases,
     ...(args.redeemedEntitlementId ? { redeemedEntitlements: existingRedeemedIds } : {}),
+    ...(args.mode === 'redeem' ? { hasAnyRedemption: true, redeemed: Boolean(allEntsRedeemed) } : {}),
     updatedAt: nowIso,
   };
 
@@ -2109,6 +2162,95 @@ export async function d1PosAtomicCommit(
 
   const statements: D1LikePreparedStatement[] = [makeStmt('rfid_wristbands', bandDocId, nextBand)];
   const writtenCollections = new Set<string>(['rfid_wristbands']);
+
+  // Atomically recompute and update the linked pos_orders document from the fresh band entitlements
+  if (args.posOrderRedeemSync?.posOrderId || args.posOrderRedeemSync?.posOrderRef) {
+    let targetOrderId = String(args.posOrderRedeemSync.posOrderId || '').trim();
+    let targetOrder: Record<string, any> | null = targetOrderId
+      ? await rawGetDocument(db, 'pos_orders', targetOrderId)
+      : null;
+
+    if (!targetOrder && args.posOrderRedeemSync.posOrderRef) {
+      const refUpper = String(args.posOrderRedeemSync.posOrderRef).trim().toUpperCase();
+      const recentOrders = await rawListCollection(db, { collection: 'pos_orders', limit: 600 });
+      const found = recentOrders.find(
+        (o: any) => String(o?.orderRef || o?.refCode || '').trim().toUpperCase() === refUpper
+      );
+      if (found) {
+        targetOrder = found;
+        targetOrderId = String(found.id || '');
+      }
+    }
+
+    if (targetOrder && targetOrderId) {
+      const orderRefUpper = String(targetOrder.orderRef || targetOrder.refCode || '').trim().toUpperCase();
+      const entIdSet = new Set<string>(
+        Array.isArray(targetOrder.entitlementIds)
+          ? targetOrder.entitlementIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+          : []
+      );
+      const matchingEnts = nextEntitlements.filter((e: any) => {
+        if (!e) return false;
+        const eid = String(e.id || '').trim();
+        if (eid && entIdSet.has(eid)) return true;
+        if (targetOrderId && String(e.posOrderId || '').trim() === targetOrderId) return true;
+        if (orderRefUpper && String(e.posOrderRef || '').trim().toUpperCase() === orderRefUpper) return true;
+        return false;
+      });
+
+      const isEntDone = (e: any) =>
+        e?.active === false ||
+        String(e?.status || '').toLowerCase() === 'inactive' ||
+        String(e?.status || '').toLowerCase() === 'redeemed' ||
+        redeemedIdSet.has(String(e?.id || ''));
+
+      const totalUnits = Math.max(
+        1,
+        Number(targetOrder.totalUnits || targetOrder.totalItems || matchingEnts.length || 1)
+      );
+      const totalAmt = Math.max(0, Number(targetOrder.totalAmount || 0));
+      const totalComm = Math.max(0, Number(targetOrder.totalCommissionIDR || 0));
+      const redeemedEnts = matchingEnts.filter(isEntDone);
+      const nextRedeemed = Math.min(totalUnits, redeemedEnts.length);
+      const sumRev = redeemedEnts.reduce(
+        (s: number, e: any) => s + Math.max(0, Math.round(Number(e?.allocatedRevenue || 0))),
+        0
+      );
+      const sumComm = redeemedEnts.reduce(
+        (s: number, e: any) => s + Math.max(0, Math.round(Number(e?.allocatedCommissionIDR || 0))),
+        0
+      );
+      const allDone = nextRedeemed >= totalUnits;
+      const nextRecognizedRev = allDone
+        ? totalAmt
+        : Math.min(totalAmt, sumRev > 0 ? sumRev : Math.round((totalAmt * nextRedeemed) / totalUnits));
+      const nextRecognizedComm = allDone
+        ? totalComm
+        : Math.min(totalComm, sumComm);
+
+      const updatedOrder = {
+        ...targetOrder,
+        redeemedUnits: nextRedeemed,
+        recognizedRevenueIDR: nextRecognizedRev,
+        revenueStatus: allDone ? 'redeemed' : nextRedeemed > 0 ? 'partial_redeemed' : 'unearned',
+        status: allDone ? 'completed' : nextRedeemed > 0 ? 'partial_redeemed' : 'pending_redeem',
+        recognizedCommissionIDR: nextRecognizedComm,
+        commissionStatus:
+          totalComm <= 0
+            ? 'none'
+            : allDone
+            ? 'payable'
+            : nextRedeemed > 0
+            ? 'partial_payable'
+            : 'pending_redeem',
+        lastRedeemedAt: args.posOrderRedeemSync.lastRedeemedAt || nowIso,
+        lastRedeemedBy: args.posOrderRedeemSync.lastRedeemedBy || actor.email || 'staff',
+        updatedAt: nowIso,
+      };
+      statements.push(makeStmt('pos_orders', targetOrderId, updatedOrder));
+      writtenCollections.add('pos_orders');
+    }
+  }
 
   if (Array.isArray(args.extraWrites)) {
     for (const w of args.extraWrites.slice(0, 20)) {

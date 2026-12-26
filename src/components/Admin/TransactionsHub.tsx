@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   ReceiptText,
+  RefreshCw,
   Search,
   ShoppingCart,
   Wallet,
@@ -17,6 +18,10 @@ import {
 import { db } from '../../lib/firebase';
 import { Booking, UserProfile } from '../../types';
 import { NormalizedRole } from '../../lib/rbac';
+import {
+  computePosOrderRedeemSnapshot,
+  reconcilePosOrderFromBand,
+} from '../../lib/posAddonEngine';
 
 type TxKind = 'booking' | 'pos' | 'topup' | 'refund';
 type TypeFilter = 'all' | TxKind;
@@ -60,11 +65,16 @@ interface UnifiedTransaction {
   paxLabel?: string;
   bundledInclusions?: string[];
   // POS-specific details
+  posOrderObj?: any;
+  linkedBandObj?: any;
   posItems?: PosOrderLineItem[];
   totalUnits?: number;
   redeemedUnits?: number;
   recognizedRevenueIdr?: number;
   pendingRevenueIdr?: number;
+  syncMismatch?: boolean;
+  storedRedeemedUnits?: number;
+  storedStatusLabel?: string;
   // Top-up / Refund details
   receiptNote?: string;
 }
@@ -178,10 +188,13 @@ export default function TransactionsHub({
   const isAgent = effectiveRole === 'agent';
 
   const [posOrdersRaw, setPosOrdersRaw] = useState<any[]>([]);
+  const [wristbandsRaw, setWristbandsRaw] = useState<any[]>([]);
   const [topUpsRaw, setTopUpsRaw] = useState<any[]>([]);
   const [refundsRaw, setRefundsRaw] = useState<any[]>([]);
   const [loadingPos, setLoadingPos] = useState(true);
   const [loadingTopUps, setLoadingTopUps] = useState(!isAgent);
+  const [syncingKey, setSyncingKey] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [datePreset, setDatePreset] = useState<DatePreset>('all');
@@ -207,6 +220,23 @@ export default function TransactionsHub({
     );
     return () => unsub();
   }, []);
+
+  // Subscribe to Wristbands so Transactions can live-reconcile POS Add-On redemptions
+  useEffect(() => {
+    if (isAgent) {
+      setWristbandsRaw([]);
+      return;
+    }
+    const q = query(collection(db, 'rfid_wristbands'), limit(500));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setWristbandsRaw(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [isAgent]);
 
   // Subscribe to NFC Top-Up Deposits & Band Return Refunds (hidden for Agent role)
   useEffect(() => {
@@ -315,6 +345,14 @@ export default function TransactionsHub({
     const agentUid = currentUserProfile?.uid;
     const agentEmail = (currentUserProfile?.email || '').toLowerCase();
 
+    const bandsById = new Map<string, any>();
+    const bandsByCode = new Map<string, any>();
+    for (const wb of wristbandsRaw) {
+      if (wb?.id) bandsById.set(String(wb.id), wb);
+      if (wb?.bandCode) bandsByCode.set(String(wb.bandCode).trim().toUpperCase(), wb);
+      if (wb?.bandBookingId) bandsByCode.set(String(wb.bandBookingId).trim().toUpperCase(), wb);
+    }
+
     for (const o of posOrdersRaw) {
       if (isAgent) {
         const matchesAgent =
@@ -336,23 +374,47 @@ export default function TransactionsHub({
           }))
         : [];
 
-      const totalUnits = Number(o.totalUnits || o.totalItems || items.reduce((s, i) => s + i.qty, 0));
-      const redeemedUnits = Number(o.redeemedUnits || 0);
+      const storedTotalUnits = Number(o.totalUnits || o.totalItems || items.reduce((s, i) => s + i.qty, 0));
+      const storedRedeemedUnits = Number(o.redeemedUnits || 0);
       const isCancelled = String(o.status || '').toLowerCase() === 'cancelled' || String(o.status || '').toLowerCase() === 'void';
-      const revStatusRaw = String(o.revenueStatus || '').toLowerCase();
+      const totalOrderAmount = Number(o.totalAmount || 0);
+
+      // Reconcile against live wristband entitlements so missed/unsynced add-on redeems are immediately visible
+      const linkedBand =
+        (o.bandDocId ? bandsById.get(String(o.bandDocId)) : null) ||
+        (o.bandCode ? bandsByCode.get(String(o.bandCode).trim().toUpperCase()) : null) ||
+        (o.bandBookingId ? bandsByCode.get(String(o.bandBookingId).trim().toUpperCase()) : null) ||
+        null;
+      const liveSnapshot = !isCancelled ? computePosOrderRedeemSnapshot(o, linkedBand) : null;
+
+      const totalUnits = liveSnapshot ? liveSnapshot.totalUnits : storedTotalUnits;
+      const redeemedUnits = liveSnapshot ? liveSnapshot.redeemedUnits : storedRedeemedUnits;
+      const revStatusRaw = liveSnapshot
+        ? liveSnapshot.revenueStatus
+        : String(o.revenueStatus || '').toLowerCase();
       const isFullyRedeemed =
         revStatusRaw === 'earned' ||
         revStatusRaw === 'redeemed' ||
-        String(o.status || '').toLowerCase() === 'completed' ||
+        (!liveSnapshot && String(o.status || '').toLowerCase() === 'completed') ||
         (totalUnits > 0 && redeemedUnits >= totalUnits);
 
-      const totalOrderAmount = Number(o.totalAmount || 0);
+      const storedRecognized = Number(o.recognizedRevenueIDR || 0);
       const recognizedRev = isCancelled
         ? 0
+        : liveSnapshot
+        ? liveSnapshot.recognizedRevenueIDR
         : isFullyRedeemed
         ? totalOrderAmount
-        : Math.min(totalOrderAmount, Math.max(0, Number(o.recognizedRevenueIDR || 0)));
+        : Math.min(totalOrderAmount, Math.max(0, storedRecognized));
       const pendingRev = isCancelled ? 0 : Math.max(0, totalOrderAmount - recognizedRev);
+
+      const syncMismatch = Boolean(
+        liveSnapshot &&
+          !isCancelled &&
+          (liveSnapshot.redeemedUnits !== storedRedeemedUnits ||
+            liveSnapshot.recognizedRevenueIDR !== storedRecognized ||
+            liveSnapshot.revenueStatus !== String(o.revenueStatus || ''))
+      );
 
       let statusLabel = 'Unredeemed';
       let statusTone: UnifiedTransaction['statusTone'] = 'warning';
@@ -395,11 +457,16 @@ export default function TransactionsHub({
         displayDateTime: display,
         operatorOrAgent: o.agentName || o.cashierEmail || undefined,
         stationLabel: o.stationLabel || 'Point of Sales',
+        posOrderObj: o,
+        linkedBandObj: linkedBand,
         posItems: items,
         totalUnits,
         redeemedUnits: isFullyRedeemed && totalUnits > 0 ? totalUnits : redeemedUnits,
         recognizedRevenueIdr: recognizedRev,
         pendingRevenueIdr: pendingRev,
+        syncMismatch,
+        storedRedeemedUnits,
+        storedStatusLabel: String(o.revenueStatus || o.status || 'unearned'),
       });
     }
 
@@ -493,7 +560,76 @@ export default function TransactionsHub({
     }
 
     return unified.sort((a, b) => b.timestampMs - a.timestampMs);
-  }, [bookings, posOrdersRaw, topUpsRaw, refundsRaw, isAgent, currentUserProfile?.uid, currentUserProfile?.email]);
+  }, [bookings, posOrdersRaw, wristbandsRaw, topUpsRaw, refundsRaw, isAgent, currentUserProfile?.uid, currentUserProfile?.email]);
+
+  const outOfSyncPosTxs = useMemo(
+    () => allTransactions.filter((tx) => tx.kind === 'pos' && tx.syncMismatch),
+    [allTransactions]
+  );
+
+  const handleSyncPosRedeem = async (tx: UnifiedTransaction) => {
+    if (!tx.posOrderObj || syncingKey) return;
+    setSyncingKey(tx.id);
+    setSyncNotice(null);
+    try {
+      const res = await reconcilePosOrderFromBand({
+        posOrderId: tx.sourceId,
+        posOrderRef: tx.reference,
+        bandDocId: tx.posOrderObj.bandDocId || tx.linkedBandObj?.id,
+        bandSnapshot: tx.linkedBandObj || undefined,
+        orderSnapshot: tx.posOrderObj,
+        staffEmail: currentUserProfile?.email || 'admin-sync',
+        alsoPostMissingRevenueJournals: true,
+      });
+      if (res.snapshot) {
+        setSyncNotice(
+          `Synced ${tx.reference}: ${res.snapshot.redeemedUnits}/${res.snapshot.totalUnits} redeemed (${formatIDR(
+            res.snapshot.recognizedRevenueIDR
+          )} earned).`
+        );
+        if (selectedTx?.id === tx.id) {
+          setSelectedTx({
+            ...selectedTx,
+            syncMismatch: false,
+            storedRedeemedUnits: res.snapshot.redeemedUnits,
+            redeemedUnits: res.snapshot.redeemedUnits,
+            recognizedRevenueIdr: res.snapshot.recognizedRevenueIDR,
+            pendingRevenueIdr: res.snapshot.pendingRevenueIDR,
+          });
+        }
+      }
+    } catch (err: any) {
+      setSyncNotice(`Sync failed for ${tx.reference}: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setSyncingKey(null);
+    }
+  };
+
+  const handleSyncAllMismatched = async () => {
+    if (outOfSyncPosTxs.length === 0 || syncingKey) return;
+    setSyncingKey('__all__');
+    setSyncNotice(null);
+    let syncedCount = 0;
+    try {
+      for (const tx of outOfSyncPosTxs) {
+        const res = await reconcilePosOrderFromBand({
+          posOrderId: tx.sourceId,
+          posOrderRef: tx.reference,
+          bandDocId: tx.posOrderObj?.bandDocId || tx.linkedBandObj?.id,
+          bandSnapshot: tx.linkedBandObj || undefined,
+          orderSnapshot: tx.posOrderObj,
+          staffEmail: currentUserProfile?.email || 'admin-sync',
+          alsoPostMissingRevenueJournals: true,
+        });
+        if (res.updated || res.snapshot) syncedCount += 1;
+      }
+      setSyncNotice(`Synced ${syncedCount} add-on order${syncedCount === 1 ? '' : 's'} with wristband redemptions.`);
+    } catch (err: any) {
+      setSyncNotice(`Sync interrupted: ${err?.message || 'Try again.'}`);
+    } finally {
+      setSyncingKey(null);
+    }
+  };
 
   // Apply date preset + search + status filters first (so KPI cards reflect date/search period)
   const periodFiltered = useMemo(() => {
@@ -717,7 +853,18 @@ export default function TransactionsHub({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {!isAgent && outOfSyncPosTxs.length > 0 && (
+            <button
+              type="button"
+              onClick={handleSyncAllMismatched}
+              disabled={Boolean(syncingKey)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncingKey === '__all__' ? 'animate-spin' : ''}`} />
+              Sync {outOfSyncPosTxs.length} Out-of-Sync
+            </button>
+          )}
           {canAccessPos && onNavigateMenu && (
             <button
               type="button"
@@ -739,6 +886,20 @@ export default function TransactionsHub({
           </button>
         </div>
       </div>
+
+      {syncNotice && (
+        <div className="px-4 py-2.5 rounded-xl border border-teal-200 bg-teal-50 text-xs font-medium text-teal-900 flex items-center justify-between gap-2">
+          <span>{syncNotice}</span>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="text-teal-700 hover:text-teal-900 cursor-pointer"
+            aria-label="Dismiss sync notice"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* KPI Summary Strip — Strict Separation Between Earned Revenue, Pending Redeem, and Point Deposits */}
       <div className={`grid grid-cols-1 sm:grid-cols-2 ${isAgent ? 'xl:grid-cols-3' : 'xl:grid-cols-4'} gap-4`}>
@@ -1187,6 +1348,27 @@ export default function TransactionsHub({
                   )}
                 </div>
               </div>
+
+              {selectedTx.kind === 'pos' && selectedTx.syncMismatch && !isAgent && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3">
+                  <div className="text-xs text-amber-900">
+                    <div className="font-semibold">Wristband redemption out of sync</div>
+                    <div className="mt-0.5 text-amber-800 tabular-nums">
+                      Order record shows {selectedTx.storedRedeemedUnits || 0} redeemed, but
+                      wristband shows {selectedTx.redeemedUnits || 0} of {selectedTx.totalUnits || 1}.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSyncPosRedeem(selectedTx)}
+                    disabled={Boolean(syncingKey)}
+                    className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingKey === selectedTx.id ? 'animate-spin' : ''}`} />
+                    Sync
+                  </button>
+                </div>
+              )}
 
               {/* Key Metadata Grid */}
               <div className="grid grid-cols-2 gap-4 text-sm">

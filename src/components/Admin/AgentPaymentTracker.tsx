@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
@@ -397,6 +399,32 @@ export default function AgentPaymentTracker({
     () => submissions.filter((s) => s.status === 'pending'),
     [submissions]
   );
+
+  // Detect non-rejected submissions that target the exact same invoice/booking more than once
+  const duplicateInvoiceSubIds = useMemo(() => {
+    const counts = new Map<string, number>();
+    const activeSubs = submissions.filter((s) => s.status !== 'rejected');
+    for (const s of activeSubs) {
+      const keys = new Set<string>([
+        ...s.bookingIds.map((id) => `b:${id}`),
+        ...s.invoiceNumbers.map((inv) => `i:${inv.toUpperCase()}`),
+      ]);
+      keys.forEach((k) => counts.set(k, (counts.get(k) || 0) + 1));
+    }
+    const dups = new Set<string>();
+    for (const s of activeSubs) {
+      const keys = [
+        ...s.bookingIds.map((id) => `b:${id}`),
+        ...s.invoiceNumbers.map((inv) => `i:${inv.toUpperCase()}`),
+      ];
+      if (keys.some((k) => (counts.get(k) || 0) > 1)) {
+        dups.add(s.id);
+      }
+    }
+    return dups;
+  }, [submissions]);
+
+  const verifyingSubRef = useRef<string | null>(null);
 
   // Auto-open Submitted Payments tab on first load if there are pending verifications
   useEffect(() => {
@@ -861,10 +889,40 @@ export default function AgentPaymentTracker({
       showToast('error', 'Only Accounting, Manager, or Super Admin can verify agent payments.');
       return;
     }
+    if (verifyingSubRef.current === sub.id || submissionBusyId === sub.id) {
+      return;
+    }
+    verifyingSubRef.current = sub.id;
     setSubmissionBusyId(sub.id);
+    let claimed = false;
+
     try {
+      const subRef = doc(db, 'agent_payment_submissions', sub.id);
+
+      // Atomically claim this submission so double-clicks or concurrent reviewers cannot verify twice
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(subRef);
+        if (!snap.exists()) throw new Error('Payment submission no longer exists.');
+        const currentStatus = String(snap.data()?.status || '').toLowerCase();
+        if (currentStatus === 'verified') {
+          throw new Error(`Submission ${sub.referenceCode} has already been verified.`);
+        }
+        if (currentStatus === 'rejected') {
+          throw new Error(`Submission ${sub.referenceCode} has already been rejected.`);
+        }
+        if (currentStatus === 'verifying') {
+          throw new Error(`Submission ${sub.referenceCode} is currently being verified.`);
+        }
+        tx.update(subRef, {
+          status: 'verifying',
+          updatedAt: serverTimestamp(),
+        });
+      });
+      claimed = true;
+
       let remaining = sub.amountIDR;
       let recordedCount = 0;
+      let skippedAlreadyPaidCount = 0;
 
       // Resolve linked bookings by ID or by matching invoiceNumbers
       const targetBookings: Booking[] = [];
@@ -886,10 +944,19 @@ export default function AgentPaymentTracker({
 
       for (const b of targetBookings) {
         if (remaining <= 0) break;
-        const { balanceDue } = resolveInvoiceAmounts(b);
-        const applyAmt = balanceDue > 0 ? Math.min(remaining, balanceDue) : remaining;
+        // Always read the fresh Firestore booking doc so already-paid invoices are NEVER charged twice
+        const freshSnap = await getDoc(doc(db, 'bookings', b.id));
+        const freshBooking: Booking = freshSnap.exists()
+          ? ({ id: freshSnap.id, ...(freshSnap.data() as Omit<Booking, 'id'>) } as Booking)
+          : b;
+        const { balanceDue } = resolveInvoiceAmounts(freshBooking);
+        if (freshBooking.paymentStatus === 'paid' || balanceDue <= 0) {
+          skippedAlreadyPaidCount += 1;
+          continue;
+        }
+        const applyAmt = Math.min(remaining, balanceDue);
         if (applyAmt <= 0) continue;
-        await recordBookingInvoicePayment(b, {
+        await recordBookingInvoicePayment(freshBooking, {
           amountIDR: applyAmt,
           paymentMethod: sub.paymentMethod || 'Bank Transfer',
           reference: sub.transferReference || sub.referenceCode,
@@ -898,7 +965,24 @@ export default function AgentPaymentTracker({
         recordedCount += 1;
       }
 
-      await updateDoc(doc(db, 'agent_payment_submissions', sub.id), {
+      // If every linked invoice was already paid, block double-recording and mark duplicate rejected
+      if (targetBookings.length > 0 && recordedCount === 0 && skippedAlreadyPaidCount > 0) {
+        await updateDoc(subRef, {
+          status: 'rejected',
+          rejectedAt: new Date().toISOString(),
+          rejectedBy: currentUserProfile?.email || 'accounting',
+          rejectionReason: 'Duplicate payment — linked invoice is already fully paid.',
+          duplicateBlocked: true,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(
+          'error',
+          `Blocked duplicate ${sub.referenceCode}: invoice is already fully paid. No second receipt was issued.`
+        );
+        return;
+      }
+
+      await updateDoc(subRef, {
         status: 'verified',
         verifiedAt: new Date().toISOString(),
         verifiedBy: currentUserProfile?.email || 'accounting',
@@ -909,12 +993,26 @@ export default function AgentPaymentTracker({
       showToast(
         'success',
         recordedCount > 0
-          ? `Verified ${sub.referenceCode} (${formatIdr(sub.amountIDR)}) & issued receipt for ${recordedCount} invoice${recordedCount === 1 ? '' : 's'}.`
+          ? `Verified ${sub.referenceCode} (${formatIdr(sub.amountIDR)}) & issued receipt for ${recordedCount} invoice${recordedCount === 1 ? '' : 's'}${
+              skippedAlreadyPaidCount > 0 ? ` (${skippedAlreadyPaidCount} already-paid skipped)` : ''
+            }.`
           : `Marked ${sub.referenceCode} as verified.`
       );
     } catch (err: any) {
+      if (claimed) {
+        // Restore pending state on transient failure so it is never stuck in 'verifying'
+        try {
+          await updateDoc(doc(db, 'agent_payment_submissions', sub.id), {
+            status: 'pending_verification',
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Best-effort restore
+        }
+      }
       showToast('error', err?.message || 'Failed to verify submitted payment.');
     } finally {
+      verifyingSubRef.current = null;
       setSubmissionBusyId(null);
     }
   };
@@ -1558,22 +1656,29 @@ export default function AgentPaymentTracker({
                     </div>
 
                     <div className="md:col-span-2 space-y-1">
-                      <span
-                        className={cn(
-                          'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold',
-                          sub.status === 'verified'
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-bold',
+                            sub.status === 'verified'
+                              ? 'bg-[#E6F7F4] border-[#A8E4DA] text-[#008C76]'
+                              : sub.status === 'rejected'
+                              ? 'bg-red-50 border-red-200 text-red-700'
+                              : 'bg-[#EFECE6] border-[#DDDAD1] text-[#181816]'
+                          )}
+                        >
+                          {sub.status === 'verified'
+                            ? 'Verified'
                             : sub.status === 'rejected'
-                            ? 'bg-red-50 border-red-200 text-red-700'
-                            : 'bg-amber-50 border-amber-200 text-amber-800'
+                            ? 'Rejected'
+                            : 'Pending Verification'}
+                        </span>
+                        {duplicateInvoiceSubIds.has(sub.id) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-extrabold">
+                            Duplicate invoice
+                          </span>
                         )}
-                      >
-                        {sub.status === 'verified'
-                          ? 'Verified'
-                          : sub.status === 'rejected'
-                          ? 'Rejected'
-                          : 'Pending Verification'}
-                      </span>
+                      </div>
                       {sub.status === 'rejected' && sub.rejectionReason && (
                         <p className="text-[11px] text-red-600 truncate" title={sub.rejectionReason}>
                           {sub.rejectionReason}

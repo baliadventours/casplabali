@@ -135,6 +135,8 @@ interface EnrichedExecutiveBooking {
   redeemedIDR: number;
   commissionTotal: number;
   pax: number;
+  bandsTotal: number;
+  bandsRedeemed: number;
   channel: CustomerChannelType;
   normalizedSource: string;
 }
@@ -272,6 +274,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
   onOpenCheckoutPicker,
 }) => {
   const [period, setPeriod] = useState<ExecutivePeriod>('month');
+  const [advScope, setAdvScope] = useState<'selected' | 'all'>('selected');
   const [graphRange, setGraphRange] = useState<GraphRange>('month');
   const [topListScope, setTopListScope] = useState<'selected' | 'all'>('selected');
   const [activityTab, setActivityTab] = useState<'recent' | 'today'>('recent');
@@ -564,6 +567,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
       const slots = buildGuestWristbandSlots(b, wristbands);
       let redeemedIDR = 0;
       let commissionIDR = 0;
+      let bandsRedeemed = 0;
       for (const slot of slots) {
         const share = calculateBandRevenueShare(b, {
           slotIndex: slot.slotIndex,
@@ -575,6 +579,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         if (rec.isRecognized) {
           redeemedIDR += share.bandGrossIDR;
           commissionIDR += share.bandCommission;
+          bandsRedeemed += 1;
         }
       }
 
@@ -602,6 +607,8 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
         redeemedIDR,
         commissionTotal,
         pax,
+        bandsTotal: slots.length,
+        bandsRedeemed,
         channel,
         normalizedSource,
       };
@@ -980,8 +987,153 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
     const staffCount = users.filter((u) => !['customer', 'agent'].includes(u.role)).length;
     const publishedToursCount = tours.filter((t) => t.status === 'published').length;
 
+    // Advanced Business Summary metrics (scoped to Selected Period or All Time)
+    const advItems =
+      advScope === 'all'
+        ? enriched
+        : enriched.filter((it) => isInPeriod(it.serviceYmd, period));
+    const sumAllDays = (map: Record<string, number>) =>
+      Object.values(map).reduce((acc, v) => acc + v, 0);
+
+    const advBookingsCount = advItems.length;
+    const advGuestsCount = advItems.reduce((s, it) => s + it.pax, 0);
+    const advBookingRevenueIDR = advItems.reduce((s, it) => s + it.grossIDR, 0);
+    const advRedeemedValueIDR = advItems.reduce((s, it) => s + it.redeemedIDR, 0);
+    const advDeferredValueIDR = Math.max(0, advBookingRevenueIDR - advRedeemedValueIDR);
+    const advBandsTotal = advItems.reduce((s, it) => s + it.bandsTotal, 0);
+    const advBandsRedeemed = advItems.reduce((s, it) => s + it.bandsRedeemed, 0);
+    const advRedeemedPct =
+      advBookingRevenueIDR > 0
+        ? Math.round((advRedeemedValueIDR / advBookingRevenueIDR) * 100)
+        : 0;
+
+    let advPaidIDR = 0;
+    let advUnpaidIDR = 0;
+    let advPaidCount = 0;
+    let advUnpaidCount = 0;
+    let advCommissionTotalIDR = 0;
+    let advAgentBookingsCount = 0;
+
+    const advChannelTotals: Record<
+      CustomerChannelType,
+      { bookings: number; guests: number; revenueIDR: number; redeemedIDR: number }
+    > = {
+      website: { bookings: 0, guests: 0, revenueIDR: 0, redeemedIDR: 0 },
+      ota: { bookings: 0, guests: 0, revenueIDR: 0, redeemedIDR: 0 },
+      agent: { bookings: 0, guests: 0, revenueIDR: 0, redeemedIDR: 0 },
+      walkin: { bookings: 0, guests: 0, revenueIDR: 0, redeemedIDR: 0 },
+    };
+
+    for (const it of advItems) {
+      const ch = advChannelTotals[it.channel];
+      ch.bookings += 1;
+      ch.guests += it.pax;
+      ch.revenueIDR += it.grossIDR;
+      ch.redeemedIDR += it.redeemedIDR;
+
+      if (it.channel === 'agent' || it.commissionTotal > 0) {
+        advAgentBookingsCount += 1;
+      }
+      advCommissionTotalIDR += it.commissionTotal;
+
+      if (it.booking.paymentStatus === 'paid') {
+        advPaidIDR += it.grossIDR;
+        advPaidCount += 1;
+      } else if (it.booking.paymentStatus === 'partially_paid') {
+        const part = Math.min(it.grossIDR, Math.max(0, Number(it.booking.paidAmount || 0)));
+        advPaidIDR += part;
+        advUnpaidIDR += Math.max(0, it.grossIDR - part);
+        advUnpaidCount += 1;
+      } else {
+        advUnpaidIDR += it.grossIDR;
+        advUnpaidCount += 1;
+      }
+    }
+
+    const advPosRevenueIDR =
+      advScope === 'all'
+        ? Math.max(sumAllDays(ledgerFeed.dailyPosMap), todayPosIDR + todayAddOnIDR)
+        : period === 'today'
+          ? Math.max(sumDayMap(ledgerFeed.dailyPosMap, 'today'), todayPosIDR + todayAddOnIDR)
+          : sumDayMap(ledgerFeed.dailyPosMap, period);
+
+    const advTopUpIDR =
+      advScope === 'all'
+        ? Math.max(sumAllDays(ledgerFeed.dailyTopUpMap), todayTopUpIDR)
+        : period === 'today'
+          ? Math.max(sumDayMap(ledgerFeed.dailyTopUpMap, 'today'), todayTopUpIDR)
+          : sumDayMap(ledgerFeed.dailyTopUpMap, period);
+
+    const advExpensesIDR =
+      advScope === 'all'
+        ? sumAllDays(ledgerFeed.dailyExpensesMap)
+        : sumDayMap(ledgerFeed.dailyExpensesMap, period);
+
+    const advTotalRevenueIDR = advBookingRevenueIDR + advPosRevenueIDR;
+    const advNetProfitIDR = advTotalRevenueIDR - advExpensesIDR;
+    const advMarginPct =
+      advTotalRevenueIDR > 0 ? (advNetProfitIDR / advTotalRevenueIDR) * 100 : null;
+    const advAovIDR = advBookingsCount > 0 ? advBookingRevenueIDR / advBookingsCount : 0;
+    const advCollectionPct =
+      advBookingRevenueIDR > 0 ? Math.round((advPaidIDR / advBookingRevenueIDR) * 100) : 0;
+
+    const advChannels = (['website', 'ota', 'agent', 'walkin'] as CustomerChannelType[]).map(
+      (channel) => {
+        const row = advChannelTotals[channel];
+        const sharePct =
+          advBookingRevenueIDR > 0 ? (row.revenueIDR / advBookingRevenueIDR) * 100 : 0;
+        return {
+          channel,
+          ...CHANNEL_META[channel],
+          ...row,
+          sharePct,
+        };
+      }
+    );
+
+    const todayCard = summaryCards.find((c) => c.id === 'today');
+    const yesterdayCard = summaryCards.find((c) => c.id === 'yesterday');
+    const todayDeltaPct =
+      yesterdayCard && yesterdayCard.revenueIDR > 0
+        ? Math.round(
+            (((todayCard?.revenueIDR || 0) - yesterdayCard.revenueIDR) /
+              yesterdayCard.revenueIDR) *
+              100
+          )
+        : (todayCard?.revenueIDR || 0) > 0
+          ? 100
+          : 0;
+
+    const advSummary = {
+      bookingsCount: advBookingsCount,
+      guestsCount: advGuestsCount,
+      totalRevenueIDR: advTotalRevenueIDR,
+      bookingRevenueIDR: advBookingRevenueIDR,
+      posRevenueIDR: advPosRevenueIDR,
+      topUpIDR: advTopUpIDR,
+      expensesIDR: advExpensesIDR,
+      netProfitIDR: advNetProfitIDR,
+      marginPct: advMarginPct,
+      aovIDR: advAovIDR,
+      redeemedValueIDR: advRedeemedValueIDR,
+      deferredValueIDR: advDeferredValueIDR,
+      redeemedPct: advRedeemedPct,
+      bandsTotal: advBandsTotal,
+      bandsRedeemed: advBandsRedeemed,
+      paidIDR: advPaidIDR,
+      unpaidIDR: advUnpaidIDR,
+      paidCount: advPaidCount,
+      unpaidCount: advUnpaidCount,
+      collectionPct: advCollectionPct,
+      commissionTotalIDR: advCommissionTotalIDR,
+      agentBookingsCount: advAgentBookingsCount,
+      todayDeltaPct,
+      channels: advChannels,
+    };
+
     return {
       summaryCards,
+      advSummary,
       graphSeries,
       graphTotals,
       graphMarginPct,
@@ -1011,6 +1163,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
     userNameById,
     ledgerFeed,
     period,
+    advScope,
     graphRange,
     topListScope,
     todayYmd,
@@ -1022,6 +1175,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
     lastMonthPrefix,
     tomorrowYmd,
     todayPosIDR,
+    todayTopUpIDR,
     todayAddOnIDR,
     now,
   ]);
@@ -1179,7 +1333,7 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
           {analytics.summaryCards.map((card) => {
             const isSelected = period === card.id;
             const redeemedPct =
@@ -1190,6 +1344,8 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
               setPeriod(card.id);
               setTopListScope('selected');
             };
+            const shortLabel =
+              card.id === 'today' ? 'Today' : card.label;
             return (
               <div
                 key={card.id}
@@ -1203,25 +1359,26 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                   }
                 }}
                 className={cn(
-                  'text-left bg-white rounded-2xl p-5 flex flex-col justify-between transition-all cursor-pointer border focus-visible:outline-2 focus-visible:outline-[#0F766E]',
+                  'text-left bg-white rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between transition-all cursor-pointer border focus-visible:outline-2 focus-visible:outline-[#0F766E] min-w-0',
                   isSelected
                     ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20 shadow-xs'
                     : 'border-slate-200 hover:border-slate-300'
                 )}
               >
-                <div className="w-full space-y-3.5">
+                <div className="w-full space-y-2.5 sm:space-y-3.5 min-w-0">
                   {/* Card Header */}
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-1.5">
                     <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-950 truncate">
-                        {card.label}
+                      <div className="text-xs sm:text-sm font-bold text-slate-950 truncate">
+                        <span className="sm:hidden">{shortLabel}</span>
+                        <span className="hidden sm:inline">{card.label}</span>
                       </div>
-                      <div className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
+                      <div className="text-[10px] sm:text-[11px] font-medium text-slate-500 mt-0.5 truncate">
                         <span>{card.subtitle}</span>
                         {isSelected && (
                           <>
-                            <span className="mx-1 text-slate-300">·</span>
-                            <span className="font-bold text-[#0F766E]">Active</span>
+                            <span className="mx-1 text-slate-300 hidden sm:inline">·</span>
+                            <span className="font-bold text-[#0F766E] hidden sm:inline">Active</span>
                           </>
                         )}
                       </div>
@@ -1233,50 +1390,55 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                         selectCardPeriod();
                         setDetailPeriod(card.id);
                       }}
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-[#0F766E] text-slate-700 hover:text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                      aria-label={`Open ${card.label} details`}
+                      className="px-2 py-1 sm:px-2.5 rounded-lg bg-slate-100 hover:bg-[#0F766E] text-slate-700 hover:text-white text-[10px] sm:text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                     >
-                      <span>Details</span>
+                      <span className="hidden sm:inline">Details</span>
                       <ChevronRight className="h-3 w-3" />
                     </button>
                   </div>
 
                   {/* Primary Revenue Hero inside card */}
-                  <div className="pt-2 border-t border-slate-100">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      Revenue (Booking + POS)
+                  <div className="pt-2 border-t border-slate-100 min-w-0">
+                    <div className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
+                      Revenue
+                      <span className="hidden sm:inline"> (Booking + POS)</span>
                     </div>
-                    <div className="text-xl font-bold text-slate-950 tracking-tight mt-0.5 truncate">
+                    <div className="text-base sm:text-xl font-bold text-slate-950 tracking-tight mt-0.5 truncate">
                       {formatCompactMoney(card.revenueIDR, currency)}
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                      Booking {formatCompactMoney(card.bookingRevenueIDR, currency)}
+                    <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 truncate">
+                      Bkg {formatCompactMoney(card.bookingRevenueIDR, currency)}
                       {' · '}POS {formatCompactMoney(card.posRevenueIDR, currency)}
                     </div>
                   </div>
 
                   {/* Compact Metric Rows */}
-                  <div className="space-y-2 pt-2.5 border-t border-slate-100 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 font-medium">Booking</span>
-                      <span className="font-bold text-slate-950 whitespace-nowrap">
-                        {card.bookingsCount} / {card.guestsCount} guest{card.guestsCount === 1 ? '' : 's'}
+                  <div className="space-y-1.5 sm:space-y-2 pt-2 border-t border-slate-100 text-[11px] sm:text-xs">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-slate-500 font-medium truncate">Booking</span>
+                      <span className="font-bold text-slate-950 whitespace-nowrap shrink-0">
+                        {card.bookingsCount} / {card.guestsCount}
+                        <span className="hidden sm:inline"> pax</span>
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 font-medium">Booking Value</span>
-                      <span className="font-bold text-slate-950 whitespace-nowrap">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-slate-500 font-medium truncate">Redeemed</span>
+                      <span className="font-bold text-slate-950 whitespace-nowrap shrink-0">
                         <span className="text-emerald-700">
                           {formatCompactMoney(card.redeemedValueIDR, currency)}
                         </span>
-                        <span className="text-slate-400 font-medium"> / </span>
-                        <span>{formatCompactMoney(card.totalBookingValueIDR, currency)}</span>
+                        <span className="text-slate-400 font-medium hidden sm:inline"> / </span>
+                        <span className="hidden sm:inline">
+                          {formatCompactMoney(card.totalBookingValueIDR, currency)}
+                        </span>
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 font-medium">Expenses (Global)</span>
-                      <span className="font-bold text-rose-600 whitespace-nowrap">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-slate-500 font-medium truncate">Expenses</span>
+                      <span className="font-bold text-rose-600 whitespace-nowrap shrink-0">
                         {formatCompactMoney(card.expensesIDR, currency)}
                       </span>
                     </div>
@@ -1284,13 +1446,13 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
                 </div>
 
                 {/* Card Footer: Net Profit & Redeemed % */}
-                <div className="w-full mt-3.5 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-slate-500 font-medium">
-                    Net ({redeemedPct}% redeemed)
+                <div className="w-full mt-2.5 sm:mt-3.5 pt-2 sm:pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs">
+                  <span className="text-slate-500 font-medium truncate">
+                    Net ({redeemedPct}%)
                   </span>
                   <span
                     className={cn(
-                      'font-bold whitespace-nowrap',
+                      'font-bold whitespace-nowrap shrink-0',
                       card.netProfitIDR >= 0 ? 'text-emerald-700' : 'text-rose-600'
                     )}
                   >
@@ -1301,6 +1463,374 @@ export const SuperadminBusinessDashboard: React.FC<SuperadminBusinessDashboardPr
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* ==================== SECTION 1B: ADVANCED BUSINESS SUMMARY ==================== */}
+      <section className="space-y-3 sm:space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-slate-950 tracking-tight">
+              Advanced Business Summary
+            </h2>
+            <p className="text-xs text-slate-500">
+              Revenue realization, collections, channel mix &amp; cashflow ·{' '}
+              <span className="font-semibold text-slate-700">
+                {advScope === 'all' ? 'All Time' : selectedPeriodLabel}
+              </span>
+            </p>
+          </div>
+          <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setAdvScope('selected')}
+              className={cn(
+                'px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                advScope === 'selected'
+                  ? 'bg-white text-slate-950 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-950'
+              )}
+            >
+              {selectedPeriodLabel === currentMonthLabel ? 'Month' : selectedPeriodLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdvScope('all')}
+              className={cn(
+                'px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                advScope === 'all'
+                  ? 'bg-white text-slate-950 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-950'
+              )}
+            >
+              All Time
+            </button>
+          </div>
+        </div>
+
+        {/* 2x2 (mobile) / 4-col (desktop) Core Financial Signals */}
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
+          {/* KPI 1: Confirmed vs Pending Revenue */}
+          <button
+            type="button"
+            onClick={() => setDetailPeriod(period)}
+            className="text-left bg-white border border-slate-200 hover:border-[#0F766E]/60 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 transition-colors cursor-pointer min-w-0"
+          >
+            <div className="w-full">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 truncate">
+                  Confirmed Revenue
+                </span>
+                <span className="text-[10px] sm:text-[11px] font-bold text-[#0F766E] shrink-0">
+                  {analytics.advSummary.redeemedPct}%
+                </span>
+              </div>
+              <div className="text-base sm:text-xl font-bold text-slate-950 tracking-tight mt-1 truncate">
+                {formatCompactMoney(analytics.advSummary.redeemedValueIDR, currency)}
+              </div>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden mt-2">
+                <div
+                  className="h-full bg-[#0F766E] rounded-full transition-all"
+                  style={{ width: `${Math.min(100, Math.max(0, analytics.advSummary.redeemedPct))}%` }}
+                />
+              </div>
+            </div>
+            <div className="w-full flex items-center justify-between gap-1 text-[10px] sm:text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+              <span className="truncate">
+                Pending {formatCompactMoney(analytics.advSummary.deferredValueIDR, currency)}
+              </span>
+              <span className="font-semibold text-slate-700 shrink-0">
+                {analytics.advSummary.bandsRedeemed}/{analytics.advSummary.bandsTotal}
+              </span>
+            </div>
+          </button>
+
+          {/* KPI 2: Payment Collection */}
+          <button
+            type="button"
+            onClick={() => onNavigate('invoices')}
+            className="text-left bg-white border border-slate-200 hover:border-[#0F766E]/60 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 transition-colors cursor-pointer min-w-0"
+          >
+            <div className="w-full">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 truncate">
+                  Paid Collection
+                </span>
+                <span
+                  className={cn(
+                    'text-[10px] sm:text-[11px] font-bold shrink-0',
+                    analytics.advSummary.collectionPct >= 80
+                      ? 'text-emerald-700'
+                      : analytics.advSummary.unpaidCount > 0
+                        ? 'text-rose-600'
+                        : 'text-slate-500'
+                  )}
+                >
+                  {analytics.advSummary.collectionPct}%
+                </span>
+              </div>
+              <div className="text-base sm:text-xl font-bold text-emerald-700 tracking-tight mt-1 truncate">
+                {formatCompactMoney(analytics.advSummary.paidIDR, currency)}
+              </div>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden mt-2">
+                <div
+                  className="h-full bg-emerald-600 rounded-full transition-all"
+                  style={{ width: `${Math.min(100, Math.max(0, analytics.advSummary.collectionPct))}%` }}
+                />
+              </div>
+            </div>
+            <div className="w-full flex items-center justify-between gap-1 text-[10px] sm:text-[11px] pt-1 border-t border-slate-100">
+              <span
+                className={cn(
+                  'truncate font-medium',
+                  analytics.advSummary.unpaidIDR > 0 ? 'text-rose-600' : 'text-slate-500'
+                )}
+              >
+                Unpaid {formatCompactMoney(analytics.advSummary.unpaidIDR, currency)}
+              </span>
+              <span className="font-semibold text-slate-700 shrink-0">
+                {analytics.advSummary.unpaidCount} due
+              </span>
+            </div>
+          </button>
+
+          {/* KPI 3: Avg Order Value (AOV) */}
+          <button
+            type="button"
+            onClick={() => onNavigate('bookings')}
+            className="text-left bg-white border border-slate-200 hover:border-[#0F766E]/60 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 transition-colors cursor-pointer min-w-0"
+          >
+            <div className="w-full">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 truncate">
+                  Avg Order Value
+                </span>
+                <span
+                  className={cn(
+                    'text-[10px] sm:text-[11px] font-bold shrink-0',
+                    analytics.advSummary.todayDeltaPct >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                  )}
+                >
+                  {analytics.advSummary.todayDeltaPct >= 0 ? '↑' : '↓'}
+                  {Math.abs(analytics.advSummary.todayDeltaPct)}%
+                </span>
+              </div>
+              <div className="text-base sm:text-xl font-bold text-slate-950 tracking-tight mt-1 truncate">
+                {formatCompactMoney(analytics.advSummary.aovIDR, currency)}
+              </div>
+              <p className="text-[10px] sm:text-[11px] text-slate-500 mt-1 truncate">
+                {analytics.advSummary.bookingsCount} booking{analytics.advSummary.bookingsCount === 1 ? '' : 's'} · {analytics.advSummary.guestsCount} pax
+              </p>
+            </div>
+            <div className="w-full flex items-center justify-between gap-1 text-[10px] sm:text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+              <span className="truncate">Per pax</span>
+              <span className="font-semibold text-slate-700 shrink-0">
+                {formatCompactMoney(
+                  analytics.advSummary.guestsCount > 0
+                    ? analytics.advSummary.bookingRevenueIDR / analytics.advSummary.guestsCount
+                    : 0,
+                  currency
+                )}
+              </span>
+            </div>
+          </button>
+
+          {/* KPI 4: Agent Commission & Margin */}
+          <button
+            type="button"
+            onClick={() => onNavigate('payouts')}
+            className="text-left bg-white border border-slate-200 hover:border-[#0F766E]/60 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 transition-colors cursor-pointer min-w-0"
+          >
+            <div className="w-full">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 truncate">
+                  Agent Commission
+                </span>
+                <Wallet className="h-3.5 w-3.5 text-[#0F766E] shrink-0" />
+              </div>
+              <div className="text-base sm:text-xl font-bold text-slate-950 tracking-tight mt-1 truncate">
+                {formatCompactMoney(analytics.advSummary.commissionTotalIDR, currency)}
+              </div>
+              <p className="text-[10px] sm:text-[11px] text-slate-500 mt-1 truncate">
+                {analytics.advSummary.agentBookingsCount} partner booking{analytics.advSummary.agentBookingsCount === 1 ? '' : 's'}
+              </p>
+            </div>
+            <div className="w-full flex items-center justify-between gap-1 text-[10px] sm:text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+              <span className="truncate">Margin</span>
+              <span
+                className={cn(
+                  'font-bold shrink-0',
+                  analytics.advSummary.marginPct === null
+                    ? 'text-slate-400'
+                    : analytics.advSummary.marginPct >= 0
+                      ? 'text-emerald-700'
+                      : 'text-rose-600'
+                )}
+              >
+                {analytics.advSummary.marginPct !== null
+                  ? `${analytics.advSummary.marginPct.toFixed(1)}%`
+                  : '—'}
+              </span>
+            </div>
+          </button>
+        </div>
+
+        {/* Channel Revenue Mix (7 cols) + Cashflow & Band Velocity (5 cols) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4">
+          {/* Channel Revenue Mix */}
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-950">Channel Revenue Mix</h3>
+                <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+                  Website, OTA, Agent &amp; Walk-In performance
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenClassicSummary ? onOpenClassicSummary() : onNavigate('analytics')
+                }
+                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <span>Breakdown</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Stacked Channel Share Bar */}
+            <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+              {analytics.advSummary.channels.map((ch) =>
+                ch.sharePct > 0 ? (
+                  <div
+                    key={ch.channel}
+                    title={`${ch.label}: ${ch.sharePct.toFixed(1)}%`}
+                    className={cn('h-full transition-all', ch.barBg)}
+                    style={{ width: `${Math.max(2, ch.sharePct)}%` }}
+                  />
+                ) : null
+              )}
+            </div>
+
+            {/* 2-col mobile / 4-col desktop channel tiles */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+              {analytics.advSummary.channels.map((ch) => {
+                const Icon = ch.icon;
+                return (
+                  <button
+                    key={ch.channel}
+                    type="button"
+                    onClick={() =>
+                      onNavigate(ch.channel === 'agent' ? 'users-agents' : 'bookings')
+                    }
+                    className="text-left rounded-xl bg-slate-50 hover:bg-slate-100/90 border border-slate-100 p-3 flex flex-col justify-between gap-2 transition-colors cursor-pointer min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className={cn('inline-flex items-center gap-1 text-[11px] font-semibold truncate', ch.color)}>
+                        <Icon className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{ch.label.split(' ')[0]}</span>
+                      </span>
+                      <span className="text-[11px] font-bold text-slate-600 shrink-0">
+                        {Math.round(ch.sharePct)}%
+                      </span>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-950 truncate">
+                        {formatCompactMoney(ch.revenueIDR, currency)}
+                      </div>
+                      <div className="text-[10px] sm:text-[11px] text-slate-500 truncate mt-0.5">
+                        {ch.bookings} bkg · {ch.guests} pax
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Cashflow & Wristband Velocity (2x2 grid) */}
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-950">Cashflow &amp; Bands</h3>
+                <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+                  POS, top-ups &amp; wristband liability
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('transactions')}
+                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] inline-flex items-center gap-0.5 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <span>Ledger</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+              <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 min-w-0">
+                <div className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
+                  POS &amp; Add-Ons
+                </div>
+                <div className="text-sm sm:text-base font-bold text-slate-950 mt-1 truncate">
+                  {formatCompactMoney(analytics.advSummary.posRevenueIDR, currency)}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                  Today {formatCompactMoney(todayPosIDR + todayAddOnIDR, currency)}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 min-w-0">
+                <div className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
+                  Top-Up Cash In
+                </div>
+                <div className="text-sm sm:text-base font-bold text-[#0F766E] mt-1 truncate">
+                  {formatCompactMoney(analytics.advSummary.topUpIDR, currency)}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                  Float {formatCompactMoney(ops.activeCoinLiabilityIDR, currency)}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 min-w-0">
+                <div className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
+                  Net Profit
+                </div>
+                <div
+                  className={cn(
+                    'text-sm sm:text-base font-bold mt-1 truncate',
+                    analytics.advSummary.netProfitIDR >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                  )}
+                >
+                  {analytics.advSummary.netProfitIDR >= 0 ? '+' : ''}
+                  {formatCompactMoney(analytics.advSummary.netProfitIDR, currency)}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                  Exp {formatCompactMoney(analytics.advSummary.expensesIDR, currency)}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 min-w-0">
+                <div className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
+                  Today&apos;s Bands
+                </div>
+                <div className="text-sm sm:text-base font-bold text-slate-950 mt-1 truncate">
+                  {ops.todayRedeemedBands}/{ops.todayTotalBands}
+                  <span className="text-[11px] font-medium text-slate-500"> redeemed</span>
+                </div>
+                <div
+                  className={cn(
+                    'text-[10px] mt-0.5 truncate font-medium',
+                    ops.todayNeedBandCount > 0 ? 'text-rose-600' : 'text-emerald-700'
+                  )}
+                >
+                  {ops.todayNeedBandCount > 0
+                    ? `${ops.todayNeedBandCount} unwritten`
+                    : 'All written'}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 

@@ -1,15 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   addDoc,
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 import {
@@ -153,7 +155,7 @@ export interface AgentPaymentSubmission {
   proofUrl?: string;
   proofFileName?: string;
   notes?: string;
-  status: 'pending_verification' | 'verified' | 'rejected';
+  status: 'pending_verification' | 'verifying' | 'verified' | 'rejected';
   verifiedAt?: string;
   verifiedBy?: string;
   rejectionReason?: string;
@@ -426,6 +428,7 @@ export default function AgentPortal() {
   const [proofFileName, setProofFileName] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [submittingPayment, setSubmittingPayment] = useState(false);
+  const submittingPaymentRef = useRef(false);
   const [copiedBank, setCopiedBank] = useState(false);
 
   // Bank & Contact Profile Form State
@@ -1074,28 +1077,85 @@ export default function AgentPortal() {
     };
   }, [agentBookings, agentPayouts, agentPaymentSubmissions, agentProfile]);
 
+  // Map every invoice/booking that already has a non-rejected payment submission (pending/verifying/verified)
+  const activeSubmissionForBooking = useMemo(() => {
+    const byBookingId = new Map<string, AgentPaymentSubmission>();
+    const byInvoiceNo = new Map<string, AgentPaymentSubmission>();
+    for (const sub of agentPaymentSubmissions) {
+      if (sub.status === 'rejected') continue;
+      (Array.isArray(sub.bookingIds) ? sub.bookingIds : []).forEach((bId) => {
+        if (bId && !byBookingId.has(bId)) byBookingId.set(bId, sub);
+      });
+      (Array.isArray(sub.invoiceNumbers) ? sub.invoiceNumbers : []).forEach((inv) => {
+        const key = String(inv || '').toUpperCase();
+        if (key && !byInvoiceNo.has(key)) byInvoiceNo.set(key, sub);
+      });
+    }
+    return (booking: Booking): AgentPaymentSubmission | null => {
+      const direct = byBookingId.get(booking.id);
+      if (direct) return direct;
+      const invKey = buildDeterministicInvoiceNumber(booking).toUpperCase();
+      return byInvoiceNo.get(invKey) || null;
+    };
+  }, [agentPaymentSubmissions]);
+
   // Open / unpaid invoices list for Payment Form
   const unpaidInvoices = useMemo(() => {
     return agentBookings
       .filter((b) => b.status !== 'cancelled')
-      .map((b) => ({ booking: b, summary: buildBookingInvoiceSummary(b) }))
+      .map((b) => ({
+        booking: b,
+        summary: buildBookingInvoiceSummary(b),
+        existingSubmission: activeSubmissionForBooking(b),
+      }))
       .filter((x) => x.booking.paymentStatus !== 'paid' && x.summary.balanceDue > 0);
-  }, [agentBookings]);
+  }, [agentBookings, activeSubmissionForBooking]);
+
+  const selectableUnpaidInvoices = useMemo(
+    () => unpaidInvoices.filter((x) => !x.existingSubmission),
+    [unpaidInvoices]
+  );
+
+  // Automatically drop any invoice from selection if it becomes locked by a live submission or paid status
+  useEffect(() => {
+    setSelectedInvoiceIds((prev) => {
+      const allowed = new Set(selectableUnpaidInvoices.map((x) => x.booking.id));
+      const next = prev.filter((id) => allowed.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [selectableUnpaidInvoices]);
 
   // Sync Payment Form amount when selected invoices change
   useEffect(() => {
     if (selectedInvoiceIds.length === 0) return;
-    const sum = unpaidInvoices
+    const sum = selectableUnpaidInvoices
       .filter((x) => selectedInvoiceIds.includes(x.booking.id))
       .reduce((acc, x) => acc + x.summary.balanceDue, 0);
     if (sum > 0) {
       setPayAmountInput(String(Math.round(sum)));
     }
-  }, [selectedInvoiceIds, unpaidInvoices]);
+  }, [selectedInvoiceIds, selectableUnpaidInvoices]);
 
-  // Helper: Jump directly to Payment Form pre-selecting a specific invoice
+  // Helper: Jump directly to Payment Form pre-selecting a specific invoice (blocked if already submitted/paid)
   const openPayFormForBooking = (booking: Booking) => {
     const sum = buildBookingInvoiceSummary(booking);
+    if (booking.paymentStatus === 'paid' || sum.balanceDue <= 0) {
+      showToast('error', `Invoice ${sum.invoiceNumber} is already fully paid.`);
+      return;
+    }
+    const existing = activeSubmissionForBooking(booking);
+    if (existing) {
+      showToast(
+        'error',
+        `Payment for ${sum.invoiceNumber} was already submitted (${existing.referenceCode}) and is ${
+          existing.status === 'verified' ? 'already verified' : 'awaiting Accounting verification'
+        }.`
+      );
+      setDetailBooking(null);
+      setInvoiceSubTab('payment-history');
+      selectTab('invoices');
+      return;
+    }
     setSelectedInvoiceIds([booking.id]);
     setPayAmountInput(String(Math.round(sum.balanceDue || sum.billableTotal)));
     setDetailBooking(null);
@@ -1355,6 +1415,8 @@ export default function AgentPortal() {
   const handleSubmitPaymentForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!agentProfile || !user) return;
+    if (submittingPaymentRef.current || submittingPayment) return;
+
     const amount = Math.round(Number(payAmountInput.replace(/[^0-9]/g, '')) || 0);
     if (amount <= 0) {
       showToast('error', 'Please enter a valid payment amount.');
@@ -1365,13 +1427,81 @@ export default function AgentPortal() {
       return;
     }
 
-    setSubmittingPayment(true);
-    const refCode = `PAY-${Date.now().toString(36).toUpperCase().slice(-6)}`;
-    const nowIso = new Date().toISOString();
     const matchedBookings = agentBookings.filter((b) => selectedInvoiceIds.includes(b.id));
     const invoiceNumbers = matchedBookings.map((b) => buildDeterministicInvoiceNumber(b));
 
+    // Block already-paid or already-submitted invoices from live state
+    for (const b of matchedBookings) {
+      const sum = buildBookingInvoiceSummary(b);
+      if (b.paymentStatus === 'paid' || sum.balanceDue <= 0) {
+        showToast('error', `Invoice ${sum.invoiceNumber} is already paid and cannot be submitted again.`);
+        return;
+      }
+      const existing = activeSubmissionForBooking(b);
+      if (existing) {
+        showToast(
+          'error',
+          `Duplicate blocked: ${sum.invoiceNumber} already has payment confirmation ${existing.referenceCode} (${
+            existing.status === 'verified' ? 'Verified' : 'Pending Verification'
+          }).`
+        );
+        return;
+      }
+    }
+
+    // Prevent overpaying selected invoice balances
+    if (matchedBookings.length > 0) {
+      const selectedDueTotal = matchedBookings.reduce(
+        (acc, b) => acc + buildBookingInvoiceSummary(b).balanceDue,
+        0
+      );
+      if (selectedDueTotal > 0 && amount > selectedDueTotal) {
+        showToast(
+          'error',
+          `Amount exceeds remaining balance (${formatIDR(selectedDueTotal)}) for selected invoice${
+            matchedBookings.length > 1 ? 's' : ''
+          }.`
+        );
+        return;
+      }
+    }
+
+    submittingPaymentRef.current = true;
+    setSubmittingPayment(true);
+    const refCode = `PAY-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    const nowIso = new Date().toISOString();
+
     try {
+      // Fresh server-side check against agent's submitted payments to block race/cross-tab duplicates
+      if (matchedBookings.length > 0) {
+        const selectedIdSet = new Set(selectedInvoiceIds);
+        const selectedInvSet = new Set(invoiceNumbers.map((x) => x.toUpperCase()));
+        const existingSnap = await getDocs(
+          query(
+            collection(db, 'agent_payment_submissions'),
+            where('submittedByUid', '==', user.uid),
+            limit(100)
+          )
+        );
+        for (const docSnap of existingSnap.docs) {
+          const data = docSnap.data() as any;
+          const st = String(data?.status || '').toLowerCase();
+          if (st === 'rejected') continue;
+          const bIds: string[] = Array.isArray(data?.bookingIds) ? data.bookingIds : [];
+          const invs: string[] = Array.isArray(data?.invoiceNumbers) ? data.invoiceNumbers : [];
+          const matchedId = bIds.find((id) => selectedIdSet.has(id));
+          const matchedInv = invs.find((inv) => selectedInvSet.has(String(inv || '').toUpperCase()));
+          if (matchedId || matchedInv) {
+            showToast(
+              'error',
+              `Duplicate blocked: ${matchedInv || 'This invoice'} already has submission ${
+                data?.referenceCode || docSnap.id.slice(-6).toUpperCase()
+              } awaiting or completed verification.`
+            );
+            return;
+          }
+        }
+      }
       const subRef = await addDoc(collection(db, 'agent_payment_submissions'), {
         referenceCode: refCode,
         agentId: agentProfile.id,
@@ -1435,6 +1565,7 @@ export default function AgentPortal() {
     } catch (err: any) {
       showToast('error', err?.message || 'Could not submit payment confirmation.');
     } finally {
+      submittingPaymentRef.current = false;
       setSubmittingPayment(false);
     }
   };
@@ -2343,13 +2474,25 @@ export default function AgentPortal() {
                                 </div>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => openPayFormForBooking(booking)}
-                              className="min-h-[38px] px-4 rounded-full bg-[#181816] hover:bg-[#2E2E2A] text-white text-[13px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                            >
-                              Pay
-                            </button>
+                            {(() => {
+                              const existing = activeSubmissionForBooking(booking);
+                              if (existing) {
+                                return (
+                                  <span className="min-h-[36px] px-3.5 rounded-full bg-[#E6F7F4] border border-[#A8E4DA] text-[#008C76] text-[12px] font-bold inline-flex items-center whitespace-nowrap shrink-0">
+                                    {existing.status === 'verified' ? 'Paid' : 'Pending'}
+                                  </span>
+                                );
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => openPayFormForBooking(booking)}
+                                  className="min-h-[38px] px-4 rounded-full bg-[#181816] hover:bg-[#2E2E2A] text-white text-[13px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  Pay
+                                </button>
+                              );
+                            })()}
                           </div>
                         ))}
                       </div>
@@ -4164,15 +4307,28 @@ export default function AgentPortal() {
                                     <Printer className="w-3.5 h-3.5 text-[#6E6C64]" />
                                     <span className="hidden lg:inline font-semibold">View</span>
                                   </button>
-                                  {summary.balanceDue > 0 && booking.paymentStatus !== 'paid' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openPayFormForBooking(booking)}
-                                      className="min-h-[30px] px-2.5 rounded-lg bg-[#181816] hover:bg-[#2A2A27] text-white font-semibold cursor-pointer"
-                                    >
-                                      Pay
-                                    </button>
-                                  )}
+                                  {summary.balanceDue > 0 && booking.paymentStatus !== 'paid' && (() => {
+                                    const existing = activeSubmissionForBooking(booking);
+                                    if (existing) {
+                                      return (
+                                        <span
+                                          title={`Already submitted (${existing.referenceCode})`}
+                                          className="min-h-[30px] px-2.5 rounded-full bg-[#E6F7F4] border border-[#A8E4DA] text-[#008C76] text-[11px] font-bold inline-flex items-center whitespace-nowrap"
+                                        >
+                                          {existing.status === 'verified' ? 'Paid' : 'Pending'}
+                                        </span>
+                                      );
+                                    }
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => openPayFormForBooking(booking)}
+                                        className="min-h-[30px] px-2.5 rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white font-bold cursor-pointer"
+                                      >
+                                        Pay
+                                      </button>
+                                    );
+                                  })()}
                                 </div>
                               </td>
                             </tr>
@@ -4388,19 +4544,19 @@ export default function AgentPortal() {
                         Check one or more invoices covered by this transfer
                       </p>
                     </div>
-                    {unpaidInvoices.length > 0 && (
+                    {selectableUnpaidInvoices.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
-                          if (selectedInvoiceIds.length === unpaidInvoices.length) {
+                          if (selectedInvoiceIds.length === selectableUnpaidInvoices.length) {
                             setSelectedInvoiceIds([]);
                           } else {
-                            setSelectedInvoiceIds(unpaidInvoices.map((x) => x.booking.id));
+                            setSelectedInvoiceIds(selectableUnpaidInvoices.map((x) => x.booking.id));
                           }
                         }}
-                        className="text-xs font-semibold text-[#008C76] hover:underline cursor-pointer"
+                        className="text-xs font-bold text-[#008C76] hover:underline cursor-pointer"
                       >
-                        {selectedInvoiceIds.length === unpaidInvoices.length
+                        {selectedInvoiceIds.length === selectableUnpaidInvoices.length
                           ? 'Clear'
                           : 'Select all'}
                       </button>
@@ -4413,33 +4569,51 @@ export default function AgentPortal() {
                     </div>
                   ) : (
                     <div className="divide-y divide-[#EFECE6] max-h-[340px] overflow-y-auto">
-                      {unpaidInvoices.map(({ booking, summary }) => {
-                        const checked = selectedInvoiceIds.includes(booking.id);
+                      {unpaidInvoices.map(({ booking, summary, existingSubmission }) => {
+                        const isLocked = Boolean(existingSubmission);
+                        const checked = !isLocked && selectedInvoiceIds.includes(booking.id);
                         return (
                           <label
                             key={booking.id}
-                            className={`px-5 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
-                              checked ? 'bg-[#E6F7F4]' : 'hover:bg-[#F4F3EE]'
+                            className={`px-5 py-3 flex items-center justify-between gap-3 transition-colors ${
+                              isLocked
+                                ? 'bg-[#F4F3EE]/60 opacity-70 cursor-not-allowed'
+                                : checked
+                                ? 'bg-[#E6F7F4] cursor-pointer'
+                                : 'hover:bg-[#F4F3EE] cursor-pointer'
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <input
                                 type="checkbox"
                                 checked={checked}
+                                disabled={isLocked}
                                 onChange={(e) => {
+                                  if (isLocked) return;
                                   if (e.target.checked) {
-                                    setSelectedInvoiceIds((prev) => [...prev, booking.id]);
+                                    setSelectedInvoiceIds((prev) =>
+                                      prev.includes(booking.id) ? prev : [...prev, booking.id]
+                                    );
                                   } else {
                                     setSelectedInvoiceIds((prev) =>
                                       prev.filter((id) => id !== booking.id)
                                     );
                                   }
                                 }}
-                                className="w-4 h-4 accent-[#181816] rounded cursor-pointer"
+                                className="w-4 h-4 accent-[#181816] rounded cursor-pointer disabled:cursor-not-allowed"
                               />
                               <div className="min-w-0">
-                                <div className="text-xs font-bold text-[#181816] tabular-nums">
-                                  {summary.invoiceNumber}
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-bold text-[#181816] tabular-nums">
+                                    {summary.invoiceNumber}
+                                  </span>
+                                  {existingSubmission && (
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E6F7F4] border border-[#A8E4DA] text-[#008C76] whitespace-nowrap">
+                                      {existingSubmission.status === 'verified'
+                                        ? 'Verified'
+                                        : `Pending · ${existingSubmission.referenceCode}`}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[11px] text-[#6E6C64] truncate">
                                   {booking.customerData?.fullName || 'Guest'} · {booking.date}
@@ -4915,16 +5089,31 @@ export default function AgentPortal() {
                       <Printer className="w-4 h-4 text-[#6E6C64]" />
                       <span>View / Print Invoice</span>
                     </button>
-                    {sum.balanceDue > 0 && detailBooking.paymentStatus !== 'paid' && (
-                      <button
-                        type="button"
-                        onClick={() => openPayFormForBooking(detailBooking)}
-                        className="flex-1 min-h-[42px] px-4 rounded-xl bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <CreditCard className="w-4 h-4" />
-                        <span>Submit Payment</span>
-                      </button>
-                    )}
+                    {sum.balanceDue > 0 && detailBooking.paymentStatus !== 'paid' && (() => {
+                      const existing = activeSubmissionForBooking(detailBooking);
+                      if (existing) {
+                        return (
+                          <div className="flex-1 min-h-[42px] px-4 rounded-full bg-[#E6F7F4] border border-[#A8E4DA] text-[#008C76] text-xs font-bold inline-flex items-center justify-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>
+                              {existing.status === 'verified'
+                                ? 'Payment Verified'
+                                : `Pending · ${existing.referenceCode}`}
+                            </span>
+                          </div>
+                        );
+                      }
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => openPayFormForBooking(detailBooking)}
+                          className="flex-1 min-h-[42px] px-4 rounded-full bg-[#181816] hover:bg-[#2A2A27] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <CreditCard className="w-4 h-4" />
+                          <span>Submit Payment</span>
+                        </button>
+                      );
+                    })()}
                   </div>
                 </>
               );

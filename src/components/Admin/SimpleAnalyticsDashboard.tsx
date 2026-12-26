@@ -254,33 +254,74 @@ export default function SimpleAnalyticsDashboard() {
         </div>
       </div>
 
-      {/* HELM-Style KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <div className="bg-[#FAFBFD] border border-[#EEF2F6] rounded-2xl p-6 flex flex-col justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Live Online</span>
-          <div className="flex items-baseline justify-between gap-2 mt-2.5">
-            <span className="text-2xl md:text-[28px] font-bold text-primary tabular-nums tracking-tight leading-none">{stats.liveCount}</span>
-            <span className="text-xs font-semibold text-emerald-600">↑ Active (15m)</span>
+      {/* KPI Cards (2x2 on mobile, 4-col on desktop) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-[#FAFBFD] border border-[#EEF2F6] rounded-2xl p-4 sm:p-5 flex flex-col justify-between min-w-0">
+          <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+            Live Online
+          </span>
+          <div className="flex items-baseline justify-between gap-1.5 mt-2">
+            <span className="text-2xl sm:text-[28px] font-bold text-primary tabular-nums tracking-tight leading-none">
+              {stats.liveCount}
+            </span>
+            <span className="text-[10px] sm:text-xs font-semibold text-emerald-600 shrink-0 whitespace-nowrap">
+              Active 15m
+            </span>
           </div>
-          <p className="text-xs text-slate-400 mt-3">Unique sessions active in the last 15 minutes.</p>
+          <p className="text-[10px] sm:text-xs text-slate-400 mt-2 truncate">
+            Sessions active now
+          </p>
         </div>
 
-        <div className="bg-[#FAFBFD] border border-[#EEF2F6] rounded-2xl p-6 flex flex-col justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Unique Sessions</span>
-          <div className="flex items-baseline justify-between gap-2 mt-2.5">
-            <span className="text-2xl md:text-[28px] font-bold text-primary tabular-nums tracking-tight leading-none">{stats.uniqueCount}</span>
-            <span className="text-xs font-semibold text-emerald-600">↑ Distinct visitors</span>
+        <div className="bg-[#FAFBFD] border border-[#EEF2F6] rounded-2xl p-4 sm:p-5 flex flex-col justify-between min-w-0">
+          <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+            Unique Sessions
+          </span>
+          <div className="flex items-baseline justify-between gap-1.5 mt-2">
+            <span className="text-2xl sm:text-[28px] font-bold text-primary tabular-nums tracking-tight leading-none">
+              {stats.uniqueCount}
+            </span>
+            <span className="text-[10px] sm:text-xs font-semibold text-emerald-600 shrink-0 whitespace-nowrap">
+              Visitors
+            </span>
           </div>
-          <p className="text-xs text-slate-400 mt-3">Total unique browser sessions recorded.</p>
+          <p className="text-[10px] sm:text-xs text-slate-400 mt-2 truncate">
+            Distinct browser sessions
+          </p>
         </div>
 
-        <div className="bg-[#FAFBFD] border border-[#EEF2F6] rounded-2xl p-6 flex flex-col justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Total Pageviews</span>
-          <div className="flex items-baseline justify-between gap-2 mt-2.5">
-            <span className="text-2xl md:text-[28px] font-bold text-primary tabular-nums tracking-tight leading-none">{stats.totalPageviews}</span>
-            <span className="text-xs font-semibold text-emerald-600">↑ Direct hits</span>
+        <div className="bg-[#FAFBFD] border border-[#EEF2F6] rounded-2xl p-4 sm:p-5 flex flex-col justify-between min-w-0">
+          <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+            Total Pageviews
+          </span>
+          <div className="flex items-baseline justify-between gap-1.5 mt-2">
+            <span className="text-2xl sm:text-[28px] font-bold text-primary tabular-nums tracking-tight leading-none">
+              {stats.totalPageviews}
+            </span>
+            <span className="text-[10px] sm:text-xs font-semibold text-emerald-600 shrink-0 whitespace-nowrap">
+              Direct hits
+            </span>
           </div>
-          <p className="text-xs text-slate-400 mt-3">Aggregate route loads across all storefront pages.</p>
+          <p className="text-[10px] sm:text-xs text-slate-400 mt-2 truncate">
+            Total storefront route loads
+          </p>
+        </div>
+
+        <div className="bg-[#FAFBFD] border border-[#EEF2F6] rounded-2xl p-4 sm:p-5 flex flex-col justify-between min-w-0">
+          <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+            Pages / Session
+          </span>
+          <div className="flex items-baseline justify-between gap-1.5 mt-2">
+            <span className="text-2xl sm:text-[28px] font-bold text-primary tabular-nums tracking-tight leading-none">
+              {stats.uniqueCount > 0 ? (stats.totalPageviews / stats.uniqueCount).toFixed(1) : '0.0'}
+            </span>
+            <span className="text-[10px] sm:text-xs font-semibold text-slate-500 shrink-0 whitespace-nowrap">
+              Depth
+            </span>
+          </div>
+          <p className="text-[10px] sm:text-xs text-slate-400 mt-2 truncate">
+            Avg views per visitor
+          </p>
         </div>
       </div>
 

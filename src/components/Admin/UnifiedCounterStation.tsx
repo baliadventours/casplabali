@@ -92,6 +92,7 @@ import {
   POS_PAYMENT_TENDER_LABELS,
   PosPaymentTender,
   recognizeItemRedemptionFinalRevenue,
+  reconcilePosOrderFromBand,
   resolveBandAgentAttribution,
 } from '../../lib/posAddonEngine';
 import {
@@ -1285,9 +1286,19 @@ export default function UnifiedCounterStation({
         });
       }
 
+      const redeemedIdSet = new Set<string>(
+        Array.isArray((band as any).redeemedEntitlements)
+          ? (band as any).redeemedEntitlements.map((id: any) => String(id || '').trim()).filter(Boolean)
+          : []
+      );
+
       posAddonEntitlements.forEach((e) => {
+        const entId = String(e.id || '').trim();
         const entRedeemed =
-          !e.active || e.status === 'inactive' || (e.status as string) === 'redeemed';
+          !e.active ||
+          e.status === 'inactive' ||
+          (e.status as string) === 'redeemed' ||
+          (entId ? redeemedIdSet.has(entId) : false);
         const cKey: CategoryModuleKey = resolveEntitlementCategoryKey({
           name: e.name,
           category: e.category,
@@ -1311,7 +1322,7 @@ export default function UnifiedCounterStation({
           reiconName: (e as any).reiconName,
           customIconSvg: (e as any).customIconSvg,
           isRedeemed: entRedeemed,
-          redeemedAt: e.scannedAt,
+          redeemedAt: (e as any).redeemedAt || e.scannedAt,
           kind: 'entitlement',
           source: 'pos_addon',
           sourceEntitlementId: e.id,
@@ -1358,26 +1369,28 @@ export default function UnifiedCounterStation({
   // =========================================================================
   const extractServiceDateYmd = useCallback((raw: any): string | null => {
     if (!raw) return null;
+    const toYmd = (d: Date): string | null => {
+      if (Number.isNaN(d.getTime())) return null;
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+    };
+    if (raw instanceof Date) return toYmd(raw);
+    if (typeof raw === 'number' && Number.isFinite(raw)) return toYmd(new Date(raw));
     if (typeof raw === 'string') {
       const trimmed = raw.trim();
       if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
-      const parsed = new Date(trimmed);
-      if (!Number.isNaN(parsed.getTime())) {
-        return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(
-          parsed.getDate()
-        ).padStart(2, '0')}`;
-      }
-      return null;
+      return toYmd(new Date(trimmed));
     }
     if (typeof raw?.toDate === 'function') {
       try {
-        const d: Date = raw.toDate();
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-          d.getDate()
-        ).padStart(2, '0')}`;
+        return toYmd(raw.toDate());
       } catch {
         return null;
       }
+    }
+    if (typeof raw?.seconds === 'number') {
+      return toYmd(new Date(raw.seconds * 1000));
     }
     return null;
   }, []);
@@ -1394,13 +1407,20 @@ export default function UnifiedCounterStation({
     wristbands.forEach((band) => {
       if (!band || band.status === 'lost' || band.reassignedToBandBookingId) return;
       const booking = band.bookingId ? bookingsById.get(band.bookingId) || null : null;
-      const serviceDateYmd =
+      const bandServiceDateYmd =
         extractServiceDateYmd(band.bookingDate) ||
         extractServiceDateYmd(booking?.date) ||
         extractServiceDateYmd((booking as any)?.tourDate) ||
         extractServiceDateYmd(band.issuedAt) ||
         extractServiceDateYmd((band as any).createdAt) ||
         todayYmd;
+
+      const rawEntMap = new Map<string, any>();
+      if (Array.isArray(band.entitlements)) {
+        band.entitlements.forEach((e: any) => {
+          if (e?.id) rawEntMap.set(String(e.id), e);
+        });
+      }
 
       const { allItems } = resolveBandItems(band, booking);
       if (allItems.length === 0) return;
@@ -1421,6 +1441,18 @@ export default function UnifiedCounterStation({
       const reasonsMap = band.notRedeemedReasons || {};
 
       allItems.forEach((item) => {
+        const rawEnt = item.sourceEntitlementId ? rawEntMap.get(String(item.sourceEntitlementId)) : null;
+        // POS add-ons should track under their purchase/redeem date so add-ons bought today
+        // always show up in Today's Redeem Tracker even if the parent booking date differs.
+        const itemDateYmd =
+          item.source === 'pos_addon'
+            ? extractServiceDateYmd(rawEnt?.purchasedAt) ||
+              extractServiceDateYmd(rawEnt?.createdAt) ||
+              extractServiceDateYmd(item.redeemedAt) ||
+              extractServiceDateYmd(band.lastActionAt) ||
+              bandServiceDateYmd
+            : bandServiceDateYmd;
+
         const cleanLabel = item.label.replace(/\s*\(×1\)\s*$/i, '').trim() || item.label;
         const savedReason =
           reasonsMap[item.id] ||
@@ -1431,7 +1463,7 @@ export default function UnifiedCounterStation({
           bandDocId: band.id,
           bandCode,
           guestName,
-          serviceDateYmd,
+          serviceDateYmd: itemDateYmd,
           itemId: item.id,
           itemLabel: cleanLabel,
           categoryKey: item.categoryKey,
@@ -1456,12 +1488,16 @@ export default function UnifiedCounterStation({
 
     let totalToRedeem = 0;
     let totalRedeemed = 0;
+    let pendingOtherDatesCount = 0;
 
     bandRedeemRecords.forEach((rec) => {
       if (activeCounterFilter && rec.categoryKey !== activeCounterFilter) return;
       const redeemedYmd = rec.isRedeemed ? extractServiceDateYmd(rec.redeemedAt) : null;
       const matchesToday = rec.serviceDateYmd === todayYmd || redeemedYmd === todayYmd;
-      if (!matchesToday) return;
+      if (!matchesToday) {
+        if (!rec.isRedeemed) pendingOtherDatesCount += 1;
+        return;
+      }
 
       const existing = map.get(rec.itemLabel) || {
         itemLabel: rec.itemLabel,
@@ -1490,6 +1526,7 @@ export default function UnifiedCounterStation({
       totalToRedeem,
       totalRedeemed,
       totalRemaining: Math.max(0, totalToRedeem - totalRedeemed),
+      pendingOtherDatesCount,
       items,
     };
   }, [bandRedeemRecords, activeCounterFilter, extractServiceDateYmd]);
@@ -2274,19 +2311,26 @@ export default function UnifiedCounterStation({
       staffName: staffEmail,
     };
 
+    const entIdToRedeem = item.sourceEntitlementId || item.id;
+    const hasRealBooking =
+      Boolean(targetBand.bookingId) && !targetBand.bookingId.startsWith('WLK-');
+    const divCode =
+      CATEGORY_MODULE_BY_KEY[item.categoryKey]?.divisionCode ||
+      resolveDivisionFromCategory(`${item.category} ${item.label}`);
+    const targetAgent = resolveBandAgentAttribution(targetBand, targetBooking, agents);
+    const effectiveAgentId =
+      item.agentId || (item.source === 'pos_addon' ? targetAgent?.agentId : undefined);
+    const effectiveAgentName =
+      item.agentName || (item.source === 'pos_addon' ? targetAgent?.agentName : undefined);
+    const effectiveCommIDR =
+      item.source === 'pos_addon' && effectiveAgentId
+        ? Math.max(0, Math.round(Number(item.allocatedCommissionIDR || 0)))
+        : 0;
+
     try {
       if (isD1BackendEnabled()) {
-        const prevRedeemedIds = Array.isArray((targetBand as any).redeemedEntitlements)
-          ? [...(targetBand as any).redeemedEntitlements]
-          : [];
-        const entIdToAdd = item.sourceEntitlementId || item.id;
-        if (!prevRedeemedIds.includes(entIdToAdd)) prevRedeemedIds.push(entIdToAdd);
-
         const bandPatch: Record<string, any> = {
-          entitlements: updatedEntitlements,
-          redeemedEntitlements: prevRedeemedIds,
           hasAnyRedemption: true,
-          redeemed: allRedeemed,
           lastActionAt: nowIso,
           lastActionSummary: `Redeemed (${stationTitle}): ${item.label}`,
         };
@@ -2298,34 +2342,101 @@ export default function UnifiedCounterStation({
           bandPatch.fastboatReturnRedeemedAt = nowIso;
         }
 
+        const extraWrites: Array<{ collection: string; docId: string; data: Record<string, any> }> = [
+          {
+            collection: 'rfid_logs',
+            docId: `red_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            data: {
+              uid: targetBand.uid,
+              bandBookingId,
+              bandCode,
+              bookingId: targetBand.bookingId,
+              guestName: targetBand.guestName,
+              action: `Redeemed (${stationTitle}${item.source === 'pos_addon' ? ' Add-On' : ''}): ${item.label}`,
+              location: `${stationTitle} Redeem Station`,
+              timestamp: nowIso,
+              amount: allocatedRevenue,
+              status: 'success',
+              category: item.categoryKey,
+              source: item.source,
+              ...(item.posOrderId ? { posOrderId: item.posOrderId } : {}),
+              ...(item.posOrderRef ? { posOrderRef: item.posOrderRef } : {}),
+              operatorEmail: staffEmail,
+            },
+          },
+        ];
+
+        // Include agent commission payout write inside the atomic staff commit so field staff
+        // never hit 403 permission-denied on ACCOUNTING_STRICT_WRITE_COLLECTIONS.
+        if (item.source === 'pos_addon' && effectiveAgentId && effectiveCommIDR > 0) {
+          const safeEntKey = `${targetBand.id}_${entIdToRedeem}`
+            .replace(/[^a-zA-Z0-9_-]/g, '_')
+            .slice(0, 95);
+          extraWrites.push({
+            collection: 'payouts',
+            docId: `pos_comm_${safeEntKey}`,
+            data: {
+              type: 'agent_commission',
+              source: 'pos_addon',
+              agentId: effectiveAgentId,
+              agentName: effectiveAgentName || 'Travel Agent',
+              bookingId: targetBand.bookingId || item.posOrderRef || '',
+              posOrderId: item.posOrderId || '',
+              posOrderRef: item.posOrderRef || '',
+              bandCode,
+              guestName: targetBand.guestName || 'Guest',
+              itemName: item.label,
+              itemLabel: item.label,
+              divisionCode: divCode,
+              grossAmount: allocatedRevenue,
+              commissionPct: Number(item.commissionPct || 0),
+              amount: effectiveCommIDR,
+              amountIDR: effectiveCommIDR,
+              currency: 'IDR',
+              status: 'pending',
+              paymentMethod: 'Bank Transfer',
+              referenceNote: `POS Add-On ${item.posOrderRef || bandCode}: ${item.label}`,
+              notes: `On-Site POS Add-On (${item.posOrderRef || bandCode}): ${item.label} · ${Number(item.commissionPct || 0)}% Comm (Redeemed)`,
+              redeemedAt: nowIso,
+              redeemedBy: staffEmail,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          });
+        }
+
+        // Only send fallback full entitlements array if this band has no stored entitlements yet
+        const hasStoredEntitlements =
+          Array.isArray(targetBand.entitlements) && targetBand.entitlements.length > 0;
+        if (!hasStoredEntitlements) {
+          bandPatch.entitlements = updatedEntitlements;
+          bandPatch.redeemed = allRedeemed;
+        }
+
         await d1PosAtomicCommitClient({
           mode: 'redeem',
           bandDocId: targetBand.id,
           bandPatch,
           prependHistory: historyEntry,
-          redeemedEntitlementId: entIdToAdd,
-          extraWrites: [
-            {
-              collection: 'rfid_logs',
-              docId: `red_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              data: {
-                uid: targetBand.uid,
-                bandBookingId,
-                bandCode,
-                bookingId: targetBand.bookingId,
-                guestName: targetBand.guestName,
-                action: `Redeemed (${stationTitle}${item.source === 'pos_addon' ? ' Add-On' : ''}): ${item.label}`,
-                location: `${stationTitle} Redeem Station`,
-                timestamp: nowIso,
-                amount: allocatedRevenue,
-                status: 'success',
-                category: item.categoryKey,
-                source: item.source,
-                ...(item.posOrderId ? { posOrderId: item.posOrderId } : {}),
-                operatorEmail: staffEmail,
-              },
-            },
-          ],
+          redeemedEntitlementId: entIdToRedeem,
+          redeemPatch: {
+            entitlementId: entIdToRedeem,
+            scannedAt: nowIso,
+            scannedBy: staffEmail,
+            itemLabel: item.label,
+            redeemLocation: stationTitle,
+          },
+          ...(item.source === 'pos_addon' && (item.posOrderId || item.posOrderRef)
+            ? {
+                posOrderRedeemSync: {
+                  posOrderId: item.posOrderId,
+                  posOrderRef: item.posOrderRef,
+                  lastRedeemedAt: nowIso,
+                  lastRedeemedBy: staffEmail,
+                },
+              }
+            : {}),
+          extraWrites,
         });
       } else {
         const bandRef = doc(db, 'rfid_wristbands', targetBand.id);
@@ -2334,12 +2445,50 @@ export default function UnifiedCounterStation({
           if (!snap.exists()) throw new Error('Wristband record not found.');
           const data = snap.data() as any;
           const prevHistory = Array.isArray(data.bandHistory) ? data.bandHistory : [];
+          const freshEnts: any[] = Array.isArray(data.entitlements) ? data.entitlements : [];
+          let patchedFresh = false;
+          const nextEnts =
+            freshEnts.length > 0
+              ? freshEnts.map((e: any) => {
+                  if (String(e?.id || '') === entIdToRedeem) {
+                    patchedFresh = true;
+                    return {
+                      ...e,
+                      active: false,
+                      status: 'inactive',
+                      scannedAt: nowIso,
+                      scannedBy: staffEmail,
+                      redeemedAt: nowIso,
+                      redeemedBy: staffEmail,
+                      redeemLocation: stationTitle,
+                    };
+                  }
+                  return e;
+                })
+              : updatedEntitlements;
+
+          const finalEnts = patchedFresh || freshEnts.length === 0 ? nextEnts : updatedEntitlements;
+          const freshRedeemedIds = new Set<string>(
+            [
+              ...(Array.isArray(data.redeemedEntitlements) ? data.redeemedEntitlements : []),
+              entIdToRedeem,
+            ].map((id: any) => String(id || ''))
+          );
+          const freshAllDone =
+            finalEnts.length > 0 &&
+            finalEnts.every(
+              (e: any) =>
+                !e?.active ||
+                e?.status === 'inactive' ||
+                e?.status === 'redeemed' ||
+                freshRedeemedIds.has(String(e?.id || ''))
+            );
 
           const bandUpdates: Record<string, any> = {
-            entitlements: updatedEntitlements,
-            redeemedEntitlements: arrayUnion(item.sourceEntitlementId || item.id),
+            entitlements: finalEnts,
+            redeemedEntitlements: arrayUnion(entIdToRedeem),
             hasAnyRedemption: true,
-            redeemed: allRedeemed,
+            redeemed: freshAllDone,
             bandHistory: [historyEntry, ...prevHistory].slice(0, 60),
             lastActionAt: nowIso,
             lastActionSummary: `Redeemed (${stationTitle}): ${item.label}`,
@@ -2355,7 +2504,7 @@ export default function UnifiedCounterStation({
           tx.update(bandRef, bandUpdates);
         });
 
-        void addDoc(collection(db, 'rfid_logs'), {
+        await addDoc(collection(db, 'rfid_logs'), {
           uid: targetBand.uid,
           bandBookingId,
           bandCode,
@@ -2369,16 +2518,10 @@ export default function UnifiedCounterStation({
           category: item.categoryKey,
           source: item.source,
           ...(item.posOrderId ? { posOrderId: item.posOrderId } : {}),
+          ...(item.posOrderRef ? { posOrderRef: item.posOrderRef } : {}),
           operatorEmail: staffEmail,
-        }).catch(() => {});
+        }).catch((err) => console.warn('[UnifiedCounterStation] rfid_logs write failed:', err));
       }
-
-      const hasRealBooking =
-        Boolean(targetBand.bookingId) && !targetBand.bookingId.startsWith('WLK-');
-      const divCode =
-        CATEGORY_MODULE_BY_KEY[item.categoryKey]?.divisionCode ||
-        resolveDivisionFromCategory(`${item.category} ${item.label}`);
-      const targetAgent = resolveBandAgentAttribution(targetBand, targetBooking, agents);
 
       const redeemBgTasks: Array<Promise<unknown>> = [
         recognizeItemRedemptionFinalRevenue({
@@ -2387,7 +2530,7 @@ export default function UnifiedCounterStation({
           bandCode,
           bookingId: hasRealBooking ? targetBand.bookingId : undefined,
           guestName: targetBand.guestName || 'Guest',
-          entitlementId: item.sourceEntitlementId || item.id,
+          entitlementId: entIdToRedeem,
           itemName: item.label,
           categoryKey: item.categoryKey,
           divisionCode: divCode,
@@ -2395,14 +2538,29 @@ export default function UnifiedCounterStation({
           source: item.source,
           posOrderId: item.posOrderId,
           posOrderRef: item.posOrderRef,
-          agentId: item.agentId || (item.source === 'pos_addon' ? targetAgent?.agentId : undefined),
-          agentName:
-            item.agentName || (item.source === 'pos_addon' ? targetAgent?.agentName : undefined),
+          agentId: effectiveAgentId,
+          agentName: effectiveAgentName,
           commissionPct: item.commissionPct,
-          allocatedCommissionIDR: item.allocatedCommissionIDR,
+          allocatedCommissionIDR: effectiveCommIDR,
           staffEmail,
-        }),
+          // In D1 mode pos_orders was already atomically updated in d1PosAtomicCommitClient
+          skipOrderProgressUpdate: isD1BackendEnabled(),
+        }).catch((err) =>
+          console.warn('[UnifiedCounterStation] recognizeItemRedemptionFinalRevenue failed:', err)
+        ),
       ];
+
+      if (item.source === 'pos_addon' && (item.posOrderId || item.posOrderRef) && !isD1BackendEnabled()) {
+        redeemBgTasks.push(
+          reconcilePosOrderFromBand({
+            posOrderId: item.posOrderId,
+            posOrderRef: item.posOrderRef,
+            bandDocId: targetBand.id,
+            fallbackRedeemedAt: nowIso,
+            staffEmail,
+          }).catch((err) => console.warn('[UnifiedCounterStation] pos_orders sync failed:', err))
+        );
+      }
 
       if (item.source !== 'pos_addon' && hasRealBooking) {
         const bookingUpdates: Record<string, any> = {
@@ -2435,7 +2593,12 @@ export default function UnifiedCounterStation({
           })
         );
       }
-      void Promise.allSettled(redeemBgTasks);
+
+      if (item.source === 'pos_addon') {
+        await Promise.allSettled(redeemBgTasks);
+      } else {
+        void Promise.allSettled(redeemBgTasks);
+      }
 
       playNfcBeep('ok', true);
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -3713,8 +3876,20 @@ export default function UnifiedCounterStation({
                     <div className="p-3.5">
                       {todayRedeemTracker.items.length === 0 ? (
                         <div className="py-3 text-center text-xs text-[#64748B]">
-                          No {activeCounterLabel.toLowerCase()} items scheduled on wristbands for
-                          today yet.
+                          {todayRedeemTracker.pendingOtherDatesCount > 0 ? (
+                            <span>
+                              No {activeCounterLabel.toLowerCase()} items scheduled for today ·{' '}
+                              <span className="font-semibold text-[#0F172A] tabular-nums">
+                                {todayRedeemTracker.pendingOtherDatesCount}
+                              </span>{' '}
+                              pending on other booking dates.
+                            </span>
+                          ) : (
+                            <>
+                              No {activeCounterLabel.toLowerCase()} items scheduled on wristbands for
+                              today yet.
+                            </>
+                          )}
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 tabular-nums">

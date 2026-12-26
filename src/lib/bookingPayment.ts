@@ -430,9 +430,34 @@ export async function recordBookingInvoicePayment(
     throw new Error('Payment amount must be greater than zero.');
   }
 
-  const ensured = await ensureBookingInvoice(booking, { postArJournal: true });
-  const { billableTotal, paidAmount } = resolveInvoiceAmounts(booking);
-  const nextPaidAmount = Math.min(billableTotal || amount, paidAmount + amount);
+  // Read fresh booking state from Firestore so stale UI state cannot double-record a paid invoice
+  let freshBooking: Booking = booking;
+  try {
+    const freshSnap = await getDoc(doc(db, 'bookings', booking.id));
+    if (freshSnap.exists()) {
+      freshBooking = { id: freshSnap.id, ...(freshSnap.data() as Omit<Booking, 'id'>) };
+    }
+  } catch {
+    // Fallback to passed booking object if read fails
+  }
+
+  const ensured = await ensureBookingInvoice(freshBooking, { postArJournal: true });
+  const { billableTotal, paidAmount, balanceDue } = resolveInvoiceAmounts(freshBooking);
+
+  if (freshBooking.paymentStatus === 'paid' || (billableTotal > 0 && balanceDue <= 0)) {
+    throw new Error(
+      `Invoice ${ensured.invoiceNumber} is already fully paid. Duplicate payment blocked.`
+    );
+  }
+
+  const appliedAmount = billableTotal > 0 ? Math.min(amount, balanceDue) : amount;
+  if (appliedAmount <= 0) {
+    throw new Error(
+      `Invoice ${ensured.invoiceNumber} has no remaining balance due.`
+    );
+  }
+
+  const nextPaidAmount = Math.min(billableTotal || appliedAmount, paidAmount + appliedAmount);
   const isFullSettlement = billableTotal <= 0 || nextPaidAmount >= billableTotal;
   const nextPaymentStatus: 'partially_paid' | 'paid' = isFullSettlement
     ? 'paid'
@@ -441,8 +466,8 @@ export async function recordBookingInvoicePayment(
   const today = new Date().toISOString().split('T')[0];
   const actor = auth.currentUser?.email || 'accounting';
   const receiptNumber = `CR-${Date.now().toString(36).toUpperCase().slice(-5)}`;
-  const partyName = buildInvoicePartyName(booking);
-  const divCode = resolveBookingDivisionCode(booking);
+  const partyName = buildInvoicePartyName(freshBooking);
+  const divCode = resolveBookingDivisionCode(freshBooking);
 
   // 1. Update Sales Invoice in accounting_docs
   await updateDoc(doc(db, 'accounting_docs', ensured.invoiceId), {
@@ -462,12 +487,12 @@ export async function recordBookingInvoicePayment(
     divisionCode: divCode,
     referenceDocNo: ensured.invoiceNumber,
     itemSummary: `${opts.paymentMethod} receipt for ${ensured.invoiceNumber}${opts.reference ? ` (${opts.reference})` : ''}`,
-    subtotalIDR: amount,
+    subtotalIDR: appliedAmount,
     taxPct: 0,
     taxAmountIDR: 0,
-    totalIDR: amount,
-    total: amount,
-    paidAmountIDR: amount,
+    totalIDR: appliedAmount,
+    total: appliedAmount,
+    paidAmountIDR: appliedAmount,
     status: 'PAID',
     createdBy: actor,
     createdAt: serverTimestamp(),
@@ -479,7 +504,7 @@ export async function recordBookingInvoicePayment(
       accountCode: DEFAULT_ACCOUNTING_SETTINGS.defaultAccounts.bankAccount,
       accountName: opts.paymentMethod || 'Bank BCA Operasional',
       divisionCode: '00',
-      debit: amount,
+      debit: appliedAmount,
       credit: 0,
       memo: `${receiptNumber} · ${ensured.invoiceNumber}`,
     },
@@ -488,7 +513,7 @@ export async function recordBookingInvoicePayment(
       accountName: 'Piutang Usaha (AR)',
       divisionCode: divCode,
       debit: 0,
-      credit: amount,
+      credit: appliedAmount,
       memo: `Settlement ${ensured.invoiceNumber} — ${partyName}`,
     },
   ];
@@ -500,19 +525,19 @@ export async function recordBookingInvoicePayment(
     description: `Customer Receipt ${receiptNumber} (${opts.paymentMethod}) — ${partyName}`,
     sourceModule: 'SALES_AR',
     lines,
-    totalDebit: amount,
-    totalCredit: amount,
+    totalDebit: appliedAmount,
+    totalCredit: appliedAmount,
     status: 'POSTED',
     createdBy: actor,
     createdAt: serverTimestamp(),
   });
 
   // 4. Update Booking status, paymentMethod & logs
-  const prevLogs = Array.isArray(booking.logs) ? booking.logs : [];
+  const prevLogs = Array.isArray(freshBooking.logs) ? freshBooking.logs : [];
   const nextLog: BookingLog = {
     timestamp: new Date().toISOString(),
     type: 'system',
-    message: `Payment received: ${amount.toLocaleString('id-ID')} IDR via ${opts.paymentMethod}${opts.reference ? ` (Ref: ${opts.reference})` : ''} · Receipt ${receiptNumber} · Status: ${isFullSettlement ? 'Paid' : 'Partially Paid'}`,
+    message: `Payment received: ${appliedAmount.toLocaleString('id-ID')} IDR via ${opts.paymentMethod}${opts.reference ? ` (Ref: ${opts.reference})` : ''} · Receipt ${receiptNumber} · Status: ${isFullSettlement ? 'Paid' : 'Partially Paid'}`,
     userName: auth.currentUser?.displayName || actor,
   };
 

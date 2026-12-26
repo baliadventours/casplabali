@@ -3,6 +3,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -235,6 +238,19 @@ export async function d1PosAtomicCommitClient(payload: {
   prependHistory?: Record<string, any> | null;
   prependPurchases?: any[];
   redeemedEntitlementId?: string;
+  redeemPatch?: {
+    entitlementId: string;
+    scannedAt: string;
+    scannedBy: string;
+    itemLabel?: string;
+    redeemLocation?: string;
+  };
+  posOrderRedeemSync?: {
+    posOrderId?: string;
+    posOrderRef?: string;
+    lastRedeemedAt: string;
+    lastRedeemedBy: string;
+  };
   extraWrites?: Array<{
     collection: string;
     docId: string;
@@ -424,6 +440,7 @@ export async function executePointsOnlyAddonCheckout(params: {
             : {}),
           active: !instantRedeem,
           status: instantRedeem ? 'inactive' : 'active',
+          purchasedAt: nowIso,
           ...(instantRedeem
             ? {
                 scannedAt: nowIso,
@@ -1085,6 +1102,15 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
   });
 
   if (tapResult.alreadyProcessed) {
+    // Still ensure linked pos_orders stays synced even if a previous attempt crashed after creating tap log
+    if (params.source === 'pos_addon' && params.posOrderId && !params.skipOrderProgressUpdate) {
+      await reconcilePosOrderFromBand({
+        posOrderId: params.posOrderId,
+        posOrderRef: params.posOrderRef,
+        bandDocId: params.bandDocId,
+        staffEmail: params.staffEmail,
+      }).catch((err) => console.warn('[posAddonEngine] repair pos_orders failed:', err));
+    }
     return { alreadyProcessed: true, recognizedIDR: 0, commissionIDR: 0 };
   }
 
@@ -1124,43 +1150,19 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
         ],
         createdBy: params.staffEmail,
         createdAt: serverTimestamp(),
-      }).catch(() => {})
+      }).catch((err) => console.warn('[posAddonEngine] accounting_journals redeem write failed:', err))
     );
   }
 
   if (params.source === 'pos_addon' && params.posOrderId && !params.skipOrderProgressUpdate) {
-    const orderRef = doc(db, 'pos_orders', params.posOrderId);
     parallelWrites.push(
-      runTransaction(db, async (tx) => {
-        const snap = await tx.get(orderRef);
-        if (!snap.exists()) return;
-        const data = snap.data() as any;
-        const totalUnits = Math.max(1, Number(data.totalUnits || data.totalItems || 1));
-        const nextRedeemed = Math.min(totalUnits, Number(data.redeemedUnits || 0) + 1);
-        const totalAmt = Number(data.totalAmount || 0);
-        const nextRecognized = Math.min(totalAmt, Number(data.recognizedRevenueIDR || 0) + revAmount);
-        const nextRecognizedComm = Math.min(
-          Number(data.totalCommissionIDR || 0),
-          Number(data.recognizedCommissionIDR || 0) + commAmount
-        );
-        const allDone = nextRedeemed >= totalUnits;
-        const hasComm = Number(data.totalCommissionIDR || 0) > 0;
-
-        tx.update(orderRef, {
-          redeemedUnits: nextRedeemed,
-          recognizedRevenueIDR: nextRecognized,
-          revenueStatus: allDone ? 'redeemed' : 'partial_redeemed',
-          status: allDone ? 'completed' : 'partial_redeemed',
-          recognizedCommissionIDR: nextRecognizedComm,
-          commissionStatus: !hasComm
-            ? 'none'
-            : allDone
-            ? 'payable'
-            : 'partial_payable',
-          lastRedeemedAt: nowIso,
-          lastRedeemedBy: params.staffEmail,
-        });
-      }).catch(() => {})
+      reconcilePosOrderFromBand({
+        posOrderId: params.posOrderId,
+        posOrderRef: params.posOrderRef,
+        bandDocId: params.bandDocId,
+        fallbackRedeemedAt: nowIso,
+        staffEmail: params.staffEmail,
+      }).catch((err) => console.warn('[posAddonEngine] pos_orders reconcile failed:', err))
     );
   }
 
@@ -1261,6 +1263,256 @@ export async function recognizeItemRedemptionFinalRevenue(params: {
   await Promise.allSettled(parallelWrites);
 
   return { alreadyProcessed: false, recognizedIDR: revAmount, commissionIDR: commAmount };
+}
+
+export interface PosOrderRedeemSnapshot {
+  totalUnits: number;
+  redeemedUnits: number;
+  recognizedRevenueIDR: number;
+  pendingRevenueIDR: number;
+  recognizedCommissionIDR: number;
+  revenueStatus: 'unearned' | 'partial_redeemed' | 'redeemed';
+  status: 'pending_redeem' | 'partial_redeemed' | 'completed';
+  commissionStatus: 'none' | 'pending_redeem' | 'partial_payable' | 'payable';
+  lastRedeemedAt?: string;
+  matchedEntitlementCount: number;
+}
+
+/**
+ * Pure helper: computes exact redemption progress for a pos_orders record directly
+ * from a wristband's entitlements & redeemedEntitlements array (zero +1 drift, zero double-count).
+ */
+export function computePosOrderRedeemSnapshot(
+  order: Record<string, any>,
+  band: {
+    id?: string;
+    entitlements?: any[];
+    redeemedEntitlements?: string[];
+  } | null | undefined
+): PosOrderRedeemSnapshot | null {
+  if (!order || !band) return null;
+  const orderId = String(order.id || '').trim();
+  const orderRefUpper = String(order.orderRef || order.refCode || '').trim().toUpperCase();
+  const entIdSet = new Set<string>(
+    Array.isArray(order.entitlementIds)
+      ? order.entitlementIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+      : []
+  );
+  const bandRedeemedSet = new Set<string>(
+    Array.isArray(band.redeemedEntitlements)
+      ? band.redeemedEntitlements.map((id: any) => String(id || '').trim()).filter(Boolean)
+      : []
+  );
+  const ents = Array.isArray(band.entitlements) ? band.entitlements : [];
+  const matchingEnts = ents.filter((e: any) => {
+    if (!e) return false;
+    const eid = String(e.id || '').trim();
+    if (eid && entIdSet.has(eid)) return true;
+    if (orderId && String(e.posOrderId || '').trim() === orderId) return true;
+    if (orderRefUpper && String(e.posOrderRef || '').trim().toUpperCase() === orderRefUpper) return true;
+    return false;
+  });
+
+  if (matchingEnts.length === 0) return null;
+
+  const isEntRedeemed = (e: any): boolean =>
+    e?.active === false ||
+    String(e?.status || '').toLowerCase() === 'inactive' ||
+    String(e?.status || '').toLowerCase() === 'redeemed' ||
+    bandRedeemedSet.has(String(e?.id || '').trim());
+
+  const totalUnits = Math.max(
+    1,
+    Number(order.totalUnits || order.totalItems || matchingEnts.length || 1)
+  );
+  const totalAmt = Math.max(0, Number(order.totalAmount || 0));
+  const totalComm = Math.max(0, Number(order.totalCommissionIDR || 0));
+  const redeemedEnts = matchingEnts.filter(isEntRedeemed);
+  const redeemedUnits = Math.min(totalUnits, redeemedEnts.length);
+  const sumRev = redeemedEnts.reduce(
+    (sum: number, e: any) => sum + Math.max(0, Math.round(Number(e?.allocatedRevenue || 0))),
+    0
+  );
+  const sumComm = redeemedEnts.reduce(
+    (sum: number, e: any) => sum + Math.max(0, Math.round(Number(e?.allocatedCommissionIDR || 0))),
+    0
+  );
+  const allDone = redeemedUnits >= totalUnits;
+  const recognizedRevenueIDR = allDone
+    ? totalAmt
+    : Math.min(
+        totalAmt,
+        sumRev > 0 ? sumRev : Math.round((totalAmt * redeemedUnits) / totalUnits)
+      );
+  const recognizedCommissionIDR = allDone ? totalComm : Math.min(totalComm, sumComm);
+  const latestScannedAt = redeemedEnts
+    .map((e: any) => String(e?.redeemedAt || e?.scannedAt || '').trim())
+    .filter(Boolean)
+    .sort()
+    .pop();
+
+  return {
+    totalUnits,
+    redeemedUnits,
+    recognizedRevenueIDR,
+    pendingRevenueIDR: Math.max(0, totalAmt - recognizedRevenueIDR),
+    recognizedCommissionIDR,
+    revenueStatus: allDone ? 'redeemed' : redeemedUnits > 0 ? 'partial_redeemed' : 'unearned',
+    status: allDone ? 'completed' : redeemedUnits > 0 ? 'partial_redeemed' : 'pending_redeem',
+    commissionStatus:
+      totalComm <= 0
+        ? 'none'
+        : allDone
+        ? 'payable'
+        : redeemedUnits > 0
+        ? 'partial_payable'
+        : 'pending_redeem',
+    ...(latestScannedAt ? { lastRedeemedAt: latestScannedAt } : {}),
+    matchedEntitlementCount: matchingEnts.length,
+  };
+}
+
+/**
+ * Reconciles and persists a pos_orders record directly from its linked rfid_wristbands document.
+ * Safe and idempotent to call after redeem, on retry, or from Transactions sync repair.
+ */
+export async function reconcilePosOrderFromBand(params: {
+  posOrderId?: string;
+  posOrderRef?: string;
+  bandDocId?: string;
+  bandSnapshot?: {
+    id?: string;
+    uid?: string;
+    bandCode?: string;
+    guestName?: string;
+    bookingId?: string;
+    entitlements?: any[];
+    redeemedEntitlements?: string[];
+  } | null;
+  orderSnapshot?: Record<string, any> | null;
+  fallbackRedeemedAt?: string;
+  staffEmail?: string;
+  alsoPostMissingRevenueJournals?: boolean;
+}): Promise<{ updated: boolean; snapshot: PosOrderRedeemSnapshot | null; posOrderId?: string }> {
+  let orderId = String(params.posOrderId || params.orderSnapshot?.id || '').trim();
+  let orderData: Record<string, any> | null = params.orderSnapshot ? { ...params.orderSnapshot } : null;
+
+  if (!orderData && orderId) {
+    const snap = await getDoc(doc(db, 'pos_orders', orderId));
+    if (snap.exists()) orderData = { id: snap.id, ...(snap.data() as any) };
+  }
+  if (!orderData && params.posOrderRef) {
+    const refUpper = params.posOrderRef.trim().toUpperCase();
+    const listSnap = await getDocs(query(collection(db, 'pos_orders'), limit(400)));
+    const found = listSnap.docs.find((d) => {
+      const data = d.data() as any;
+      return String(data?.orderRef || data?.refCode || '').trim().toUpperCase() === refUpper;
+    });
+    if (found) {
+      orderId = found.id;
+      orderData = { id: found.id, ...(found.data() as any) };
+    }
+  }
+  if (!orderData || !orderId) return { updated: false, snapshot: null };
+
+  const bandId = String(params.bandDocId || orderData.bandDocId || params.bandSnapshot?.id || '').trim();
+  let bandData: Record<string, any> | null = params.bandSnapshot ? { ...params.bandSnapshot } : null;
+  if (!bandData && bandId) {
+    const bandSnap = await getDoc(doc(db, 'rfid_wristbands', bandId));
+    if (bandSnap.exists()) bandData = { id: bandSnap.id, ...(bandSnap.data() as any) };
+  }
+  if (!bandData) return { updated: false, snapshot: null, posOrderId: orderId };
+
+  const snapshot = computePosOrderRedeemSnapshot({ ...orderData, id: orderId }, bandData);
+  if (!snapshot) return { updated: false, snapshot: null, posOrderId: orderId };
+
+  const nowIso = new Date().toISOString();
+  const actorEmail = params.staffEmail || auth.currentUser?.email || 'system-sync';
+  const isChanged =
+    Number(orderData.redeemedUnits || 0) !== snapshot.redeemedUnits ||
+    Number(orderData.recognizedRevenueIDR || 0) !== snapshot.recognizedRevenueIDR ||
+    String(orderData.revenueStatus || '') !== snapshot.revenueStatus ||
+    String(orderData.status || '') !== snapshot.status ||
+    Number(orderData.recognizedCommissionIDR || 0) !== snapshot.recognizedCommissionIDR;
+
+  if (isChanged) {
+    await setDoc(
+      doc(db, 'pos_orders', orderId),
+      {
+        redeemedUnits: snapshot.redeemedUnits,
+        recognizedRevenueIDR: snapshot.recognizedRevenueIDR,
+        revenueStatus: snapshot.revenueStatus,
+        status: snapshot.status,
+        recognizedCommissionIDR: snapshot.recognizedCommissionIDR,
+        commissionStatus: snapshot.commissionStatus,
+        ...(snapshot.lastRedeemedAt || params.fallbackRedeemedAt
+          ? { lastRedeemedAt: snapshot.lastRedeemedAt || params.fallbackRedeemedAt }
+          : {}),
+        lastRedeemedBy: orderData.lastRedeemedBy || actorEmail,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+  }
+
+  // Optionally backfill missing final-revenue ERP/Accounting journals when repairing past desynced redeems
+  if (params.alsoPostMissingRevenueJournals && snapshot.redeemedUnits > 0 && bandId) {
+    const orderRefUpper = String(orderData.orderRef || orderData.refCode || '').trim().toUpperCase();
+    const entIdSet = new Set<string>(
+      Array.isArray(orderData.entitlementIds)
+        ? orderData.entitlementIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+        : []
+    );
+    const bandRedeemedSet = new Set<string>(
+      Array.isArray(bandData.redeemedEntitlements)
+        ? bandData.redeemedEntitlements.map((id: any) => String(id || '').trim()).filter(Boolean)
+        : []
+    );
+    const ents = Array.isArray(bandData.entitlements) ? bandData.entitlements : [];
+    const redeemedEnts = ents.filter((e: any) => {
+      if (!e) return false;
+      const eid = String(e.id || '').trim();
+      const matchesOrder =
+        (eid && entIdSet.has(eid)) ||
+        String(e.posOrderId || '').trim() === orderId ||
+        (orderRefUpper && String(e.posOrderRef || '').trim().toUpperCase() === orderRefUpper);
+      if (!matchesOrder) return false;
+      return (
+        e?.active === false ||
+        String(e?.status || '').toLowerCase() === 'inactive' ||
+        String(e?.status || '').toLowerCase() === 'redeemed' ||
+        bandRedeemedSet.has(eid)
+      );
+    });
+
+    await Promise.allSettled(
+      redeemedEnts.map((ent: any) =>
+        recognizeItemRedemptionFinalRevenue({
+          bandDocId: bandId,
+          bandUid: String(bandData?.uid || orderData?.bandUid || orderData?.bandCode || bandId),
+          bandCode: String(bandData?.bandCode || orderData?.bandCode || bandId),
+          guestName: String(bandData?.guestName || orderData?.customerName || 'Guest'),
+          bookingId: String(bandData?.bookingId || orderData?.bookingId || orderData?.orderRef || ''),
+          entitlementId: String(ent.id),
+          itemName: String(ent.name || 'Add-On'),
+          categoryKey: (ent.categoryKey || 'watersport') as CategoryModuleKey,
+          divisionCode: ent.divisionCode,
+          allocatedRevenueIDR: Number(ent.allocatedRevenue || 0),
+          source: 'pos_addon',
+          posOrderId: orderId,
+          posOrderRef: String(orderData?.orderRef || orderData?.refCode || ''),
+          agentId: ent.agentId || orderData?.agentId || undefined,
+          agentName: ent.agentName || orderData?.agentName || undefined,
+          commissionPct: Number(ent.commissionPct || 0),
+          allocatedCommissionIDR: Number(ent.allocatedCommissionIDR || 0),
+          staffEmail: actorEmail,
+          skipOrderProgressUpdate: true,
+        })
+      )
+    );
+  }
+
+  return { updated: isChanged, snapshot, posOrderId: orderId };
 }
 
 /**

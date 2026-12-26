@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -233,6 +235,7 @@ export default function AgentDetailDrawer({
   const [settingsNotes, setSettingsNotes] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
+  const verifyingSubmissionRef = useRef<string | null>(null);
 
   // Sync local form states when selected agent changes
   useEffect(() => {
@@ -898,18 +901,50 @@ export default function AgentDetailDrawer({
       onToast('error', 'Only Accounting, Manager, or Super Admin can verify payments.');
       return;
     }
+    if (verifyingSubmissionRef.current === sub.id || submissionBusyId === sub.id) {
+      return;
+    }
+    verifyingSubmissionRef.current = sub.id;
     setSubmissionBusyId(sub.id);
+    let claimed = false;
+
     try {
+      const subRef = doc(db, 'agent_payment_submissions', sub.id);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(subRef);
+        if (!snap.exists()) throw new Error('Payment submission not found.');
+        const currentStatus = String(snap.data()?.status || '').toLowerCase();
+        if (currentStatus === 'verified') {
+          throw new Error('This payment submission has already been verified.');
+        }
+        if (currentStatus === 'rejected') {
+          throw new Error('This payment submission has already been rejected.');
+        }
+        if (currentStatus === 'verifying') {
+          throw new Error('This payment submission is currently being verified.');
+        }
+        tx.update(subRef, { status: 'verifying', updatedAt: serverTimestamp() });
+      });
+      claimed = true;
+
       const targetIds: string[] = Array.isArray(sub.bookingIds) ? sub.bookingIds : [];
       let remaining = Math.max(0, Number(sub.amountIDR || 0));
       let recordedCount = 0;
+      let skippedAlreadyPaidCount = 0;
 
       for (const bId of targetIds) {
         if (remaining <= 0) break;
-        const b = matchedBookings.find((x) => x.id === bId);
+        const freshSnap = await getDoc(doc(db, 'bookings', bId));
+        const b: Booking | undefined = freshSnap.exists()
+          ? ({ id: freshSnap.id, ...(freshSnap.data() as Omit<Booking, 'id'>) } as Booking)
+          : matchedBookings.find((x) => x.id === bId);
         if (!b) continue;
         const { balanceDue } = resolveInvoiceAmounts(b);
-        const applyAmt = balanceDue > 0 ? Math.min(remaining, balanceDue) : remaining;
+        if (b.paymentStatus === 'paid' || balanceDue <= 0) {
+          skippedAlreadyPaidCount += 1;
+          continue;
+        }
+        const applyAmt = Math.min(remaining, balanceDue);
         if (applyAmt <= 0) continue;
         await recordBookingInvoicePayment(b, {
           amountIDR: applyAmt,
@@ -924,7 +959,22 @@ export default function AgentDetailDrawer({
         recordedCount += 1;
       }
 
-      await updateDoc(doc(db, 'agent_payment_submissions', sub.id), {
+      if (targetIds.length > 0 && recordedCount === 0 && skippedAlreadyPaidCount > 0) {
+        await updateDoc(subRef, {
+          status: 'rejected',
+          rejectedAt: new Date().toISOString(),
+          rejectionReason: 'Duplicate payment — linked invoice is already fully paid.',
+          duplicateBlocked: true,
+          updatedAt: serverTimestamp(),
+        });
+        onToast(
+          'error',
+          'Blocked duplicate payment: linked invoice is already fully paid. No second receipt was issued.'
+        );
+        return;
+      }
+
+      await updateDoc(subRef, {
         status: 'verified',
         verifiedAt: new Date().toISOString(),
         recordedBookingsCount: recordedCount,
@@ -937,8 +987,19 @@ export default function AgentDetailDrawer({
           : 'Payment confirmation marked verified.'
       );
     } catch (err: any) {
+      if (claimed) {
+        try {
+          await updateDoc(doc(db, 'agent_payment_submissions', sub.id), {
+            status: 'pending_verification',
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Best-effort restore
+        }
+      }
       onToast('error', err?.message || 'Failed to verify payment confirmation.');
     } finally {
+      verifyingSubmissionRef.current = null;
       setSubmissionBusyId(null);
     }
   };
