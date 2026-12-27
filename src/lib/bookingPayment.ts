@@ -143,9 +143,14 @@ export function resolveBookingDivisionCode(booking: Partial<Booking>): '00' | '0
   if (isBundledPackage) return '04';
 
   const cat = String(booking.bookedItems?.[0]?.category || '').toLowerCase();
-  if (cat === 'boat' || title.includes('boat') || title.includes('fastboat')) return '01';
+  if (
+    cat === 'activity' ||
+    /banana|donut|doughnut|flyfish|fly\s*fish|flying\s*fish|sofa\s*boat|glass\s*bottom|jetski|jet\s*ski|snorkel|parasail|seawalker|watersport|water\s*sport/.test(title)
+  ) {
+    return '03';
+  }
   if (cat === 'meal' || title.includes('lunch') || title.includes('buffet') || title.includes('f&b')) return '02';
-  if (cat === 'activity' || title.includes('jetski') || title.includes('snorkel') || title.includes('watersport')) return '03';
+  if (cat === 'boat' || title.includes('boat') || title.includes('fastboat')) return '01';
   return '04';
 }
 

@@ -225,6 +225,8 @@ export function deriveBundledRedeemableItems(
         label: clean,
         category: /lunch|meal|buffet|drink/i.test(clean)
           ? 'Meal'
+          : /banana|donut|doughnut|flyfish|fly\s*fish|flying\s*fish|sofa\s*boat|glass\s*bottom|jetski|jet\s*ski|snorkel|kayak|canoe|watersport|water\s*sport|seawalker|parasail/i.test(clean)
+          ? 'Activity'
           : /boarding|gate|boat|check-in/i.test(clean)
           ? 'Gate'
           : 'Activity',

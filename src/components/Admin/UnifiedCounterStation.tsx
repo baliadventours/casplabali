@@ -560,7 +560,7 @@ export default function UnifiedCounterStation({
 
   // Redeem state
   const [redeemingItemId, setRedeemingItemId] = useState<string | null>(null);
-  const [showRedeemTracker, setShowRedeemTracker] = useState<boolean>(true);
+  const [showRedeemTracker, setShowRedeemTracker] = useState<boolean>(false);
 
   useEffect(() => {
     if (initialBandId) {
@@ -1135,7 +1135,10 @@ export default function UnifiedCounterStation({
           (!packageEntitlements[0].active || packageEntitlements[0].status === 'inactive');
 
         matchedCategoryProduct.includedItems.forEach((inc, idx) => {
-          const cKey = inc.categoryKey || 'tour';
+          const cKey = resolveEntitlementCategoryKey({
+            name: inc.label,
+            categoryKey: inc.categoryKey,
+          });
           const lower = inc.label.toLowerCase();
           const isDepart =
             lower.includes('bali - nusa penida') ||
@@ -3824,152 +3827,9 @@ export default function UnifiedCounterStation({
                   </div>
                 )}
 
-                {/* REDEEM TRACKER FOR THIS REDEEM POINT (To Redeem Today vs Redeemed Today) */}
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden shadow-2xs">
-                  <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowRedeemTracker((prev) => !prev)}
-                      className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
-                    >
-                      <div className="w-7 h-7 rounded-lg bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center shrink-0">
-                        <BarChart3 className="w-3.5 h-3.5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#0F172A] truncate">
-                          {activeCounterLabel} · Redeem Tracker
-                        </div>
-                        <div className="text-[11px] text-[#64748B] tabular-nums">
-                          Today ({todayRedeemTracker.todayYmd}) · {todayRedeemTracker.totalRedeemed}{' '}
-                          / {todayRedeemTracker.totalToRedeem} redeemed
-                          {todayRedeemTracker.totalRemaining > 0
-                            ? ` · ${todayRedeemTracker.totalRemaining} left`
-                            : ''}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('report')}
-                        className="text-[11px] font-bold text-[#0F766E] hover:text-[#115E59] hover:underline cursor-pointer"
-                      >
-                        Report
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowRedeemTracker((prev) => !prev)}
-                        aria-label="Toggle Redeem Tracker"
-                        className="w-7 h-7 rounded-lg bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-[#475569] flex items-center justify-center cursor-pointer"
-                      >
-                        {showRedeemTracker ? (
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  {showRedeemTracker && (
-                    <div className="p-3.5">
-                      {todayRedeemTracker.items.length === 0 ? (
-                        <div className="py-3 text-center text-xs text-[#64748B]">
-                          {todayRedeemTracker.pendingOtherDatesCount > 0 ? (
-                            <span>
-                              No {activeCounterLabel.toLowerCase()} items scheduled for today ·{' '}
-                              <span className="font-semibold text-[#0F172A] tabular-nums">
-                                {todayRedeemTracker.pendingOtherDatesCount}
-                              </span>{' '}
-                              pending on other booking dates.
-                            </span>
-                          ) : (
-                            <>
-                              No {activeCounterLabel.toLowerCase()} items scheduled on wristbands for
-                              today yet.
-                            </>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 tabular-nums">
-                          {/* Column 1: To Redeem Today */}
-                          <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3 space-y-2">
-                            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-1.5">
-                              <span className="text-[11px] font-bold uppercase tracking-wider text-[#475569]">
-                                To Redeem Today
-                              </span>
-                              <span className="text-xs font-bold text-[#0F172A]">
-                                {todayRedeemTracker.totalToRedeem.toLocaleString()}
-                              </span>
-                            </div>
-                            <div className="space-y-1.5">
-                              {todayRedeemTracker.items.map((row) => (
-                                <div
-                                  key={`to-${row.itemLabel}`}
-                                  className="flex items-center justify-between gap-2 text-xs"
-                                >
-                                  <span className="font-medium text-[#0F172A] truncate">
-                                    {row.itemLabel}
-                                  </span>
-                                  <span className="font-bold text-[#0F172A] shrink-0">
-                                    {row.toRedeem.toLocaleString()}
-                                    {row.remaining > 0 && (
-                                      <span className="ml-1.5 text-[10px] font-semibold text-amber-700">
-                                        ({row.remaining} left)
-                                      </span>
-                                    )}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-
-                          {/* Column 2: Redeemed Today */}
-                          <div className="rounded-xl bg-[#F0FDFA] border border-[#99F6E4] p-3 space-y-2">
-                            <div className="flex items-center justify-between border-b border-[#99F6E4] pb-1.5">
-                              <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
-                                Redeemed Today
-                              </span>
-                              <span className="text-xs font-bold text-[#0F766E]">
-                                {todayRedeemTracker.totalRedeemed.toLocaleString()}
-                              </span>
-                            </div>
-                            <div className="space-y-1.5">
-                              {todayRedeemTracker.items.map((row) => {
-                                const pct =
-                                  row.toRedeem > 0
-                                    ? Math.min(100, Math.round((row.redeemed / row.toRedeem) * 100))
-                                    : 0;
-                                return (
-                                  <div key={`red-${row.itemLabel}`} className="space-y-1">
-                                    <div className="flex items-center justify-between gap-2 text-xs">
-                                      <span className="font-medium text-[#0F172A] truncate">
-                                        {row.itemLabel}
-                                      </span>
-                                      <span className="font-bold text-[#0F766E] shrink-0">
-                                        {row.redeemed.toLocaleString()}
-                                      </span>
-                                    </div>
-                                    <div className="w-full h-1 rounded-full bg-white/80 overflow-hidden">
-                                      <div
-                                        className="h-full rounded-full bg-[#0F766E] transition-all"
-                                        style={{ width: `${pct}%` }}
-                                      />
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
+                {/* SCANNER BUTTON FIRST (moved up above redeem counters) */}
                 {!attachedBand ? (
-                  <div className="bg-white border border-[#E2E8F0] rounded-3xl p-8 sm:p-10 text-center space-y-5">
+                  <div className="bg-white border border-[#E2E8F0] rounded-3xl p-6 sm:p-8 text-center space-y-4">
                     <button
                       type="button"
                       onClick={handleOneClickScan}
@@ -4136,6 +3996,148 @@ export default function UnifiedCounterStation({
                     )}
                   </div>
                 )}
+
+                {/* REDEEM NUMBERS BELOW SCANNER — SPLIT INTO 2 BOLD CARDS + FULL REPORT BUTTON */}
+                <div className="space-y-3 tabular-nums">
+                  <div className="grid grid-cols-2 gap-3">
+                    {/* Card 1: To Redeem Today */}
+                    <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-w-0">
+                      <div className="text-4xl sm:text-5xl font-extrabold tracking-tight text-[#0F172A] leading-none">
+                        {todayRedeemTracker.totalToRedeem.toLocaleString()}
+                      </div>
+                      <div className="mt-2.5 space-y-0.5">
+                        <div className="text-xs sm:text-sm font-bold text-[#475569]">
+                          to redeem today
+                        </div>
+                        <div className="text-[11px] font-medium text-[#64748B] truncate">
+                          {todayRedeemTracker.totalRemaining > 0
+                            ? `${todayRedeemTracker.totalRemaining.toLocaleString()} left`
+                            : todayRedeemTracker.pendingOtherDatesCount > 0
+                            ? `${todayRedeemTracker.pendingOtherDatesCount.toLocaleString()} on other dates`
+                            : todayRedeemTracker.todayYmd}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Card 2: Redeemed */}
+                    <div className="bg-[#F0FDFA] border border-[#99F6E4] rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs min-w-0">
+                      <div className="text-4xl sm:text-5xl font-extrabold tracking-tight text-[#0F766E] leading-none">
+                        {todayRedeemTracker.totalRedeemed.toLocaleString()}
+                      </div>
+                      <div className="mt-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs sm:text-sm font-bold text-[#0F766E]">
+                            redeemed
+                          </span>
+                          <span className="text-[11px] font-bold text-[#0F766E]/80 shrink-0">
+                            {todayRedeemTracker.totalToRedeem > 0
+                              ? `${Math.min(
+                                  100,
+                                  Math.round(
+                                    (todayRedeemTracker.totalRedeemed /
+                                      todayRedeemTracker.totalToRedeem) *
+                                      100
+                                  )
+                                )}%`
+                              : '0%'}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-white/80 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#0F766E] transition-all"
+                            style={{
+                              width: `${
+                                todayRedeemTracker.totalToRedeem > 0
+                                  ? Math.min(
+                                      100,
+                                      Math.round(
+                                        (todayRedeemTracker.totalRedeemed /
+                                          todayRedeemTracker.totalToRedeem) *
+                                          100
+                                      )
+                                    )
+                                  : 0
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Full Report Button + Optional Item Breakdown Toggle */}
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('report')}
+                      className="flex-1 px-4 py-3 rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0F766E] hover:bg-[#F0FDFA] text-[#0F172A] hover:text-[#0F766E] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-2xs"
+                    >
+                      <BarChart3 className="w-4 h-4 text-[#0F766E]" />
+                      <span>Full report</span>
+                    </button>
+
+                    {todayRedeemTracker.items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRedeemTracker((prev) => !prev)}
+                        aria-label="Toggle item breakdown"
+                        className="px-3.5 py-3 rounded-2xl bg-white border border-[#E2E8F0] hover:bg-slate-50 text-[#475569] text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 shadow-2xs"
+                      >
+                        <span>Items ({todayRedeemTracker.items.length})</span>
+                        {showRedeemTracker ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {showRedeemTracker && todayRedeemTracker.items.length > 0 && (
+                    <div className="bg-white border border-[#E2E8F0] rounded-2xl p-3.5 space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] pb-1 border-b border-[#F1F5F9]">
+                        {activeCounterLabel} Breakdown · {todayRedeemTracker.todayYmd}
+                      </div>
+                      <div className="space-y-2">
+                        {todayRedeemTracker.items.map((row) => {
+                          const pct =
+                            row.toRedeem > 0
+                              ? Math.min(100, Math.round((row.redeemed / row.toRedeem) * 100))
+                              : 0;
+                          return (
+                            <div key={row.itemLabel} className="space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-semibold text-[#0F172A] truncate">
+                                  {row.itemLabel}
+                                </span>
+                                <span className="font-bold shrink-0">
+                                  <span className="text-[#0F766E]">
+                                    {row.redeemed.toLocaleString()}
+                                  </span>
+                                  <span className="text-[#94A3B8] font-medium"> / </span>
+                                  <span className="text-[#0F172A]">
+                                    {row.toRedeem.toLocaleString()}
+                                  </span>
+                                  {row.remaining > 0 && (
+                                    <span className="ml-1.5 text-[10px] font-semibold text-amber-700">
+                                      ({row.remaining} left)
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                              <div className="w-full h-1 rounded-full bg-slate-100 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#0F766E] transition-all"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

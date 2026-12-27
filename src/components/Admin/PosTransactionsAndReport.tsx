@@ -341,13 +341,19 @@ export default function PosTransactionsAndReport({
         const eCat = String(e.category || '').toUpperCase();
         const eSum = String(e.summary || '').toLowerCase();
         const eLoc = String(e.stationLabel || '').toLowerCase();
+        const isWatersportBoat =
+          /banana|donut|doughnut|flyfish|fly\s*fish|flying\s*fish|sofa\s*boat|tube\s*boat|glass\s*bottom|jetski|jet\s*ski|snorkel|kayak|canoe|diving|parasail|seawalker/.test(eSum) ||
+          eLoc.includes('watersport');
         const matchesCat =
-          eCat === activeCatUpper ||
-          eCat.includes(activeCatUpper) ||
-          (activeCatUpper === 'BOAT' && (eSum.includes('boat') || eSum.includes('penida') || eLoc.includes('boat'))) ||
-          (activeCatUpper === 'FNB' && (eCat === 'MEAL' || eLoc.includes('f&b') || eSum.includes('lunch') || eSum.includes('buffet'))) ||
-          (activeCatUpper === 'WATERSPORT' && (eLoc.includes('watersport') || /banana|jetski|snorkel|donut|kayak|canoe|diving/.test(eSum))) ||
-          (activeCatUpper === 'TOUR' && (eCat === 'PACKAGE' || eLoc.includes('tour') || /tour|island|kelingking|diamond|broken|angel/.test(eSum)));
+          (activeCatUpper === 'BOAT' &&
+            !isWatersportBoat &&
+            (eCat === 'BOAT' || eSum.includes('boat') || eSum.includes('penida') || eLoc.includes('boat'))) ||
+          (activeCatUpper === 'FNB' &&
+            (eCat === 'FNB' || eCat === 'MEAL' || eLoc.includes('f&b') || eSum.includes('lunch') || eSum.includes('buffet'))) ||
+          (activeCatUpper === 'WATERSPORT' &&
+            (eCat === 'WATERSPORT' || isWatersportBoat)) ||
+          (activeCatUpper === 'TOUR' &&
+            (eCat === 'TOUR' || eCat === 'PACKAGE' || eLoc.includes('tour') || /tour|island|kelingking|diamond|broken|angel/.test(eSum)));
         if (!matchesCat) return false;
       }
       if ((mode === 'stats' || !enableCashDrawer) && e.type !== 'REDEEM') return false;

@@ -216,7 +216,15 @@ export const CATEGORY_MODULES: CategoryModuleDefinition[] = [
       'canoe',
       'seawalker',
       'donut',
+      'doughnut',
       'rolling',
+      'flyfish',
+      'fly fish',
+      'flying fish',
+      'sofa boat',
+      'tube boat',
+      'glass bottom',
+      'wakeboard',
       'equipment',
       'manta',
     ],
@@ -351,6 +359,17 @@ export function resolveItemIconKey(
   return 'tour';
 }
 
+/** Towable/watersport rides whose names contain "boat" (e.g., Banana Boat, Donut Boat). */
+export const WATERSPORT_BOAT_PHRASE_RE =
+  /banana\s*boat|donut\s*boat|doughnut\s*boat|rolling\s*donut|sofa\s*boat|tube\s*boat|fly\s*fish|flyfish|flying\s*fish|glass\s*bottom\s*boat|water\s*sport|watersport|jet\s*ski|jetski/i;
+
+const EXPLICIT_BOAT_TRANSFER_RE =
+  /fast\s*boat|fastboat|ferry|boarding|harbor|harbour|sanur|return\s*boat|depart(?:ure)?\s*boat|boat\s*transfer|charter|crossing/i;
+
+export function isWatersportBoatPhrase(text?: string | null): boolean {
+  return WATERSPORT_BOAT_PHRASE_RE.test(String(text || ''));
+}
+
 /**
  * Resolves which single counter category owns a wristband entitlement item.
  * Strict counter enforcement: every item belongs to exactly ONE physical counter (tour/boat/watersport/fnb).
@@ -361,6 +380,13 @@ export function resolveEntitlementCategoryKey(item: {
   checkpointCategory?: string;
   categoryKey?: string;
 }): CounterCategoryKey {
+  const text = `${item.name || ''} ${item.checkpointCategory || ''} ${item.category || ''}`.toLowerCase();
+
+  // Always override stale "boat" metadata for watersport rides containing "boat" (e.g., Banana Boat, Donut Boat)
+  if (isWatersportBoatPhrase(text)) {
+    return 'watersport';
+  }
+
   if (
     item.categoryKey === 'tour' ||
     item.categoryKey === 'watersport' ||
@@ -370,10 +396,8 @@ export function resolveEntitlementCategoryKey(item: {
     return item.categoryKey;
   }
 
-  const text = `${item.name || ''} ${item.checkpointCategory || ''} ${item.category || ''}`.toLowerCase();
-
-  // Check specific non-tour categories first so bundled items route strictly to their own counter
-  if (CATEGORY_MODULE_BY_KEY.boat.entitlementKeywords.some((kw) => text.includes(kw))) {
+  // Check explicit boat transfers before broad activity keywords (e.g., "Fastboat to Snorkel Trip")
+  if (EXPLICIT_BOAT_TRANSFER_RE.test(text)) {
     return 'boat';
   }
   if (CATEGORY_MODULE_BY_KEY.fnb.entitlementKeywords.some((kw) => text.includes(kw))) {
@@ -381,6 +405,9 @@ export function resolveEntitlementCategoryKey(item: {
   }
   if (CATEGORY_MODULE_BY_KEY.watersport.entitlementKeywords.some((kw) => text.includes(kw))) {
     return 'watersport';
+  }
+  if (CATEGORY_MODULE_BY_KEY.boat.entitlementKeywords.some((kw) => text.includes(kw))) {
+    return 'boat';
   }
   if (item.checkpointCategory === 'Transport' || item.category === 'Transport') return 'boat';
   if (item.checkpointCategory === 'Meal' || item.category === 'Meal') return 'fnb';

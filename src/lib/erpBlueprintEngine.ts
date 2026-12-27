@@ -68,11 +68,15 @@ export const DIVISION_MAP: Record<DivisionCode, ErpDivision> = ERP_DIVISIONS.red
 
 export function resolveDivisionFromCategory(categoryOrLabel?: string): DivisionCode {
   const s = String(categoryOrLabel || '').toLowerCase();
-  if (/boat|fastboat|ferry|boarding|crossing|harbor|port|transport/.test(s)) return '01';
+  if (/banana\s*boat|donut\s*boat|doughnut\s*boat|rolling\s*donut|sofa\s*boat|tube\s*boat|fly\s*fish|flyfish|flying\s*fish|glass\s*bottom\s*boat|watersport|water\s*sport|jetski|jet\s*ski/.test(s))
+    return '03';
+  if (/fast\s*boat|fastboat|ferry|boarding|crossing|harbor|harbour|return\s*boat|depart(?:ure)?\s*boat|boat\s*transfer/.test(s))
+    return '01';
   if (/meal|buffet|lunch|dinner|breakfast|drink|resto|restoran|f&b|food|beverage|cafe|bar/.test(s))
     return '02';
-  if (/watersport|snorkel|dive|diving|banana|jetski|jet ski|paddle|kayak|activity|equipment|rental/.test(s))
+  if (/watersport|snorkel|dive|diving|banana|donut|parasail|seawalker|jetski|jet ski|paddle|kayak|canoe|activity|equipment|rental/.test(s))
     return '03';
+  if (/boat|port|transport/.test(s)) return '01';
   if (/tour|trip|penida|island|excursion|guide|package|sightseeing/.test(s)) return '04';
   return '00';
 }
