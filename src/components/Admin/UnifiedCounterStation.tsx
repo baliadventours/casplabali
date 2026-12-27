@@ -3765,33 +3765,8 @@ export default function UnifiedCounterStation({
             {/* VIEW C: SIMPLE ROLE-FOCUSED SCANNER & REDEEM (Boat / Watersport / Tour / F&B / Counter) */}
             {activeTab === 'redeem' && (
               <div className="max-w-2xl mx-auto space-y-4">
-                {/* Inline Band Scanner at top for simple role scanners (no POS Order Box column) */}
-                {!showRightOrderColumn && (
-                  <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 shadow-2xs space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] flex items-center justify-center shrink-0">
-                          <stationMeta.icon className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <h2 className="text-sm font-bold text-[#0F172A] truncate">
-                            {stationMeta.title}
-                          </h2>
-                          <p className="text-[11px] text-[#64748B] truncate">
-                            {stationMeta.subtitle}
-                          </p>
-                        </div>
-                      </div>
-                      {isBoatRole && boatBoardingMode !== 'manual' && (
-                        <span className="text-[11px] font-bold text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] px-2.5 py-1 rounded-lg tabular-nums shrink-0">
-                          {boardedSessionCount} boarded
-                        </span>
-                      )}
-                    </div>
-
-                    {renderBandScannerBox(false)}
-                  </div>
-                )}
+                {/* Show attached guest bar with Next Guest button only after a band is scanned */}
+                {!showRightOrderColumn && attachedBand && renderBandScannerBox(false)}
 
                 {/* BOAT ROLE ONLY: Clean 3-button Depart / Return / Both Boarding Leg Selector */}
                 {isBoatRole && (
