@@ -334,6 +334,7 @@ export default function UnifiedCounterStation({
   // Collapsible Sidebar & Fullscreen State
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [internalFullScreen, setInternalFullScreen] = useState(false);
   const isFullScreenActive = controlledFullScreen ?? internalFullScreen;
 
@@ -391,6 +392,7 @@ export default function UnifiedCounterStation({
       if (tab === 'topup' && !canUseTopUp) return;
       setInternalView(tab);
       setMobileSidebarOpen(false);
+      if (tab !== 'pos') setMobileCartOpen(false);
       onTabChange?.(tab);
     },
     [isRedeemOnly, canUseTopUp, onTabChange]
@@ -2871,7 +2873,7 @@ export default function UnifiedCounterStation({
   const isOverlayMenuTab =
     activeTab === 'stats' || activeTab === 'transactions' || activeTab === 'report';
   const showLeftSidebar = !hideSidebar && !isRedeemOnly;
-  const showRightOrderColumn = canUsePos && !isOverlayMenuTab;
+  const showRightOrderColumn = canUsePos && !isOverlayMenuTab && activeTab === 'pos';
 
   const sidebarItems = useMemo(() => {
     const list: Array<{
@@ -3412,7 +3414,11 @@ export default function UnifiedCounterStation({
           )}
 
           {/* Center Scrollable Content */}
-          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 lg:p-5 pb-24">
+          <div
+            className={`flex-1 overflow-y-auto p-3.5 sm:p-4 lg:p-5 ${
+              activeTab === 'pos' && canUsePos ? 'pb-40 lg:pb-6' : 'pb-28 lg:pb-6'
+            }`}
+          >
             {/* VIEW A: POS CATALOG */}
             {activeTab === 'pos' && canUsePos && (
               <div className="space-y-3.5">
@@ -3589,7 +3595,7 @@ export default function UnifiedCounterStation({
                 onSubmit={handleConfirmTopUp}
                 className="max-w-2xl mx-auto bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xs"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-start justify-between gap-3">
                   <div>
                     <h2 className="text-lg font-bold text-[#0F172A]">Top Up Band Wallet</h2>
                     <p className="text-xs text-[#64748B] mt-0.5">
@@ -3597,7 +3603,7 @@ export default function UnifiedCounterStation({
                     </p>
                   </div>
                   {attachedBand && (
-                    <div className="text-right tabular-nums">
+                    <div className="text-right tabular-nums shrink-0">
                       <div className="text-[11px] text-[#64748B]">After Top-Up</div>
                       <div className="text-base font-bold text-[#0F766E]">
                         {formatIDR((bandPointsBalance + parsedTopUpPoints) * NFC_COIN_VALUE_IDR)}
@@ -3607,6 +3613,11 @@ export default function UnifiedCounterStation({
                       </div>
                     </div>
                   )}
+                </div>
+
+                {/* Inline Band Scanner (no overlapping POS cart on mobile or desktop) */}
+                <div className="p-3 rounded-xl bg-[#FAFBF9] border border-[#E2E8F0]">
+                  {renderBandScannerBox(true)}
                 </div>
 
                 {/* Preset Amounts (IDR-first) */}
@@ -3747,7 +3758,7 @@ export default function UnifiedCounterStation({
                   ) : !attachedBand ? (
                     <>
                       <ScanLine className="w-4 h-4" />
-                      <span>Scan Band on Right to Top Up</span>
+                      <span>Scan Band Above to Top Up</span>
                     </>
                   ) : (
                     <>
@@ -4152,21 +4163,52 @@ export default function UnifiedCounterStation({
         </div>
 
         {/* =============================================================== */}
-        {/* RIGHT COLUMN: BAND SCANNER DIRECTLY ABOVE THE ORDER BOX         */}
-        {/* (Shown only for F&B Restaurant POS and Counter POS/Top-Up)      */}
+        {/* RIGHT COLUMN (DESKTOP) / SLIDE-UP SHEET (MOBILE) FOR ADD-ON POS */}
         {/* =============================================================== */}
         {showRightOrderColumn && (
-          <aside className="w-full lg:w-[370px] xl:w-[400px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E2E8F0] flex flex-col min-h-0">
-            {/* TOP SECTION: BAND SCANNER (POSITIONED DIRECTLY ABOVE ORDER BOX) */}
-            <div className="p-3.5 border-b border-[#E2E8F0] bg-[#FAFBF9] shrink-0">
-              {renderBandScannerBox(true)}
-            </div>
-
-            {/* BOTTOM SECTION: ORDER BOX (DIRECTLY BELOW BAND SCANNER) */}
-            <form
-              onSubmit={handleCompletePosSale}
-              className="flex-1 flex flex-col min-h-0 overflow-hidden"
+          <>
+            {mobileCartOpen && (
+              <div
+                className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs lg:hidden"
+                onClick={() => setMobileCartOpen(false)}
+                aria-hidden="true"
+              />
+            )}
+            <aside
+              className={
+                mobileCartOpen
+                  ? 'fixed inset-x-0 bottom-0 z-50 max-h-[90dvh] rounded-t-3xl shadow-2xl lg:static lg:z-auto lg:max-h-none lg:rounded-none lg:shadow-none w-full lg:w-[370px] xl:w-[400px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E2E8F0] flex flex-col min-h-0 overflow-hidden'
+                  : 'hidden lg:flex w-[370px] xl:w-[400px] shrink-0 bg-white border-l border-[#E2E8F0] flex-col min-h-0 overflow-hidden'
+              }
             >
+              {/* Mobile Sheet Header with close button */}
+              <div className="lg:hidden flex items-center justify-between px-4 pt-3 pb-2 border-b border-[#F1F5F9] shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-1 rounded-full bg-slate-300 mr-1" aria-hidden="true" />
+                  <span className="text-xs font-bold text-[#0F172A] truncate">
+                    Checkout · Order ({posTotals.totalItems})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileCartOpen(false)}
+                  aria-label="Close order drawer"
+                  className="w-8 h-8 rounded-lg bg-[#F1F5F9] hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* TOP SECTION: BAND SCANNER (POSITIONED DIRECTLY ABOVE ORDER BOX) */}
+              <div className="p-3.5 border-b border-[#E2E8F0] bg-[#FAFBF9] shrink-0">
+                {renderBandScannerBox(true)}
+              </div>
+
+              {/* BOTTOM SECTION: ORDER BOX (DIRECTLY BELOW BAND SCANNER) */}
+              <form
+                onSubmit={handleCompletePosSale}
+                className="flex-1 flex flex-col min-h-0 overflow-hidden"
+              >
               {/* Order Header */}
               <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
@@ -4351,7 +4393,7 @@ export default function UnifiedCounterStation({
               </div>
 
               {/* Sticky Order Footer */}
-              <div className="p-4 border-t border-[#E2E8F0] bg-[#FAFBF9] space-y-3 shrink-0 pb-20 lg:pb-4">
+              <div className="p-4 border-t border-[#E2E8F0] bg-[#FAFBF9] space-y-3 shrink-0 pb-[calc(1rem+env(safe-area-inset-bottom))] lg:pb-4">
                 {!isFnbRole && (
                   <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-[#E2E8F0] bg-white cursor-pointer select-none">
                     <input
@@ -4436,10 +4478,53 @@ export default function UnifiedCounterStation({
                   )}
                 </button>
               </div>
-            </form>
-          </aside>
+              </form>
+            </aside>
+          </>
         )}
       </div>
+
+      {/* ================================================================= */}
+      {/* COMPACT MOBILE ORDER BAR (Add-On POS only, floats above dock)     */}
+      {/* ================================================================= */}
+      {showRightOrderColumn && !mobileCartOpen && (
+        <div
+          className={`fixed inset-x-3.5 z-30 lg:hidden ${
+            mobileBottomDock && !isOverlayMenuTab && dockTabs.length > 1
+              ? 'bottom-[calc(5.25rem+env(safe-area-inset-bottom))]'
+              : 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setMobileCartOpen(true)}
+            className="w-full h-14 px-4 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white shadow-[0_8px_24px_rgba(15,118,110,0.32)] flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                <ShoppingCart className="w-4 h-4" />
+              </div>
+              <div className="text-left min-w-0">
+                <div className="text-xs font-bold leading-tight truncate">
+                  {posTotals.totalItems > 0
+                    ? `Order (${posTotals.totalItems}) · ${formatIDR(posTotals.totalIdr)}`
+                    : attachedBand
+                    ? attachedBand.guestName || 'Band Ready'
+                    : 'Order (0) · Tap to Scan Band'}
+                </div>
+                <div className="text-[11px] text-teal-100 leading-tight truncate">
+                  {attachedBand
+                    ? `${getBandCodeForDoc(attachedBand)} · ${bandPointsBalance.toLocaleString()} Pts`
+                    : POS_PAYMENT_TENDER_LABELS[paymentTender]}
+                </div>
+              </div>
+            </div>
+            <span className="px-3 py-1.5 rounded-xl bg-white text-[#0F766E] text-xs font-extrabold shrink-0 whitespace-nowrap">
+              {posTotals.totalItems > 0 ? 'Checkout' : 'Open'}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* ================================================================= */}
       {/* FLOATING WARM-STONE PILL MENU FOOTER (POS | Top Up | Redeem)      */}
