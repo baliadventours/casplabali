@@ -630,54 +630,6 @@ export default function AdminSidebar({
           )}
         </div>
 
-        {/* Workspace / Role Selector */}
-        {isSidebarOpen && (
-          <div className="px-3 pb-2">
-            {availableRoleViews.length > 1 && onSelectRoleView ? (
-              <div className="relative">
-                <div className="w-full bg-white border border-[#E6E4DD] rounded-xl px-3 py-2 shadow-2xs flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
-                    <span className="text-[13px] font-semibold text-slate-900 truncate">
-                      {roleLabel}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">
-                    <span>
-                      {activeRoleIndex}/{availableRoleViews.length}
-                    </span>
-                    <ChevronsUpDown className="h-3.5 w-3.5 text-slate-400" />
-                  </div>
-                </div>
-                <select
-                  aria-label="Switch workspace role view"
-                  value={resolvedEffectiveRole}
-                  onChange={(e) => onSelectRoleView(e.target.value as NormalizedRole)}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                >
-                  {availableRoleViews.map((rv) => (
-                    <option key={rv.id} value={rv.id}>
-                      Role View: {rv.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className="w-full bg-white border border-[#E6E4DD] rounded-xl px-3 py-2 shadow-2xs flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shrink-0" />
-                  <span className="text-[13px] font-semibold text-slate-900 truncate">
-                    CasplaBali.com
-                  </span>
-                </div>
-                <span className="text-[11px] font-semibold text-slate-400 truncate">
-                  {roleLabel}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-
         {/* Navigation Menu */}
         <nav
           aria-label="Main navigation"
