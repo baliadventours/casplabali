@@ -183,6 +183,39 @@ export default function BookingManager({
   // High-performance Pagination (Critical for 1000 Bookings/Day)
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
+  const [sortField, setSortField] = useState<'participation_date' | 'booking_date'>('participation_date');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const getBookingCreatedMs = (booking: Booking): number => {
+    const raw: any = booking.createdAt;
+    if (!raw) return 0;
+    if (typeof raw?.toMillis === 'function') return raw.toMillis();
+    if (typeof raw?.toDate === 'function') return raw.toDate().getTime();
+    if (typeof raw?.seconds === 'number') return raw.seconds * 1000;
+    if (typeof raw === 'number') return raw;
+    const parsed = new Date(raw).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  const formatShortBookingDate = (booking: Booking): string => {
+    const ms = getBookingCreatedMs(booking);
+    if (!ms) return '';
+    try {
+      return format(new Date(ms), 'dd MMM yy');
+    } catch {
+      return '';
+    }
+  };
+
+  const handleToggleSort = (field: 'participation_date' | 'booking_date') => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortField(field);
+      setSortDir('desc');
+    }
+    setCurrentPage(1);
+  };
 
   // Line 3 Filter defaults: Date = All, Status = All, Band Status = All
   const [selectedYear, setSelectedYear] = useState<string>("all");
@@ -521,9 +554,17 @@ export default function BookingManager({
         return true;
       })
       .sort((a, b) => {
-        return b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '');
+        const factor = sortDir === 'asc' ? 1 : -1;
+        if (sortField === 'booking_date') {
+          const diff = getBookingCreatedMs(a) - getBookingCreatedMs(b);
+          if (diff !== 0) return diff * factor;
+          return (a.id || '').localeCompare(b.id || '') * factor;
+        }
+        const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
+        if (dateCmp !== 0) return dateCmp * factor;
+        return String(a.time || '').localeCompare(String(b.time || '')) * factor;
       });
-  }, [bookingsBeforeNfcFilter, filterNfcStatus, wristbands]);
+  }, [bookingsBeforeNfcFilter, filterNfcStatus, wristbands, sortField, sortDir]);
 
   const openBookingModal = (
     booking: Booking,
@@ -2547,9 +2588,59 @@ export default function BookingManager({
                       />
                     </th>
                   )}
-                  <th className="py-3 px-2.5 w-[84px]">ID</th>
+                  <th className="py-3 px-2.5 w-[116px]">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('booking_date')}
+                      title="Sort by Booking Date"
+                      className={cn(
+                        "inline-flex items-center gap-1 uppercase tracking-wider cursor-pointer transition-colors whitespace-nowrap",
+                        sortField === 'booking_date'
+                          ? "text-[#0F766E] font-bold"
+                          : "text-slate-500 hover:text-slate-900"
+                      )}
+                    >
+                      <span>Booking Date</span>
+                      {sortField === 'booking_date' ? (
+                        sortDir === 'asc' ? (
+                          <Icons.ArrowUp className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Icons.ArrowDown className="h-3 w-3 shrink-0" />
+                        )
+                      ) : (
+                        <Icons.ArrowUpDown className="h-3 w-3 shrink-0 opacity-60" />
+                      )}
+                    </button>
+                  </th>
                   <th className="py-3 px-2.5 w-[132px]">Agent Booking ID</th>
-                  <th className="py-3 px-2.5">Guest Info</th>
+                  <th className="py-3 px-2.5">
+                    <div className="flex items-center gap-2 whitespace-nowrap">
+                      <span>Guest</span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort('participation_date')}
+                        title="Sort by Participation Date"
+                        className={cn(
+                          "inline-flex items-center gap-1 uppercase tracking-wider cursor-pointer transition-colors whitespace-nowrap",
+                          sortField === 'participation_date'
+                            ? "text-[#0F766E] font-bold"
+                            : "text-slate-500 hover:text-slate-900"
+                        )}
+                      >
+                        <span>Participation Date</span>
+                        {sortField === 'participation_date' ? (
+                          sortDir === 'asc' ? (
+                            <Icons.ArrowUp className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <Icons.ArrowDown className="h-3 w-3 shrink-0" />
+                          )
+                        ) : (
+                          <Icons.ArrowUpDown className="h-3 w-3 shrink-0 opacity-60" />
+                        )}
+                      </button>
+                    </div>
+                  </th>
                   <th className="py-3 px-2.5">Tour &amp; Source</th>
                   <th className="py-3 px-2.5 w-[124px]">Status</th>
                   <th className="py-3 px-2.5 w-[124px] text-right">Amount</th>
@@ -2609,11 +2700,16 @@ export default function BookingManager({
                       </td>
                     )}
 
-                    {/* 1. Booking ID */}
+                    {/* 1. Booking ID & Booking Date */}
                     <td className="py-3.5 px-2.5 align-middle whitespace-nowrap">
-                      <span className="font-mono text-xs font-bold text-slate-900">
+                      <div className="font-mono text-xs font-bold text-slate-900">
                         #{booking.id.slice(-6).toUpperCase()}
-                      </span>
+                      </div>
+                      {formatShortBookingDate(booking) && (
+                        <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                          {formatShortBookingDate(booking)}
+                        </div>
+                      )}
                     </td>
 
                     {/* 2. Agent Booking ID (+ Agent Label) */}

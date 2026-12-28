@@ -52,7 +52,6 @@ import {
 } from '../../lib/pricingEngine';
 import { StoredWristbandDoc } from './nfcHubHelpers';
 import { COUNTRIES } from '../../constants';
-import RfidHardwareWriterModal from './RfidHardwareWriterModal';
 import EntitySearchCombobox from './EntitySearchCombobox';
 import {
   BookingPaymentStatus,
@@ -257,8 +256,6 @@ export default function ManualBookingModal({
 }: ManualBookingModalProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [createdBookingForRfid, setCreatedBookingForRfid] = useState<Booking | null>(null);
-  const [isHardwareWriterOpen, setIsHardwareWriterOpen] = useState(false);
 
   // Live Catalog & Agent Data
   const [liveCategoryProducts, setLiveCategoryProducts] = useState<CategoryProductDoc[]>([]);
@@ -358,7 +355,6 @@ export default function ManualBookingModal({
     setWizardStep('channel');
     setCreatedSummary(null);
     setCopiedBookingRef(false);
-    setCreatedBookingForRfid(null);
     setErrorMessage(null);
     setSelectedExistingCustomerId('');
     setFullName('');
@@ -1565,7 +1561,6 @@ export default function ManualBookingModal({
           ? financials.netAmount
           : financials.grossTotal;
 
-      setCreatedBookingForRfid(fullBooking);
       setCreatedSummary({
         id: fullBooking.id,
         bookingRef,
@@ -1633,7 +1628,6 @@ export default function ManualBookingModal({
     setWizardStep('channel');
     setCreatedSummary(null);
     setCopiedBookingRef(false);
-    setCreatedBookingForRfid(null);
     setErrorMessage(null);
     setSelectedExistingCustomerId('');
     setFullName('');
@@ -3319,36 +3313,18 @@ export default function ManualBookingModal({
                   <span>New Booking</span>
                 </button>
 
-                <div className="flex items-center gap-2.5">
-                  {createdBookingForRfid && (
-                    <button
-                      type="button"
-                      onClick={() => setIsHardwareWriterOpen(true)}
-                      className="h-10 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 font-semibold text-sm inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Icons.Radio className="h-4 w-4 text-[#0F766E]" />
-                      <span>Write Wristband</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="h-10 px-6 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <span>Done</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-10 px-6 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <span>Done</span>
+                </button>
               </div>
             </div>
           )}
         </form>
       </div>
-
-      <RfidHardwareWriterModal
-        booking={createdBookingForRfid}
-        isOpen={isHardwareWriterOpen}
-        onClose={() => setIsHardwareWriterOpen(false)}
-      />
 
       <AgentCredentialsModal
         credentials={quickAgentCredentials}
