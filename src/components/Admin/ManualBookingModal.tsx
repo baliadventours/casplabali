@@ -274,7 +274,24 @@ export default function ManualBookingModal({
   const { tiers: commissionTiers } = useCommissionTiers();
 
   // 1. Wizard, Guest & Schedule State
-  const [wizardStep, setWizardStep] = useState<'channel' | 'partner' | 'details' | 'payment'>('channel');
+  const [wizardStep, setWizardStep] = useState<'channel' | 'partner' | 'details' | 'payment' | 'success'>('channel');
+  const [createdSummary, setCreatedSummary] = useState<{
+    id: string;
+    bookingRef: string;
+    channelLabel: string;
+    guestName: string;
+    tourDate: string;
+    tourTime: string;
+    paxCount: number;
+    itemCount: number;
+    paymentMethod: string;
+    paymentStatusLabel: string;
+    totalDue: number;
+    commissionAmount: number;
+    isNetRateAgent: boolean;
+    invoiceAutoCreated: boolean;
+  } | null>(null);
+  const [copiedBookingRef, setCopiedBookingRef] = useState(false);
   const [selectedExistingCustomerId, setSelectedExistingCustomerId] = useState<string>('');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
@@ -326,9 +343,8 @@ export default function ManualBookingModal({
   const [quickAgentCredentials, setQuickAgentCredentials] =
     useState<GeneratedAgentCredentials | null>(null);
 
-  // Minimalist Progressive Disclosure Toggles
+  // Minimalist Progressive Disclosure Toggle
   const [showOptionalGuestDetails, setShowOptionalGuestDetails] = useState(false);
-  const [showExistingGuestSearch, setShowExistingGuestSearch] = useState(false);
 
   const currencySymbol = getCurrencySymbol();
 
@@ -340,6 +356,9 @@ export default function ManualBookingModal({
     }
 
     setWizardStep('channel');
+    setCreatedSummary(null);
+    setCopiedBookingRef(false);
+    setCreatedBookingForRfid(null);
     setErrorMessage(null);
     setSelectedExistingCustomerId('');
     setFullName('');
@@ -365,7 +384,6 @@ export default function ManualBookingModal({
     setShowQuickAddAgent(false);
     setNewAgentContractMode('commission');
     setShowOptionalGuestDetails(false);
-    setShowExistingGuestSearch(false);
 
     const unsubProducts = onSnapshot(
       query(collection(db, 'category_products'), limit(250)),
@@ -1535,8 +1553,43 @@ export default function ManualBookingModal({
       await deductInventoryForBooking(fullBooking).catch(() => {});
       await issueRfidAndSyncBookingToLedger(fullBooking);
 
+      const invoiceAutoCreated =
+        effectiveMode === 'agent' ||
+        isInvoicePaymentMethod(paymentMethod) ||
+        paymentStatus === 'invoiced';
+
+      const finalTotalDue =
+        effectiveMode === 'agent' && activeContractMode === 'net_rate'
+          ? financials.grossTotal
+          : financials.commissionAmount > 0
+          ? financials.netAmount
+          : financials.grossTotal;
+
+      setCreatedBookingForRfid(fullBooking);
+      setCreatedSummary({
+        id: fullBooking.id,
+        bookingRef,
+        channelLabel:
+          effectiveMode === 'walkin'
+            ? 'Walk-In'
+            : effectiveMode === 'agent'
+            ? `Agent: ${effectiveAgentName || 'Partner'}${effectiveAgencyName ? ` (${effectiveAgencyName})` : ''}`
+            : `${effectiveSource}${otaRef.trim() ? ` · ${otaRef.trim()}` : ''}`,
+        guestName: fullName.trim() || 'Walk-In Guest',
+        tourDate,
+        tourTime,
+        paxCount: finalAdults + finalChildren,
+        itemCount: sanitizedBookedItems.length,
+        paymentMethod,
+        paymentStatusLabel: getPaymentStatusMeta(paymentStatus).label,
+        totalDue: finalTotalDue,
+        commissionAmount: financials.commissionAmount,
+        isNetRateAgent: effectiveMode === 'agent' && activeContractMode === 'net_rate',
+        invoiceAutoCreated,
+      });
+      setCopiedBookingRef(false);
       onSuccess();
-      onClose();
+      setWizardStep('success');
     } catch (err: any) {
       console.error('Error creating booking:', err);
       setErrorMessage(err?.message || 'Failed to create booking. Please try again.');
@@ -1558,8 +1611,9 @@ export default function ManualBookingModal({
     if (effectiveAttributionMode === 'walkin') {
       return [
         { id: 'channel' as const, num: 1, label: 'Channel' },
-        { id: 'details' as const, num: 2, label: 'Booking Details' },
+        { id: 'details' as const, num: 2, label: 'Details' },
         { id: 'payment' as const, num: 3, label: 'Payment' },
+        { id: 'success' as const, num: 4, label: 'Success' },
       ];
     }
     return [
@@ -1569,10 +1623,43 @@ export default function ManualBookingModal({
         num: 2,
         label: effectiveAttributionMode === 'agent' ? 'Select Agent' : 'Pick OTA',
       },
-      { id: 'details' as const, num: 3, label: 'Booking Details' },
+      { id: 'details' as const, num: 3, label: 'Details' },
       { id: 'payment' as const, num: 4, label: 'Payment' },
+      { id: 'success' as const, num: 5, label: 'Success' },
     ];
   }, [effectiveAttributionMode]);
+
+  const handleStartNewBooking = () => {
+    setWizardStep('channel');
+    setCreatedSummary(null);
+    setCopiedBookingRef(false);
+    setCreatedBookingForRfid(null);
+    setErrorMessage(null);
+    setSelectedExistingCustomerId('');
+    setFullName('');
+    setPhone('');
+    setEmail('');
+    setNationality('Indonesia');
+    setNeedsPickup(false);
+    setPickupAddress('');
+    setTourDate(new Date().toISOString().split('T')[0]);
+    setTourTime('09:00 AM');
+    setAdults(2);
+    setChildren(0);
+    setActiveCatalogTab('tour');
+    setHasUserPickedItem(false);
+    setBookedItems([]);
+    setAttributionMode('walkin');
+    setHasManualCommissionOverride(false);
+    setAgentSearchQuery('');
+    setOtaRef('');
+    setAgentBookingId('');
+    setPaymentMethod('Cash');
+    setPaymentStatus(canProcessPayments ? 'paid' : 'pending');
+    setShowQuickAddAgent(false);
+    setNewAgentContractMode('commission');
+    setShowOptionalGuestDetails(false);
+  };
 
   if (!isOpen) return null;
 
@@ -1644,7 +1731,12 @@ export default function ManualBookingModal({
       setErrorMessage('Please enter the guest name.');
       return;
     }
+    if (!tourDate) {
+      setErrorMessage('Please select the tour date.');
+      return;
+    }
     if (needsPickup && !pickupAddress.trim()) {
+      setShowOptionalGuestDetails(true);
       setErrorMessage('Please enter the pick up address.');
       return;
     }
@@ -1677,7 +1769,7 @@ export default function ManualBookingModal({
             <h3 className="text-lg sm:text-xl font-bold text-slate-950 tracking-tight whitespace-nowrap">
               New Booking
             </h3>
-            {wizardStep !== 'channel' && (
+            {wizardStep !== 'channel' && wizardStep !== 'success' && (
               <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 truncate max-w-[280px]">
                 {effectiveAttributionMode === 'walkin' ? (
                   <Icons.Store className="h-3.5 w-3.5 text-[#0F766E] shrink-0" />
@@ -1707,7 +1799,7 @@ export default function ManualBookingModal({
             const isActive = step.id === wizardStep;
             const isCompleted = idx < currentStepIndex;
             const isLockedChannel = lockedReferral && step.id === 'channel';
-            const canJump = isCompleted && !isLockedChannel;
+            const canJump = wizardStep !== 'success' && isCompleted && !isLockedChannel;
             return (
               <React.Fragment key={step.id}>
                 <button
@@ -2166,180 +2258,24 @@ export default function ManualBookingModal({
                   </div>
                 )}
 
-                {/* Quick Utility Row */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {(crmContacts.length > 0 || existingBookings.length > 0) && (
-                      <button
-                        type="button"
-                        onClick={() => setShowExistingGuestSearch((v) => !v)}
-                        className={cn(
-                          'h-8 px-3 rounded-md text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 border',
-                          showExistingGuestSearch
-                            ? 'bg-slate-950 text-white border-slate-950'
-                            : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400 hover:text-slate-950'
-                        )}
-                      >
-                        <Icons.Search className="h-3.5 w-3.5" />
-                        <span>{showExistingGuestSearch ? 'Close Lookup' : 'Returning Guest'}</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowOptionalGuestDetails((v) => !v)}
-                      className={cn(
-                        'h-8 px-3 rounded-md text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 border',
-                        showOptionalGuestDetails
-                          ? 'bg-slate-950 text-white border-slate-950'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400 hover:text-slate-950'
-                      )}
-                    >
-                      <Icons.SlidersHorizontal className="h-3.5 w-3.5" />
-                      <span>{showOptionalGuestDetails ? 'Hide Extra' : 'Email / Time / Country'}</span>
-                    </button>
-                  </div>
-
-                  {!lockedReferral && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setWizardStep(effectiveAttributionMode === 'walkin' ? 'channel' : 'partner')
-                      }
-                      className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
-                    >
-                      Change {effectiveAttributionMode === 'walkin' ? 'Channel' : effectiveAttributionMode === 'agent' ? 'Agent' : 'OTA'}
-                    </button>
-                  )}
-                </div>
-
-                {/* Optional Returning Guest Search */}
-                {showExistingGuestSearch && (crmContacts.length > 0 || existingBookings.length > 0) && (
-                  <div className="pb-2 border-b border-slate-100">
-                    <EntitySearchCombobox
-                      size="sm"
-                      value={selectedExistingCustomerId}
-                      placeholder="Find returning guest by name, phone, or CUS-ID..."
-                      emptyLabel="No existing guests match"
-                      options={(() => {
-                        const map = new Map<string, any>();
-                        crmContacts.forEach((c) => {
-                          const name = String(c.fullName || c.guestName || c.name || '').trim();
-                          if (!name) return;
-                          const cid = String(c.customerId || c.id);
-                          map.set((c.email || c.phone || cid).toLowerCase(), {
-                            id: cid,
-                            label: name,
-                            category:
-                              c.lockedAgentName || c.agentName
-                                ? `Agent: ${c.lockedAgentName || c.agentName}`
-                                : 'CRM Guest',
-                            sublabel:
-                              [c.phone || c.guestPhone || c.whatsapp, c.email || c.guestEmail]
-                                .filter(Boolean)
-                                .join(' · ') || cid,
-                            meta: c.country || c.nationality || undefined,
-                            keywords: `${cid} ${name} ${c.phone || ''} ${c.email || ''} ${
-                              c.lockedAgentName || c.agentName || ''
-                            }`,
-                            data: {
-                              fullName: name,
-                              phone: c.phone || c.guestPhone || c.whatsapp || '',
-                              email: c.email || c.guestEmail || '',
-                              country: c.country || c.nationality || '',
-                            },
-                          });
-                        });
-                        existingBookings.forEach((b) => {
-                          const name = String(b.customerData?.fullName || '').trim();
-                          if (!name || /^walk-in guest$/i.test(name)) return;
-                          const cid = b.customerId || resolveCustomerIdFromBooking(b);
-                          const key = (b.customerData?.email || b.customerData?.phone || cid).toLowerCase();
-                          if (!map.has(key)) {
-                            map.set(key, {
-                              id: cid,
-                              label: name,
-                              category: b.agentName && !b.isWalkIn ? `Agent: ${b.agentName}` : 'Past Booking',
-                              sublabel:
-                                [b.customerData?.phone, b.customerData?.email].filter(Boolean).join(' · ') || cid,
-                              meta: b.customerData?.country || b.customerData?.nationality || undefined,
-                              keywords: `${cid} ${name} ${b.customerData?.phone || ''} ${
-                                b.customerData?.email || ''
-                              } ${b.agentName || ''}`,
-                              data: {
-                                fullName: name,
-                                phone: b.customerData?.phone || '',
-                                email: b.customerData?.email || '',
-                                country: b.customerData?.country || b.customerData?.nationality || '',
-                              },
-                            });
-                          }
-                        });
-                        return Array.from(map.values());
-                      })()}
-                      onSelect={(opt) => {
-                        if (!opt) {
-                          setSelectedExistingCustomerId('');
-                          return;
-                        }
-                        setSelectedExistingCustomerId(opt.id);
-                        const d = opt.data;
-                        if (d) {
-                          setFullName(d.fullName || '');
-                          setPhone(d.phone || '');
-                          setEmail(d.email || '');
-                          if (d.country) setNationality(d.country);
-                        }
-                        setShowExistingGuestSearch(false);
-                      }}
-                    />
-                  </div>
-                )}
-
-                {/* Row 1: Guest Name + WhatsApp + Agent Booking ID (Optional) */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                  <div className="sm:col-span-5">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
+                {/* Required Fields Only: Guest Name & Tour Date */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-start">
+                  <div className="sm:col-span-7">
+                    <label className="text-xs font-bold text-slate-700 block mb-1.5">
                       Guest Name <span className="text-[#0F766E]">*</span>
                     </label>
                     <input
                       type="text"
                       required
+                      autoFocus
                       placeholder="e.g. Didi Suprapta"
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
-                      className="w-full h-11 bg-white border border-slate-300 rounded-lg px-3.5 text-[15px] font-semibold text-slate-950 placeholder:text-slate-400 placeholder:font-normal outline-none focus:border-slate-950 transition-colors"
+                      className="w-full h-11 bg-white border border-slate-300 rounded-lg px-3.5 text-[15px] font-semibold text-slate-950 placeholder:text-slate-400 placeholder:font-normal outline-none focus:border-[#0F766E] focus:ring-1 focus:ring-[#0F766E]/30 transition-colors"
                     />
                   </div>
-                  <div className="sm:col-span-4">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
-                      WhatsApp / Phone
-                    </label>
-                    <input
-                      type="tel"
-                      placeholder="+62 812..."
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      className="w-full h-11 bg-white border border-slate-300 rounded-lg px-3.5 text-[15px] font-semibold tabular-nums text-slate-950 placeholder:text-slate-400 placeholder:font-normal outline-none focus:border-slate-950 transition-colors"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
-                      Agent Booking ID <span className="text-slate-400 font-medium normal-case">(Optional)</span>
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. AGT-8841"
-                      value={agentBookingId}
-                      onChange={(e) => setAgentBookingId(e.target.value)}
-                      className="w-full h-11 bg-white border border-slate-300 rounded-lg px-3 text-sm font-mono font-semibold tabular-nums text-slate-950 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal outline-none focus:border-slate-950 transition-colors"
-                    />
-                  </div>
-                </div>
-
-                {/* Row 2: Tour Date + Pick up (Yes/No) + Pick up address */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
-                  <div className="sm:col-span-4 min-w-0">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
+                  <div className="sm:col-span-5 min-w-0">
+                    <label className="text-xs font-bold text-slate-700 block mb-1.5">
                       Tour Date <span className="text-[#0F766E]">*</span>
                     </label>
                     <input
@@ -2347,108 +2283,287 @@ export default function ManualBookingModal({
                       required
                       value={tourDate}
                       onChange={(e) => setTourDate(e.target.value)}
-                      className="w-full h-11 min-w-0 appearance-none bg-white border border-slate-300 rounded-lg px-3 text-[15px] font-semibold tabular-nums text-slate-950 outline-none focus:border-slate-950 transition-colors"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
-                      Pick up
-                    </label>
-                    <div className="grid grid-cols-2 bg-slate-100 border border-slate-200 p-1 rounded-lg h-11">
-                      <button
-                        type="button"
-                        onClick={() => setNeedsPickup(false)}
-                        className={cn(
-                          'rounded-md text-xs font-bold transition-colors cursor-pointer',
-                          !needsPickup ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-500 hover:text-slate-900'
-                        )}
-                      >
-                        No
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setNeedsPickup(true)}
-                        className={cn(
-                          'rounded-md text-xs font-bold transition-colors cursor-pointer',
-                          needsPickup ? 'bg-[#0F766E] text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
-                        )}
-                      >
-                        Yes
-                      </button>
-                    </div>
-                  </div>
-                  <div className="sm:col-span-5">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block mb-1">
-                      Pick up address {needsPickup && <span className="text-[#0F766E]">*</span>}
-                    </label>
-                    <input
-                      type="text"
-                      disabled={!needsPickup}
-                      value={needsPickup ? pickupAddress : ''}
-                      onChange={(e) => setPickupAddress(e.target.value)}
-                      placeholder={
-                        needsPickup
-                          ? 'Enter hotel, villa, or Bali pick up address...'
-                          : 'Self-arrival at Pier / Beach Club'
-                      }
-                      className={cn(
-                        'w-full h-11 border rounded-lg px-3.5 text-sm font-medium outline-none transition-colors',
-                        needsPickup
-                          ? 'bg-white border-slate-300 text-slate-950 placeholder:text-slate-400 focus:border-slate-950'
-                          : 'bg-slate-50 border-slate-200 text-slate-400 placeholder:text-slate-400 cursor-not-allowed'
-                      )}
+                      className="w-full h-11 min-w-0 appearance-none bg-white border border-slate-300 rounded-lg px-3.5 text-[15px] font-semibold tabular-nums text-slate-950 outline-none focus:border-[#0F766E] focus:ring-1 focus:ring-[#0F766E]/30 transition-colors"
                     />
                   </div>
                 </div>
 
-                {/* Optional Details Row */}
+                {/* Collapsible Optional Fields Trigger */}
+                <div className="flex items-center justify-between gap-3 pt-0.5">
+                  <button
+                    type="button"
+                    aria-expanded={showOptionalGuestDetails}
+                    onClick={() => setShowOptionalGuestDetails((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Icons.ChevronDown
+                      className={cn(
+                        'h-4 w-4 text-slate-400 transition-transform duration-150',
+                        showOptionalGuestDetails && 'rotate-180 text-[#0F766E]'
+                      )}
+                    />
+                    <span>
+                      {showOptionalGuestDetails ? 'Hide additional details' : 'More details'}
+                    </span>
+                    {!showOptionalGuestDetails && (() => {
+                      const filled = [
+                        phone.trim() ? 'Phone' : '',
+                        needsPickup ? 'Pick up' : '',
+                        email.trim() ? 'Email' : '',
+                        tourTime && tourTime !== '09:00 AM' ? tourTime : '',
+                        nationality && nationality !== 'Indonesia' ? nationality : '',
+                        effectiveAttributionMode === 'agent' && agentBookingId.trim() ? 'Ref ID' : '',
+                        effectiveAttributionMode === 'ota' && otaRef.trim() ? 'OTA Ref' : '',
+                      ].filter(Boolean);
+                      return (
+                        <span className="text-slate-400 font-normal">
+                          {filled.length > 0
+                            ? `· ${filled.join(' · ')}`
+                            : '· Phone, pick up, time, email, returning guest'}
+                        </span>
+                      );
+                    })()}
+                  </button>
+
+                  {!lockedReferral && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWizardStep(effectiveAttributionMode === 'walkin' ? 'channel' : 'partner')
+                      }
+                      className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Change {effectiveAttributionMode === 'walkin' ? 'Channel' : effectiveAttributionMode === 'agent' ? 'Agent' : 'OTA'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Collapsible Optional Details Panel */}
                 {showOptionalGuestDetails && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-                        Time
-                      </label>
-                      <select
-                        value={tourTime}
-                        onChange={(e) => setTourTime(e.target.value)}
-                        className="w-full h-10 bg-white border border-slate-300 rounded-lg px-2.5 text-sm font-medium text-slate-900 outline-none focus:border-slate-950"
-                      >
-                        {['07:30 AM', '08:00 AM', '09:00 AM', '10:30 AM', '01:00 PM', '02:30 PM', '04:00 PM'].map(
-                          (t) => (
-                            <option key={t} value={t}>
-                              {t}
+                  <div className="p-4 rounded-xl bg-slate-50/80 border border-slate-200 space-y-3.5">
+                    {(crmContacts.length > 0 || existingBookings.length > 0) && (
+                      <div>
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">
+                          Returning Guest Lookup
+                        </label>
+                        <EntitySearchCombobox
+                          size="sm"
+                          value={selectedExistingCustomerId}
+                          placeholder="Find returning guest by name, phone, or CUS-ID..."
+                          emptyLabel="No existing guests match"
+                          options={(() => {
+                            const map = new Map<string, any>();
+                            crmContacts.forEach((c) => {
+                              const name = String(c.fullName || c.guestName || c.name || '').trim();
+                              if (!name) return;
+                              const cid = String(c.customerId || c.id);
+                              map.set((c.email || c.phone || cid).toLowerCase(), {
+                                id: cid,
+                                label: name,
+                                category:
+                                  c.lockedAgentName || c.agentName
+                                    ? `Agent: ${c.lockedAgentName || c.agentName}`
+                                    : 'CRM Guest',
+                                sublabel:
+                                  [c.phone || c.guestPhone || c.whatsapp, c.email || c.guestEmail]
+                                    .filter(Boolean)
+                                    .join(' · ') || cid,
+                                meta: c.country || c.nationality || undefined,
+                                keywords: `${cid} ${name} ${c.phone || ''} ${c.email || ''} ${
+                                  c.lockedAgentName || c.agentName || ''
+                                }`,
+                                data: {
+                                  fullName: name,
+                                  phone: c.phone || c.guestPhone || c.whatsapp || '',
+                                  email: c.email || c.guestEmail || '',
+                                  country: c.country || c.nationality || '',
+                                },
+                              });
+                            });
+                            existingBookings.forEach((b) => {
+                              const name = String(b.customerData?.fullName || '').trim();
+                              if (!name || /^walk-in guest$/i.test(name)) return;
+                              const cid = b.customerId || resolveCustomerIdFromBooking(b);
+                              const key = (b.customerData?.email || b.customerData?.phone || cid).toLowerCase();
+                              if (!map.has(key)) {
+                                map.set(key, {
+                                  id: cid,
+                                  label: name,
+                                  category: b.agentName && !b.isWalkIn ? `Agent: ${b.agentName}` : 'Past Booking',
+                                  sublabel:
+                                    [b.customerData?.phone, b.customerData?.email].filter(Boolean).join(' · ') || cid,
+                                  meta: b.customerData?.country || b.customerData?.nationality || undefined,
+                                  keywords: `${cid} ${name} ${b.customerData?.phone || ''} ${
+                                    b.customerData?.email || ''
+                                  } ${b.agentName || ''}`,
+                                  data: {
+                                    fullName: name,
+                                    phone: b.customerData?.phone || '',
+                                    email: b.customerData?.email || '',
+                                    country: b.customerData?.country || b.customerData?.nationality || '',
+                                  },
+                                });
+                              }
+                            });
+                            return Array.from(map.values());
+                          })()}
+                          onSelect={(opt) => {
+                            if (!opt) {
+                              setSelectedExistingCustomerId('');
+                              return;
+                            }
+                            setSelectedExistingCustomerId(opt.id);
+                            const d = opt.data;
+                            if (d) {
+                              setFullName(d.fullName || '');
+                              setPhone(d.phone || '');
+                              setEmail(d.email || '');
+                              if (d.country) setNationality(d.country);
+                            }
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className={effectiveAttributionMode === 'walkin' ? 'sm:col-span-6' : 'sm:col-span-5'}>
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">
+                          WhatsApp / Phone
+                        </label>
+                        <input
+                          type="tel"
+                          placeholder="+62 812..."
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          className="w-full h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm font-medium tabular-nums text-slate-950 placeholder:text-slate-400 outline-none focus:border-slate-950 transition-colors"
+                        />
+                      </div>
+                      <div className={effectiveAttributionMode === 'walkin' ? 'sm:col-span-6' : 'sm:col-span-4'}>
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">
+                          Email
+                        </label>
+                        <input
+                          type="email"
+                          placeholder="guest@email.com"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          className="w-full h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm text-slate-950 placeholder:text-slate-400 outline-none focus:border-slate-950 transition-colors"
+                        />
+                      </div>
+                      {effectiveAttributionMode === 'agent' && (
+                        <div className="sm:col-span-3">
+                          <label className="text-xs font-semibold text-slate-600 block mb-1">
+                            Agent Booking ID
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. AGT-8841"
+                            value={agentBookingId}
+                            onChange={(e) => setAgentBookingId(e.target.value)}
+                            className="w-full h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm font-mono font-medium tabular-nums text-slate-950 placeholder:text-slate-400 placeholder:font-sans outline-none focus:border-slate-950 transition-colors"
+                          />
+                        </div>
+                      )}
+                      {effectiveAttributionMode === 'ota' && (
+                        <div className="sm:col-span-3">
+                          <label className="text-xs font-semibold text-slate-600 block mb-1">
+                            OTA Voucher Ref
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. KLK-99381"
+                            value={otaRef}
+                            onChange={(e) => setOtaRef(e.target.value)}
+                            className="w-full h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm font-mono font-medium tabular-nums text-slate-950 placeholder:text-slate-400 placeholder:font-sans outline-none focus:border-slate-950 transition-colors"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                      <div className="sm:col-span-3">
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">
+                          Pick up
+                        </label>
+                        <div className="grid grid-cols-2 bg-white border border-slate-200 p-1 rounded-lg h-10">
+                          <button
+                            type="button"
+                            onClick={() => setNeedsPickup(false)}
+                            className={cn(
+                              'rounded-md text-xs font-bold transition-colors cursor-pointer',
+                              !needsPickup ? 'bg-slate-950 text-white' : 'text-slate-500 hover:text-slate-900'
+                            )}
+                          >
+                            No
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNeedsPickup(true)}
+                            className={cn(
+                              'rounded-md text-xs font-bold transition-colors cursor-pointer',
+                              needsPickup ? 'bg-[#0F766E] text-white' : 'text-slate-500 hover:text-slate-900'
+                            )}
+                          >
+                            Yes
+                          </button>
+                        </div>
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">
+                          Pick up address {needsPickup && <span className="text-[#0F766E]">*</span>}
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!needsPickup}
+                          value={needsPickup ? pickupAddress : ''}
+                          onChange={(e) => setPickupAddress(e.target.value)}
+                          placeholder={
+                            needsPickup
+                              ? 'Hotel, villa, or pick up address...'
+                              : 'Self-arrival at Pier / Beach Club'
+                          }
+                          className={cn(
+                            'w-full h-10 border rounded-lg px-3 text-sm font-medium outline-none transition-colors',
+                            needsPickup
+                              ? 'bg-white border-slate-300 text-slate-950 placeholder:text-slate-400 focus:border-slate-950'
+                              : 'bg-slate-100/70 border-slate-200 text-slate-400 placeholder:text-slate-400 cursor-not-allowed'
+                          )}
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">
+                          Time
+                        </label>
+                        <select
+                          value={tourTime}
+                          onChange={(e) => setTourTime(e.target.value)}
+                          className="w-full h-10 bg-white border border-slate-300 rounded-lg px-2 text-xs font-semibold text-slate-900 outline-none focus:border-slate-950 tabular-nums"
+                        >
+                          {['07:30 AM', '08:00 AM', '09:00 AM', '10:30 AM', '01:00 PM', '02:30 PM', '04:00 PM'].map(
+                            (t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="text-xs font-semibold text-slate-600 block mb-1">
+                          Country
+                        </label>
+                        <select
+                          value={nationality}
+                          onChange={(e) => setNationality(e.target.value)}
+                          className="w-full h-10 bg-white border border-slate-300 rounded-lg px-2 text-xs font-semibold text-slate-900 outline-none focus:border-slate-950"
+                        >
+                          {COUNTRIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
                             </option>
-                          )
-                        )}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-                        Email
-                      </label>
-                      <input
-                        type="email"
-                        placeholder="guest@email.com"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        className="w-full h-10 bg-white border border-slate-300 rounded-lg px-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none focus:border-slate-950"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-                        Country
-                      </label>
-                      <select
-                        value={nationality}
-                        onChange={(e) => setNationality(e.target.value)}
-                        className="w-full h-10 bg-white border border-slate-300 rounded-lg px-2.5 text-sm font-medium text-slate-900 outline-none focus:border-slate-950"
-                      >
-                        {COUNTRIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3113,6 +3228,116 @@ export default function ManualBookingModal({
                     </>
                   )}
                 </button>
+              </div>
+            </div>
+          )}
+          {/* STEP 5: SUCCESS */}
+          {wizardStep === 'success' && createdSummary && (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <div className="flex-1 overflow-y-auto p-6 sm:p-8 flex flex-col justify-center">
+                <div className="max-w-lg mx-auto w-full space-y-6">
+                  <div className="text-center space-y-2">
+                    <div className="mx-auto h-14 w-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                      <Icons.Check className="h-7 w-7 stroke-[2.5]" />
+                    </div>
+                    <h4 className="text-2xl font-bold text-slate-950 tracking-tight">
+                      Booking Created
+                    </h4>
+                    <div className="inline-flex items-center gap-2 text-sm text-slate-600">
+                      <span>Reference</span>
+                      <span className="font-mono font-bold text-slate-950 tabular-nums">
+                        {createdSummary.bookingRef}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(createdSummary.bookingRef).catch(() => {});
+                          setCopiedBookingRef(true);
+                          window.setTimeout(() => setCopiedBookingRef(false), 1800);
+                        }}
+                        className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                      >
+                        {copiedBookingRef ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 divide-y divide-slate-200/80 text-sm">
+                    <div className="px-4 py-3 flex items-center justify-between gap-3">
+                      <span className="text-slate-500">Channel</span>
+                      <span className="font-semibold text-slate-950 text-right truncate max-w-[65%]">
+                        {createdSummary.channelLabel}
+                      </span>
+                    </div>
+                    <div className="px-4 py-3 flex items-center justify-between gap-3">
+                      <span className="text-slate-500">Guest</span>
+                      <span className="font-semibold text-slate-950 text-right">
+                        {createdSummary.guestName}
+                      </span>
+                    </div>
+                    <div className="px-4 py-3 flex items-center justify-between gap-3">
+                      <span className="text-slate-500">Date & Order</span>
+                      <span className="font-semibold text-slate-950 text-right tabular-nums">
+                        {createdSummary.tourDate} · {createdSummary.itemCount} item{createdSummary.itemCount === 1 ? '' : 's'} · {createdSummary.paxCount} pax
+                      </span>
+                    </div>
+                    <div className="px-4 py-3 flex items-center justify-between gap-3">
+                      <span className="text-slate-500">Payment</span>
+                      <span className="font-semibold text-slate-950 text-right">
+                        {createdSummary.paymentMethod} · {createdSummary.paymentStatusLabel}
+                      </span>
+                    </div>
+                    <div className="px-4 py-3.5 flex items-baseline justify-between gap-3 bg-white rounded-b-xl">
+                      <span className="text-slate-600 font-semibold">
+                        {createdSummary.isNetRateAgent
+                          ? 'Net Contract Total'
+                          : createdSummary.commissionAmount > 0
+                          ? 'Net Total Due'
+                          : 'Total Amount'}
+                      </span>
+                      <span className="text-xl font-bold text-[#0F766E] tabular-nums">
+                        {formatPrice(createdSummary.totalDue)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {createdSummary.invoiceAutoCreated && (
+                    <p className="text-center text-xs text-slate-500">
+                      An AR invoice has been generated and linked to this booking.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleStartNewBooking}
+                  className="h-10 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 font-semibold text-sm inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Icons.Plus className="h-4 w-4" />
+                  <span>New Booking</span>
+                </button>
+
+                <div className="flex items-center gap-2.5">
+                  {createdBookingForRfid && (
+                    <button
+                      type="button"
+                      onClick={() => setIsHardwareWriterOpen(true)}
+                      className="h-10 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 font-semibold text-sm inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Icons.Radio className="h-4 w-4 text-[#0F766E]" />
+                      <span>Write Wristband</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-10 px-6 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <span>Done</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
