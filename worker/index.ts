@@ -69,17 +69,128 @@ export interface Env {
   WABA_ACCESS_TOKEN?: string;
   WABA_PHONE_NUMBER_ID?: string;
   WABA_VERIFY_TOKEN?: string;
+  WABA_APP_SECRET?: string;
+  GOOGLE_CLIENT_ID?: string;
 }
 
 const SESSION_COOKIE_NAME = 'caspla_session';
 const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+
+const BASE_SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'geolocation=(), microphone=()',
+};
+
+// Lightweight per-isolate sliding-window rate limiter for abuse-sensitive endpoints
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const entry = rateLimitBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    if (rateLimitBuckets.size > 5000) {
+      for (const [k, v] of rateLimitBuckets) {
+        if (v.resetAt <= now) rateLimitBuckets.delete(k);
+      }
+    }
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+function getClientIp(request: Request): string {
+  return (
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
+function detectImageMimeFromMagicBytes(bytes: Uint8Array): string | null {
+  if (bytes.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // GIF: GIF87a / GIF89a
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'image/gif';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  // AVIF: ....ftypavif / ftypavis
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    if (brand === 'avif' || brand === 'avis' || brand === 'mif1') return 'image/avif';
+  }
+  return null;
+}
+
+async function verifyWebhookHmacSha256(
+  rawBody: ArrayBuffer,
+  signatureHeader: string | null,
+  secret: string
+): Promise<boolean> {
+  if (!signatureHeader || !signatureHeader.startsWith('sha256=')) return false;
+  const expectedHex = signatureHeader.slice(7).trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expectedHex)) return false;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, rawBody));
+  const actualHex = Array.from(sig)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  let diff = 0;
+  for (let i = 0; i < 64; i += 1) {
+    diff |= actualHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function logSecurityEvent(event: string, meta: Record<string, unknown>) {
+  console.warn(JSON.stringify({ type: 'security_event', event, ts: new Date().toISOString(), ...meta }));
+}
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'X-Powered-By': 'Caspla-Cloudflare-Worker-D1',
+      ...BASE_SECURITY_HEADERS,
       ...extraHeaders,
     },
   });
@@ -805,6 +916,9 @@ export default {
       }
 
       if (pathname === '/api/auth/forgot-password' && request.method === 'POST') {
+        if (!checkRateLimit(`reset:${getClientIp(request)}`, 8, 15 * 60 * 1000)) {
+          return json({ error: 'Too many reset requests. Please try again later.' }, 429, cors);
+        }
         const db = requireD1(env);
         const body = (await request.json().catch(() => ({}))) as { email?: string };
         const cleanEmail = String(body.email || '').trim().toLowerCase();
@@ -812,10 +926,16 @@ export default {
           return json({ error: 'Please enter a valid email address.' }, 400, cors);
         }
 
+        const isLocalDev = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+        const trustedOrigin = (env.APP_URL || (isLocalDev ? url.origin : '')).replace(/\/+$/, '');
+        if (!trustedOrigin) {
+          logSecurityEvent('missing_app_url_reset', { path: pathname });
+          return json({ error: 'Password reset service is not configured.' }, 503, cors);
+        }
+
         const resetPayload = await d1AuthCreateResetToken(db as any, cleanEmail, env.ADMIN_EMAIL);
         if (resetPayload.found && resetPayload.token) {
-          const baseOrigin = (env.APP_URL || url.origin).replace(/\/+$/, '');
-          const resetLink = `${baseOrigin}/login?mode=reset&token=${encodeURIComponent(
+          const resetLink = `${trustedOrigin}/login?mode=reset&token=${encodeURIComponent(
             resetPayload.token
           )}`;
           const comm = await resolveCommSettings(env);
@@ -873,12 +993,16 @@ export default {
       }
 
       if (pathname === '/api/auth/google' && request.method === 'POST') {
+        if (!checkRateLimit(`auth:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
+          return json({ error: 'Too many authentication attempts. Please try again later.' }, 429, cors);
+        }
         const db = requireD1(env);
         const body = (await request.json().catch(() => ({}))) as { idToken?: string };
         const res = await d1AuthSignInWithGoogle(
           db as any,
           String(body.idToken || ''),
-          env.ADMIN_EMAIL
+          env.ADMIN_EMAIL,
+          env.GOOGLE_CLIENT_ID
         );
         return json(res, 200, {
           ...cors,
@@ -945,6 +1069,9 @@ export default {
       }
 
       if (pathname === '/api/d1/reserve-inventory' && request.method === 'POST') {
+        if (!checkRateLimit(`inv:${getClientIp(request)}`, 20, 5 * 60 * 1000)) {
+          return json({ error: 'Too many inventory reservation requests.' }, 429, cors);
+        }
         const db = requireD1(env);
         const body = (await request.json().catch(() => ({}))) as any;
         const res = await d1ReserveInventory(db as any, {
@@ -1009,9 +1136,16 @@ export default {
           );
         }
 
-        const mime = SAFE_UPLOAD_MIME_TYPES.has((file.type || '').toLowerCase())
-          ? file.type.toLowerCase()
-          : 'image/webp';
+        const declaredMime = (file.type || '').toLowerCase().split(';')[0].trim();
+        const detectedMime = detectImageMimeFromMagicBytes(new Uint8Array(buffer));
+        if (!detectedMime || (declaredMime && !SAFE_UPLOAD_MIME_TYPES.has(declaredMime))) {
+          return json(
+            { error: 'Unsupported or invalid image file. Only genuine JPEG, PNG, WebP, GIF, and AVIF images are allowed.' },
+            415,
+            cors
+          );
+        }
+        const mime = detectedMime;
         const docId = `upl_${Date.now()}_${randomHex(6)}`;
         const safeName = (file.name || 'upload.webp').replace(/[^\w.-]/g, '_').slice(0, 120);
         const now = new Date().toISOString();
@@ -1196,12 +1330,50 @@ export default {
           return json({ error: 'Unauthorized: Not permitted to send this email.' }, 403, cors);
         }
 
+        if (!checkRateLimit(`email:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
+          return json({ error: 'Too many email requests. Please wait a moment.' }, 429, cors);
+        }
+
         const comm = await resolveCommSettings(env);
-        const recipients = Array.isArray(to) ? to : [String(to || comm.adminNotificationEmail)];
+        let recipients: string[];
+        let finalSubject: string;
+        let finalHtml: string;
+
+        if (!caller.isStaff && !isSelf && !isOwner) {
+          // Unauthenticated guest booking flow: never allow arbitrary caller HTML or arbitrary recipients
+          const bookingId = String(booking?.id || '').trim();
+          const persistedBooking = bookingId
+            ? await rawGetDocument(db as any, 'bookings', bookingId)
+            : null;
+          if (!persistedBooking) {
+            return json({ error: 'Unauthorized: Valid booking reference required.' }, 403, cors);
+          }
+          const bookingEmail = String(persistedBooking.customerData?.email || '').trim().toLowerCase();
+          recipients =
+            type === 'admin_new_booking'
+              ? [comm.adminNotificationEmail]
+              : bookingEmail
+              ? [bookingEmail]
+              : [];
+          if (recipients.length === 0) {
+            return json({ error: 'No verified recipient found for booking.' }, 400, cors);
+          }
+          const safeRef = escapeHtml(bookingId.slice(-8).toUpperCase());
+          const safeTour = escapeHtml(persistedBooking.tourTitle || 'Caspla Bali Experience');
+          const safeDate = escapeHtml(persistedBooking.date || 'TBA');
+          const safeStatus = escapeHtml(persistedBooking.status || 'pending');
+          finalSubject = `Caspla Bali Booking Update (#${safeRef})`;
+          finalHtml = `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0F172A"><h2>Booking Reference #${safeRef}</h2><p><strong>Experience:</strong> ${safeTour}</p><p><strong>Date:</strong> ${safeDate}</p><p><strong>Status:</strong> ${safeStatus}</p></div>`;
+        } else {
+          recipients = Array.isArray(to) ? to : [String(to || comm.adminNotificationEmail)];
+          finalSubject = subject || `Caspla Bali Notification (${type || 'update'})`;
+          finalHtml = html || `<p>${escapeHtml(String(subject || 'Notification from Caspla Bali Group'))}</p>`;
+        }
+
         const result = await dispatchEmailHttp(comm, {
           to: recipients,
-          subject: subject || `Caspla Bali Notification (${type || 'update'})`,
-          html: html || `<p>${escapeHtml(String(subject || 'Notification from Caspla Bali Group'))}</p>`,
+          subject: finalSubject,
+          html: finalHtml,
         });
 
         try {
@@ -1304,17 +1476,19 @@ export default {
         if (!caller.isManagerOrBoss) {
           return json({ error: 'Unauthorized: Admin access required.' }, 403, cors);
         }
-        const { type, prompt, category, apiKey: bodyKey } = (await request.json()) as any;
+        const { type, prompt, category } = (await request.json()) as any;
         if (!type || !prompt || !category) {
           return json({ error: 'Missing required fields: type, prompt, category.' }, 400, cors);
         }
-        const apiKey = await resolveGeminiKey(bodyKey, env);
+        const safePrompt = String(prompt).slice(0, 2000);
+        const safeCategory = String(category).slice(0, 100);
+        const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) return json({ error: 'Gemini API key is not configured.' }, 400, cors);
 
         const aiPrompt =
           type === 'faq'
-            ? `Create exactly 3 relevant Bali travel FAQs with detailed expert answers about "${prompt}" in category "${category}". Return a JSON array of {question, answer}.`
-            : `Create 1 actionable Bali travel tip about "${prompt}" in category "${category}". Return a JSON object {title, content}.`;
+            ? `Create exactly 3 relevant Bali travel FAQs with detailed expert answers about "${safePrompt}" in category "${safeCategory}". Return a JSON array of {question, answer}.`
+            : `Create 1 actionable Bali travel tip about "${safePrompt}" in category "${safeCategory}". Return a JSON object {title, content}.`;
 
         const out = await callGeminiRest(apiKey, {
           contents: aiPrompt,
@@ -1326,11 +1500,15 @@ export default {
       }
 
       if (pathname === '/api/gemini/ask-concierge' && request.method === 'POST') {
-        const { query, apiKey: bodyKey } = (await request.json()) as any;
+        if (!checkRateLimit(`ai_pub:${getClientIp(request)}`, 15, 10 * 60 * 1000)) {
+          return json({ error: 'Too many concierge requests. Please wait a few minutes.' }, 429, cors);
+        }
+        const { query } = (await request.json()) as any;
         if (!query || typeof query !== 'string') {
           return json({ error: 'Missing query parameter.' }, 400, cors);
         }
-        const apiKey = await resolveGeminiKey(bodyKey, env);
+        const safeQuery = query.trim().slice(0, 1000);
+        const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) return json({ error: 'Gemini API key is not configured.' }, 400, cors);
 
         let fellBack = false;
@@ -1338,7 +1516,7 @@ export default {
         try {
           out = await callGeminiRest(apiKey, {
             model: 'gemini-2.5-flash',
-            contents: query,
+            contents: safeQuery,
             systemInstruction:
               'You are the AI Travel Concierge for Caspla Bali Group / Bali Adventours. Answer tourists warmly and quote IDR prices accurately.',
             tools: [{ googleSearch: {} }],
@@ -1347,7 +1525,7 @@ export default {
           fellBack = true;
           out = await callGeminiRest(apiKey, {
             model: 'gemini-2.5-flash',
-            contents: query,
+            contents: safeQuery,
             systemInstruction:
               'You are the AI Travel Concierge for Caspla Bali Group / Bali Adventours. Answer warmly and accurately.',
           });
@@ -1361,13 +1539,15 @@ export default {
       }
 
       if (pathname === '/api/gemini/generate-tour' && request.method === 'POST') {
-        const { prompt, apiKey: bodyKey } = (await request.json()) as any;
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isStaff) return json({ error: 'Unauthorized: Staff access required.' }, 403, cors);
+        const { prompt } = (await request.json()) as any;
         if (!prompt) return json({ error: 'Missing required field: prompt' }, 400, cors);
-        const apiKey = await resolveGeminiKey(bodyKey, env);
+        const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         const out = await callGeminiRest(apiKey, {
-          contents: prompt,
+          contents: String(prompt).slice(0, 4000),
           systemInstruction:
             'Design a professional Bali tour in JSON: { title, description, duration, highlights: string[], inclusions: string[], exclusions: string[], itinerary: [{day, title, description}], importantInfo }. First itinerary item must be hotel pickup and last item hotel return.',
           responseMimeType: 'application/json',
@@ -1376,13 +1556,15 @@ export default {
       }
 
       if (pathname === '/api/gemini/generate-inventory' && request.method === 'POST') {
-        const { prompt, category, title, apiKey: bodyKey } = (await request.json()) as any;
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isStaff) return json({ error: 'Unauthorized: Staff access required.' }, 403, cors);
+        const { prompt, category, title } = (await request.json()) as any;
         if (!prompt && !title) return json({ error: 'Missing prompt or title.' }, 400, cors);
-        const apiKey = await resolveGeminiKey(bodyKey, env);
+        const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         const out = await callGeminiRest(apiKey, {
-          contents: `Category: ${category || 'activity'}\nTitle: ${title || ''}\nPrompt: ${prompt || ''}`,
+          contents: `Category: ${String(category || 'activity').slice(0, 80)}\nTitle: ${String(title || '').slice(0, 160)}\nPrompt: ${String(prompt || '').slice(0, 3000)}`,
           systemInstruction:
             'Write conversion-focused copy in JSON: { title, description, duration, inclusions: string[] } for Caspla Bali Group.',
           responseMimeType: 'application/json',
@@ -1391,13 +1573,15 @@ export default {
       }
 
       if (pathname === '/api/gemini/generate-blog' && request.method === 'POST') {
-        const { prompt, apiKey: bodyKey } = (await request.json()) as any;
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isStaff) return json({ error: 'Unauthorized: Staff access required.' }, 403, cors);
+        const { prompt } = (await request.json()) as any;
         if (!prompt) return json({ error: 'Missing prompt.' }, 400, cors);
-        const apiKey = await resolveGeminiKey(bodyKey, env);
+        const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         const out = await callGeminiRest(apiKey, {
-          contents: prompt,
+          contents: String(prompt).slice(0, 4000),
           systemInstruction:
             'Write an SEO-optimized Bali travel blog post (600-800 words HTML content) in JSON: { title, excerpt, content, category, tags: string[] }.',
           responseMimeType: 'application/json',
@@ -1406,9 +1590,12 @@ export default {
       }
 
       if (pathname === '/api/gemini/generate-itinerary' && request.method === 'POST') {
-        const { userData, apiKey: bodyKey } = (await request.json()) as any;
+        if (!checkRateLimit(`ai_pub:${getClientIp(request)}`, 10, 10 * 60 * 1000)) {
+          return json({ error: 'Too many itinerary requests. Please wait a few minutes.' }, 429, cors);
+        }
+        const { userData } = (await request.json()) as any;
         if (!userData) return json({ error: 'Missing userData.' }, 400, cors);
-        const apiKey = await resolveGeminiKey(bodyKey, env);
+        const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         let tours: any[] = [];
@@ -1427,7 +1614,7 @@ export default {
         const out = await callGeminiRest(apiKey, {
           contents: `Create a personalized Bali itinerary for ${JSON.stringify(
             userData
-          )} using available tours: ${JSON.stringify(
+          ).slice(0, 2000)} using available tours: ${JSON.stringify(
             tours.map((t) => ({ id: t.id, title: t.title, slug: t.slug }))
           )}`,
           systemInstruction:
@@ -1438,13 +1625,15 @@ export default {
       }
 
       if (pathname === '/api/gemini/extract-booking' && request.method === 'POST') {
-        const { emailText, apiKey: bodyKey } = (await request.json()) as any;
+        const { actor: caller } = await resolveCaller(request, url, env);
+        if (!caller.isStaff) return json({ error: 'Unauthorized: Staff access required.' }, 403, cors);
+        const { emailText } = (await request.json()) as any;
         if (!emailText) return json({ error: 'Missing emailText.' }, 400, cors);
-        const apiKey = await resolveGeminiKey(bodyKey, env);
+        const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) return json({ error: 'Gemini API key not configured.' }, 400, cors);
 
         const out = await callGeminiRest(apiKey, {
-          contents: `Extract structured booking fields from:\n"""\n${emailText}\n"""`,
+          contents: `Extract structured booking fields from:\n"""\n${String(emailText).slice(0, 8000)}\n"""`,
           systemInstruction:
             'Extract JSON { customerName, customerEmail, customerPhone, customerCountry, tourTitle, date, time, adults, children, totalAmount, currency, packageName, specialRequirements, bookingReference, source, agentName, agentAgencyName, isWalkIn, commissionPercent, commissionAmount, netAmount, items: [{ category, title, quantity, unitPrice }] }.',
           responseMimeType: 'application/json',
@@ -1453,6 +1642,9 @@ export default {
       }
 
       if (pathname === '/api/chatbot' && request.method === 'POST') {
+        if (!checkRateLimit(`ai_pub:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
+          return json({ reply: 'You are sending messages too quickly. Please try again in a few minutes.' }, 429, cors);
+        }
         const { messages } = (await request.json()) as any;
         const apiKey = await resolveGeminiKey(undefined, env);
         if (!apiKey) {
@@ -1562,7 +1754,22 @@ export default {
       }
 
       if (pathname === '/api/whatsapp/webhook' && request.method === 'POST') {
-        const body = (await request.json().catch(() => ({}))) as any;
+        const rawBody = await request.arrayBuffer();
+        if (env.WABA_APP_SECRET) {
+          const sig = request.headers.get('X-Hub-Signature-256');
+          const valid = await verifyWebhookHmacSha256(rawBody, sig, env.WABA_APP_SECRET);
+          if (!valid) {
+            logSecurityEvent('whatsapp_webhook_invalid_sig', { ip: getClientIp(request) });
+            return json({ error: 'Invalid webhook signature' }, 401, cors);
+          }
+        }
+        const body = (() => {
+          try {
+            return JSON.parse(new TextDecoder().decode(rawBody)) as any;
+          } catch {
+            return {};
+          }
+        })();
         const msg = body?.payload || body?.data || body;
         const chatId = msg?.chatId || msg?.from;
         if (chatId && env.DB) {
@@ -1757,6 +1964,12 @@ export default {
         const headers = new Headers(assetResponse.headers);
         headers.delete('content-length');
         headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+        for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) {
+          headers.set(k, v);
+        }
+        if (isSecure) {
+          headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        }
         return new Response(injectedHtml, {
           status: assetResponse.status === 404 ? 200 : assetResponse.status,
           statusText: assetResponse.status === 404 ? 'OK' : assetResponse.statusText,

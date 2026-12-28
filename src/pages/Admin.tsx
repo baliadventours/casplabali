@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 
 import { cn, formatPrice } from '../lib/utils';
+import { escapeHtml } from '../lib/security';
 import { uploadImage } from '../lib/imgbb';
 import SimpleAnalyticsDashboard from '../components/Admin/SimpleAnalyticsDashboard';
 import { usePlugins, issueRfidAndSyncBookingToLedger } from '../plugins/PluginContext';
@@ -7200,11 +7201,11 @@ export default function Admin() {
           <div class="container">
             <div class="header">
               <div class="logo-container">
-                ${logoUrl ? `<img src="${logoUrl}" class="logo-img" alt="${siteName}" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">` : ''}
-                <span class="logo-placeholder" style="${logoUrl ? 'display:none;' : ''}">${siteName.toUpperCase()}</span>
+                ${logoUrl ? `<img src="${escapeHtml(logoUrl)}" class="logo-img" alt="${escapeHtml(siteName)}" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">` : ''}
+                <span class="logo-placeholder" style="${logoUrl ? 'display:none;' : ''}">${escapeHtml(siteName.toUpperCase())}</span>
               </div>
               <div style="text-align: right;">
-                <div class="booking-badge">#${booking.id.toUpperCase()}</div>
+                <div class="booking-badge">#${escapeHtml(booking.id.toUpperCase())}</div>
                 <div style="margin-top: 6px; font-size:11px; font-weight:700; color: var(--text-muted);">Booking Reference</div>
               </div>
             </div>
@@ -7222,23 +7223,23 @@ export default function Admin() {
                     <div class="data-row">
                       <div class="data-item full">
                         <span class="label">Tour / Activity Name</span>
-                        <span class="value" style="font-size: 16px; color: var(--primary);">${booking.tourTitle}</span>
+                        <span class="value" style="font-size: 16px; color: var(--primary);">${escapeHtml(booking.tourTitle)}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Package Type</span>
-                        <span class="value">${booking.packageName}</span>
+                        <span class="value">${escapeHtml(booking.packageName)}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Trip Date</span>
-                        <span class="value">${booking.date}</span>
+                        <span class="value">${escapeHtml(booking.date)}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Meeting / Pickup</span>
-                        <span class="value">${booking.time || booking.timeSlot || 'TBA'}</span>
+                        <span class="value">${escapeHtml(booking.time || booking.timeSlot || 'TBA')}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Status</span>
-                        <span class="value" style="text-transform: uppercase;">${booking.status}</span>
+                        <span class="value" style="text-transform: uppercase;">${escapeHtml(booking.status)}</span>
                       </div>
                     </div>
                   </div>
@@ -7250,33 +7251,33 @@ export default function Admin() {
                     <div class="data-row">
                       <div class="data-item">
                         <span class="label">Guest Name</span>
-                        <span class="value">${booking.customerData?.fullName || 'Guest'}</span>
+                        <span class="value">${escapeHtml(booking.customerData?.fullName || 'Guest')}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Nationality</span>
-                        <span class="value">${booking.customerData?.nationality || 'N/A'}</span>
+                        <span class="value">${escapeHtml(booking.customerData?.nationality || 'N/A')}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Contact Number</span>
-                        <span class="value">${booking.customerData?.phone || 'N/A'}</span>
+                        <span class="value">${escapeHtml(booking.customerData?.phone || 'N/A')}</span>
                       </div>
                       <div class="data-item">
                         <span class="label">Email</span>
-                        <span class="value">${booking.customerData?.email || 'N/A'}</span>
+                        <span class="value">${escapeHtml(booking.customerData?.email || 'N/A')}</span>
                       </div>
                     </div>
                     
                     <div class="pax-summary">
                       <div class="pax-pill">
-                        <span class="count">${booking.participants.adults}</span>
+                        <span class="count">${escapeHtml(booking.participants.adults)}</span>
                         <span class="label">Adults</span>
                       </div>
                       <div class="pax-pill">
-                        <span class="count">${booking.participants.children}</span>
+                        <span class="count">${escapeHtml(booking.participants.children)}</span>
                         <span class="label">Children</span>
                       </div>
                       <div class="pax-pill" style="background: var(--primary-light); border-color: var(--primary);">
-                        <span class="count">${booking.participants.adults + booking.participants.children}</span>
+                        <span class="count">${escapeHtml(booking.participants.adults + booking.participants.children)}</span>
                         <span class="label" style="color: var(--primary);">Total Pax</span>
                       </div>
                     </div>
@@ -7288,7 +7289,7 @@ export default function Admin() {
                     <div class="info-card">
                         <div class="data-item full">
                             <span class="label">Location / Hotel Name</span>
-                            <span class="value">${booking.customerData.pickupAddress || 'No Pickup Requested'}</span>
+                            <span class="value">${escapeHtml(booking.customerData.pickupAddress || 'No Pickup Requested')}</span>
                         </div>
                     </div>
                 </div>
@@ -7301,8 +7302,8 @@ export default function Admin() {
                   <div class="addon-box">
                     ${booking.selectedAddOns.map(addon => `
                       <div class="addon-line">
-                        <span class="addon-name">${addon.name}</span>
-                        <span class="addon-qty">x${addon.quantity}</span>
+                        <span class="addon-name">${escapeHtml(addon.name)}</span>
+                        <span class="addon-qty">x${escapeHtml(addon.quantity)}</span>
                       </div>
                     `).join('')}
                   </div>
@@ -7312,7 +7313,7 @@ export default function Admin() {
                 <div class="section">
                     <div class="section-label">Special Requirements</div>
                     <div class="notes-area">
-                        ${booking.customerData.specialRequirements || 'No special requirements noted for this trip.'}
+                        ${escapeHtml(booking.customerData.specialRequirements || 'No special requirements noted for this trip.')}
                     </div>
                 </div>
 
@@ -7320,16 +7321,16 @@ export default function Admin() {
                     <div class="section-label">Guide Assignment</div>
                     <div class="info-card" style="padding: 16px;">
                         <span class="label" style="font-size: 9px; margin-bottom: 2px;">Assigned Field Team</span>
-                        <span class="value">${booking.assignedGuideName || 'Pending Assignment'}</span>
-                        ${booking.assignedGuideWhatsapp ? `<span class="label" style="font-size: 8px; margin-top: 4px;">Contact: ${booking.assignedGuideWhatsapp}</span>` : ''}
+                        <span class="value">${escapeHtml(booking.assignedGuideName || 'Pending Assignment')}</span>
+                        ${booking.assignedGuideWhatsapp ? `<span class="label" style="font-size: 8px; margin-top: 4px;">Contact: ${escapeHtml(booking.assignedGuideWhatsapp)}</span>` : ''}
                     </div>
                 </div>
               </div>
             </div>
 
             <div class="footer">
-              <span>Verified Operational Document • ${siteName}</span>
-              <span>Generated: ${new Date().toLocaleString()}</span>
+              <span>Verified Operational Document • ${escapeHtml(siteName)}</span>
+              <span>Generated: ${escapeHtml(new Date().toLocaleString())}</span>
             </div>
           </div>
           <script>

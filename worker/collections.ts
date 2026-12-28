@@ -127,13 +127,47 @@ export const PUBLIC_CREATE_COLLECTIONS: ReadonlySet<string> = new Set([
   'bookings',
   'inquiries',
   'analytics_pageviews',
-  'email_logs',
   'waivers',
 ]);
 
 export const BOSS_ONLY_READ_COLLECTIONS: ReadonlySet<string> = new Set([
   'system_logs',
   'email_logs',
+]);
+
+export const SENSITIVE_SETTINGS_COLLECTIONS: ReadonlySet<string> = new Set([
+  'settings',
+  'communicationSettings',
+]);
+
+/**
+ * Keys stripped from settings/communicationSettings responses for anyone
+ * other than Super Admin / Manager so secrets never leak to public clients.
+ */
+export const SENSITIVE_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  'paypalSecret',
+  'paypalSandboxSecret',
+  'smtpPass',
+  'smtpPassword',
+  'resendApiKey',
+  'sendgridApiKey',
+  'brevoApiKey',
+  'mailjetApiKey',
+  'mailjetApiSecret',
+  'openwaApiKey',
+  'whapiToken',
+  'wabaAccessToken',
+  'wabaVerifyToken',
+  'wabaAppSecret',
+  'geminiApiKey',
+  'currencyApiKey',
+  'apiKey',
+  'apiSecret',
+  'clientSecret',
+  'webhookSecret',
+  'privateKey',
+  'password_hash',
+  'password_salt',
 ]);
 
 export const MANAGER_OR_BOSS_DELETE_COLLECTIONS: ReadonlySet<string> = new Set([
@@ -149,8 +183,6 @@ export const MANAGER_OR_BOSS_DELETE_COLLECTIONS: ReadonlySet<string> = new Set([
 
 export const BOSS_EMAILS = [
   'baliadventours@gmail.com',
-  'admin@tripbone.com',
-  'kuotabox@gmail.com',
 ];
 
 export const STAFF_ROLES = new Set([

@@ -9,6 +9,7 @@ import {
   collection,
 } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
+import { escapeHtml } from '../../lib/security';
 import { Booking } from '../../types';
 import {
   usePlugins,
@@ -486,7 +487,7 @@ export default function RfidBookingDetailModal({
       .map(
         (item) => `
         <div style="display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px dashed #ccc; font-size:11px;">
-          <span>${item.category === 'Meal' ? '🍽️' : item.category === 'Add-On' ? '✨' : '🎟️'} <strong>${item.name}</strong></span>
+          <span>${item.category === 'Meal' ? '🍽️' : item.category === 'Add-On' ? '✨' : '🎟️'} <strong>${escapeHtml(item.name)}</strong></span>
           <span style="font-weight:bold; color:${item.active ? '#16a34a' : '#94a3b8'};">${item.active ? 'VALID' : 'USED'}</span>
         </div>`
       )
@@ -495,7 +496,7 @@ export default function RfidBookingDetailModal({
     printWindow.document.write(`
       <html>
         <head>
-          <title>RFID PASS - ${rfidCode}</title>
+          <title>RFID PASS - ${escapeHtml(rfidCode)}</title>
           <style>
             body { font-family: monospace; width: 300px; padding: 15px; margin: 0 auto; color: #111; }
             .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
@@ -509,14 +510,14 @@ export default function RfidBookingDetailModal({
             <h2 style="margin:0; font-size:16px;">BALI ADVENTURE TOURS</h2>
             <p style="margin:2px 0; font-size:10px;">SMART RFID WRISTBAND PASS</p>
           </div>
-          <div class="rfid-box">${rfidCode}</div>
+          <div class="rfid-box">${escapeHtml(rfidCode)}</div>
           <div class="meta">
-            <div><strong>Guest:</strong> ${booking.customerData.fullName}</div>
-            <div><strong>Cust ID:</strong> ${custId}</div>
-            <div><strong>Booking:</strong> #${booking.id.slice(-8).toUpperCase()}</div>
-            <div><strong>Date:</strong> ${booking.date}</div>
-            <div><strong>Locker #:</strong> ${wristbandData?.lockerNumber || 'L-101'}</div>
-            <div><strong>Wallet Balance:</strong> ${formatPrice(wristbandData?.walletBalance || 0)}</div>
+            <div><strong>Guest:</strong> ${escapeHtml(booking.customerData.fullName)}</div>
+            <div><strong>Cust ID:</strong> ${escapeHtml(custId)}</div>
+            <div><strong>Booking:</strong> #${escapeHtml(booking.id.slice(-8).toUpperCase())}</div>
+            <div><strong>Date:</strong> ${escapeHtml(booking.date)}</div>
+            <div><strong>Locker #:</strong> ${escapeHtml(wristbandData?.lockerNumber || 'L-101')}</div>
+            <div><strong>Wallet Balance:</strong> ${escapeHtml(formatPrice(wristbandData?.walletBalance || 0))}</div>
           </div>
           <div style="margin-top:10px; font-weight:bold; font-size:11px; border-bottom:1px solid #000;">ACTIVITIES & ENTITLEMENTS:</div>
           ${entitlementsHtml}

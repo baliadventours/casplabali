@@ -59,42 +59,24 @@ export const setGAMeasurementId = (id: string) => {
   }
 };
 
-// Safely inject custom script HTML (including direct script tag code evaluation) in body
+// Safe analytics loader: never injects arbitrary HTML/script strings into the DOM.
+// Extracts and loads only a validated GA4 Measurement ID (G-XXXXXXXXXX) if present.
 export const injectCustomScript = (htmlSnippet: string) => {
-  if (!htmlSnippet) {
-    const existingBlock = document.getElementById('ga-custom-script-injection');
-    if (existingBlock) existingBlock.remove();
-    return;
-  }
-
-  // Clear previous injected block if it exists
   const existingBlock = document.getElementById('ga-custom-script-injection');
   if (existingBlock) existingBlock.remove();
 
-  // Create a wrapper element
-  const container = document.createElement('div');
-  container.id = 'ga-custom-script-injection';
-  container.style.display = 'none';
-  container.innerHTML = htmlSnippet;
-  document.body.appendChild(container);
-
-  // Extract all script tags and inject them manually so they execute correctly
-  const scripts = container.getElementsByTagName('script');
-  for (let i = 0; i < scripts.length; i++) {
-    const s = scripts[i];
-    const newScript = document.createElement('script');
-    
-    // Copy all attributes
-    for (let j = 0; j < s.attributes.length; j++) {
-      const attr = s.attributes[j];
-      newScript.setAttribute(attr.name, attr.value);
-    }
-    
-    // Copy content code inside script
-    newScript.textContent = s.textContent;
-    document.head.appendChild(newScript);
+  if (!htmlSnippet || typeof htmlSnippet !== 'string') {
+    return;
   }
-  console.log('[Google Analytics] Injected raw script block successfully.');
+
+  const trimmed = htmlSnippet.trim();
+  const idMatch = trimmed.match(/\b(G-[A-Z0-9]{4,20})\b/i);
+  if (idMatch && idMatch[1]) {
+    setupGATags(idMatch[1].toUpperCase());
+    return;
+  }
+
+  console.warn('[Google Analytics] Blocked arbitrary custom HTML/script injection; configure a GA4 Measurement ID (G-...) instead.');
 };
 
 // Low level runner to inject and configure GTAG tags

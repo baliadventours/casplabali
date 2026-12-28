@@ -294,10 +294,14 @@ export async function createServer() {
   }
   const app = express();
   app.disable("x-powered-by");
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "geolocation=(), microphone=()");
+    if (req.secure || req.headers["x-forwarded-proto"] === "https") {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
     next();
   });
   const httpServer = http.createServer(app);
@@ -585,9 +589,12 @@ export async function createServer() {
       }
 
       const buffer = Buffer.from(data.base64, "base64");
-      const mimetype = data.mimetype || "image/webp";
+      const mimetype = SAFE_IMAGE_MIME_TYPES.has(String(data.mimetype || "").toLowerCase())
+        ? data.mimetype
+        : "application/octet-stream";
       uploadsMemoryCache.set(id, { buffer, mimetype, name: data.name || id });
       res.setHeader("Content-Type", mimetype);
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "public, max-age=31536000");
       return res.end(buffer);
     } catch (error: any) {

@@ -39,7 +39,6 @@ SENDER_NAME = "Caspla Bali Group"
 SENDER_EMAIL = "noreply@casplabaligroup.com"
 DEFAULT_EMAIL_PROVIDER = "resend"
 OPENWA_BASE_URL = "https://openwa-dashboard-production-b24e.up.railway.app"
-WABA_VERIFY_TOKEN = "baliadventours"
 
 # ------------------------------------------------------------------------------
 # Optional secrets via Cloudflare Dashboard or CLI (`npx wrangler secret put`):
@@ -53,4 +52,8 @@ WABA_VERIFY_TOKEN = "baliadventours"
 #   npx wrangler secret put WHAPI_TOKEN
 #   npx wrangler secret put WABA_ACCESS_TOKEN
 #   npx wrangler secret put WABA_PHONE_NUMBER_ID
+#   npx wrangler secret put WABA_VERIFY_TOKEN
+#   npx wrangler secret put WABA_APP_SECRET
+#   npx wrangler secret put GOOGLE_CLIENT_ID
+#   npx wrangler secret put APP_URL
 # ------------------------------------------------------------------------------

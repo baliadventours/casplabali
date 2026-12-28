@@ -13,9 +13,52 @@ import {
   PUBLIC_CREATE_COLLECTIONS,
   PUBLIC_READ_COLLECTIONS,
   RESERVATION_OR_ABOVE_ROLES,
+  SENSITIVE_SETTINGS_COLLECTIONS,
+  SENSITIVE_SETTINGS_KEYS,
   STAFF_ROLES,
   TICKETING_OR_ABOVE_ROLES,
 } from './collections';
+
+function stripSensitiveKeys(value: unknown): any {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripSensitiveKeys(item));
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value as Record<string, any>)) {
+    if (SENSITIVE_SETTINGS_KEYS.has(k)) continue;
+    out[k] = stripSensitiveKeys(v);
+  }
+  return out;
+}
+
+function redactForActor(
+  collection: string,
+  doc: Record<string, any>,
+  actor: D1ActorContext
+): Record<string, any> {
+  if (SENSITIVE_SETTINGS_COLLECTIONS.has(collection) && !actor.isManagerOrBoss) {
+    return stripSensitiveKeys(doc);
+  }
+  if (collection === 'users') {
+    const clean = { ...doc };
+    delete clean.password_hash;
+    delete clean.password_salt;
+    return clean;
+  }
+  return doc;
+}
+
+function maskGuestName(rawName: string): string {
+  const parts = String(rawName || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'Guest';
+  if (parts.length === 1) {
+    return parts[0].length <= 2 ? parts[0] : `${parts[0].slice(0, 2)}${'*'.repeat(Math.min(4, parts[0].length - 2))}`;
+  }
+  return `${parts[0]} ${parts[parts.length - 1].charAt(0).toUpperCase()}.`;
+}
 
 export interface D1LikePreparedStatement {
   bind(...values: unknown[]): D1LikePreparedStatement;
@@ -505,20 +548,20 @@ export async function d1AuthSignUp(
   if (!email || !email.includes('@')) {
     throw new D1AppError(400, 'auth/invalid-email', 'Please enter a valid email address.');
   }
-  if (!args.password || args.password.length < 6) {
-    throw new D1AppError(400, 'auth/weak-password', 'Password must be at least 6 characters.');
+  if (!args.password || args.password.length < 10) {
+    throw new D1AppError(400, 'auth/weak-password', 'Password must be at least 10 characters.');
   }
 
   const existingAccount: any = await db
-    .prepare('SELECT * FROM auth_accounts WHERE email = ? LIMIT 1')
+    .prepare('SELECT uid FROM auth_accounts WHERE email = ? LIMIT 1')
     .bind(email)
     .first();
 
-  if (existingAccount && existingAccount.password_hash) {
+  if (existingAccount) {
     throw new D1AppError(
       409,
       'auth/email-already-in-use',
-      'An account with this email already exists. Please sign in.'
+      'An account with this email already exists. Please sign in or reset your password.'
     );
   }
 
@@ -526,66 +569,45 @@ export async function d1AuthSignUp(
     .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND email = ? LIMIT 1')
     .bind('users', email)
     .first();
-  const existingUserDoc = parseDocRow(existingUserRow);
 
-  const anyAccount: any = await db.prepare('SELECT uid FROM auth_accounts LIMIT 1').first();
-  const isFirstAccountEver = !anyAccount;
+  if (existingUserRow) {
+    throw new D1AppError(
+      409,
+      'auth/email-already-in-use',
+      'An account with this email already exists. Please use password reset or contact an administrator.'
+    );
+  }
 
-  const uid = existingAccount?.uid || existingUserRow?.doc_id || `usr_${randomHex(12)}`;
+  const uid = `usr_${randomHex(12)}`;
   const salt = randomHex(16);
   const passwordHash = await hashPassword(args.password, salt);
   const now = new Date().toISOString();
-  const cleanName =
-    args.displayName?.trim() || existingUserDoc?.displayName || email.split('@')[0];
+  const cleanName = args.displayName?.trim() || email.split('@')[0];
 
-  const initialRole =
-    isBossEmail(email, adminEmail) || isFirstAccountEver
-      ? 'boss'
-      : String(existingUserDoc?.role || existingAccount?.role || 'customer').toLowerCase();
+  const initialRole = isBossEmail(email, adminEmail) ? 'boss' : 'customer';
 
   const finalRole = await ensureUsersProfileDoc(db, {
     uid,
     email,
     displayName: cleanName,
-    photoURL: existingAccount?.photo_url || existingUserDoc?.photoURL,
+    photoURL: undefined,
     role: initialRole,
     adminEmail,
   });
 
-  if (existingAccount) {
-    await db
-      .prepare(
-        `UPDATE auth_accounts
-         SET display_name = ?, password_hash = ?, password_salt = ?, provider = 'password', role = ?, updated_at = ?
-         WHERE email = ?`
-      )
-      .bind(cleanName, passwordHash, salt, finalRole, now, email)
-      .run();
-  } else {
-    await db
-      .prepare(
-        `INSERT INTO auth_accounts (uid, email, display_name, photo_url, password_hash, password_salt, provider, role, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'password', ?, ?, ?)`
-      )
-      .bind(
-        uid,
-        email,
-        cleanName,
-        existingUserDoc?.photoURL || null,
-        passwordHash,
-        salt,
-        finalRole,
-        now,
-        now
-      )
-      .run();
-  }
+  await db
+    .prepare(
+      `INSERT INTO auth_accounts (uid, email, display_name, photo_url, password_hash, password_salt, provider, role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'password', ?, ?, ?)`
+    )
+    .bind(uid, email, cleanName, null, passwordHash, salt, finalRole, now, now)
+    .run();
 
   return await issueSession(db, {
     uid,
     email,
     displayName: cleanName,
-    photoURL: existingAccount?.photo_url || existingUserDoc?.photoURL,
+    photoURL: undefined,
     role: finalRole,
   });
 }
@@ -920,17 +942,19 @@ export async function d1AuthConfirmPasswordReset(
   if (!cleanToken) {
     throw new D1AppError(400, 'auth/invalid-reset-token', 'Reset token is missing.');
   }
-  if (!args.newPassword || args.newPassword.length < 6) {
-    throw new D1AppError(400, 'auth/weak-password', 'New password must be at least 6 characters.');
+  if (!args.newPassword || args.newPassword.length < 10) {
+    throw new D1AppError(400, 'auth/weak-password', 'New password must be at least 10 characters.');
   }
 
   const tokenHash = await sha256Hex(cleanToken);
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
   const resetRow: any = await db
     .prepare('SELECT * FROM auth_reset_tokens WHERE token_hash = ? LIMIT 1')
     .bind(tokenHash)
     .first();
 
-  if (!resetRow || resetRow.used_at || Number(resetRow.expires_at) <= Date.now()) {
+  if (!resetRow || resetRow.used_at || Number(resetRow.expires_at) <= nowMs) {
     throw new D1AppError(
       400,
       'auth/invalid-reset-token',
@@ -938,7 +962,21 @@ export async function d1AuthConfirmPasswordReset(
     );
   }
 
-  const now = new Date().toISOString();
+  // Atomically claim the reset token so concurrent replays cannot reuse it
+  const claimRes = await db
+    .prepare(
+      'UPDATE auth_reset_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?'
+    )
+    .bind(now, tokenHash, nowMs)
+    .run();
+  if (Number(claimRes?.meta?.changes ?? claimRes?.changes ?? 1) === 0) {
+    throw new D1AppError(
+      400,
+      'auth/invalid-reset-token',
+      'Password reset link has already been used or expired. Please request a new one.'
+    );
+  }
+
   const salt = randomHex(16);
   const passwordHash = await hashPassword(args.newPassword, salt);
 
@@ -980,10 +1018,8 @@ export async function d1AuthConfirmPasswordReset(
       .run();
   }
 
-  await db
-    .prepare('UPDATE auth_reset_tokens SET used_at = ? WHERE token_hash = ?')
-    .bind(now, tokenHash)
-    .run();
+  // Revoke all previously issued sessions for this account after password reset
+  await db.prepare('DELETE FROM auth_sessions WHERE uid = ?').bind(uid).run();
 
   const finalRole = await ensureUsersProfileDoc(db, {
     uid,
@@ -1006,7 +1042,8 @@ export async function d1AuthConfirmPasswordReset(
 export async function d1AuthSignInWithGoogle(
   db: D1LikeDatabase,
   idToken: string,
-  adminEmail?: string
+  adminEmail?: string,
+  expectedAudience?: string
 ) {
   await ensureD1Schema(db);
   const cleanToken = String(idToken || '').trim();
@@ -1021,12 +1058,17 @@ export async function d1AuthSignInWithGoogle(
     throw new D1AppError(401, 'auth/invalid-credential', 'Google sign-in token verification failed.');
   }
   const payload = (await res.json()) as {
+    aud?: string;
     email?: string;
     email_verified?: string | boolean;
     name?: string;
     picture?: string;
     sub?: string;
   };
+
+  if (expectedAudience && payload.aud !== expectedAudience) {
+    throw new D1AppError(401, 'auth/invalid-audience', 'Google token audience does not match this application.');
+  }
 
   const verified = payload.email_verified === true || payload.email_verified === 'true';
   if (!payload.email || !verified || !payload.sub) {
@@ -1043,7 +1085,6 @@ export async function d1AuthSignInWithGoogle(
     .bind('users', email)
     .first();
 
-  const anyAccount: any = await db.prepare('SELECT uid FROM auth_accounts LIMIT 1').first();
   const uid = existing?.uid || existingUserRow?.doc_id || `usr_${randomHex(12)}`;
   const now = new Date().toISOString();
   const displayName = payload.name || existing?.display_name || email.split('@')[0];
@@ -1054,7 +1095,7 @@ export async function d1AuthSignInWithGoogle(
     email,
     displayName,
     photoURL,
-    role: isBossEmail(email, adminEmail) || !anyAccount ? 'boss' : String(existing?.role || 'customer'),
+    role: isBossEmail(email, adminEmail) ? 'boss' : String(existing?.role || 'customer'),
     adminEmail,
   });
 
@@ -1302,19 +1343,15 @@ function recordMatchesAgent(
   const docEmail = String(d.email || d.agentEmail || d.partyEmail || '').trim().toLowerCase();
   const bookedByEmail = String(d.bookedBy?.email || '').trim().toLowerCase();
   const docAgentId = String(d.agentId || d.supplierId || '').trim();
-  const docAgentName = String(d.agentName || d.supplierName || d.agentAgencyName || '').trim().toLowerCase();
   const docBookingId = String(d.bookingId || '').trim();
 
   if (uid && (d.id === uid || d.uid === uid || d.userId === uid || d.submittedByUid === uid || d.bookedBy?.uid === uid)) {
     return true;
   }
-  if (scope.cleanEmail && (docEmail === scope.cleanEmail || bookedByEmail === scope.cleanEmail)) {
-    return true;
-  }
   if (docAgentId && scope.agentIds.has(docAgentId)) {
     return true;
   }
-  if (docAgentName && scope.agentNames.has(docAgentName)) {
+  if (!docAgentId && scope.cleanEmail && (docEmail === scope.cleanEmail || bookedByEmail === scope.cleanEmail)) {
     return true;
   }
   if (ownedBookingIds && docBookingId && ownedBookingIds.has(docBookingId)) {
@@ -1425,7 +1462,7 @@ export async function d1ListCollection(
     }
   }
 
-  return rows;
+  return rows.map((d) => redactForActor(args.collection, d, actor));
 }
 
 export async function d1GetDocument(
@@ -1467,7 +1504,7 @@ export async function d1GetDocument(
           `Unauthorized: Cannot read ${collection}/${docId}.`
         );
       }
-      return docData;
+      return redactForActor(collection, docData, actor);
     }
 
     const isOwner =
@@ -1486,7 +1523,7 @@ export async function d1GetDocument(
     }
   }
 
-  return docData;
+  return redactForActor(collection, docData, actor);
 }
 
 export async function d1UpsertDocument(
@@ -1675,6 +1712,35 @@ export async function d1UpsertDocument(
     args.merge !== false && existingData
       ? { ...existingData, ...(args.data || {}) }
       : { ...(args.data || {}) };
+
+  // Bind agent-created payment submissions & accounting docs strictly to the calling agent
+  if (
+    agentMode &&
+    !actor.isStaff &&
+    !existingData &&
+    (args.collection === 'agent_payment_submissions' || args.collection === 'accounting_docs')
+  ) {
+    nextData.submittedByUid = actor.uid;
+    nextData.agentEmail = actor.email || nextData.agentEmail;
+    if (!nextData.agentId) {
+      const scope = await resolveAgentScope(db, actor);
+      const firstId = Array.from(scope.agentIds)[0];
+      nextData.agentId = firstId || actor.uid;
+    }
+    if (args.collection === 'agent_payment_submissions') {
+      nextData.status = 'pending';
+      delete nextData.approvedBy;
+      delete nextData.approvedAt;
+    }
+  }
+
+  // Strip privilege-escalation keys on public creates
+  if (isPublicCreate && !actor.isStaff) {
+    delete nextData.isAdmin;
+    delete nextData.role;
+    delete nextData.customPermissions;
+    delete nextData.useCustomPermissions;
+  }
 
   // 5. Bookings: enforce Reservation vs Ticketing / Band Inventory vs Accounting boundaries
   if (args.collection === 'bookings' && actor.authenticated && !actor.isManagerOrBoss) {
@@ -1915,15 +1981,21 @@ export async function d1ReserveInventory(
   args: { tourId: string; date: string; quantity: number; defaultMaxCapacity?: number }
 ) {
   await ensureD1Schema(db);
-  if (!args.quantity || args.quantity <= 0) {
-    throw new D1AppError(400, 'invalid-argument', 'Quantity must be greater than zero.');
+  const tourId = String(args.tourId || '').trim();
+  const date = String(args.date || '').trim();
+  const qty = Math.floor(Number(args.quantity || 0));
+  if (!tourId || tourId.length > 120 || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new D1AppError(400, 'invalid-argument', 'Valid tourId and YYYY-MM-DD date are required.');
   }
-  const inventoryId = `${args.tourId}_${args.date}_daily`;
+  if (!Number.isFinite(qty) || qty <= 0 || qty > 100) {
+    throw new D1AppError(400, 'invalid-argument', 'Quantity must be between 1 and 100.');
+  }
+  const inventoryId = `${tourId}_${date}_daily`;
   const existing = await rawGetDocument(db, 'inventory', inventoryId);
-  const maxCapacity = existing?.maxCapacity ?? args.defaultMaxCapacity ?? 20;
-  const bookedCount = Number(existing?.bookedCount ?? 0);
+  const maxCapacity = Math.min(Math.max(Number(existing?.maxCapacity ?? args.defaultMaxCapacity ?? 20), 1), 10000);
+  const bookedCount = Math.max(0, Number(existing?.bookedCount ?? 0));
 
-  if (bookedCount + args.quantity > maxCapacity) {
+  if (bookedCount + qty > maxCapacity) {
     return {
       success: false,
       error: 'Insufficient remaining capacity for selected date.',
@@ -1931,25 +2003,26 @@ export async function d1ReserveInventory(
     };
   }
 
+  const nowIso = new Date().toISOString();
   await rawUpsertDocument(
     db,
     'inventory',
     inventoryId,
     {
       ...(existing || {}),
-      tourId: args.tourId,
-      date: args.date,
+      tourId,
+      date,
       maxCapacity,
-      bookedCount: bookedCount + args.quantity,
-      updatedAt: new Date().toISOString(),
+      bookedCount: bookedCount + qty,
+      updatedAt: nowIso,
     },
     false
   );
 
   return {
     success: true,
-    remainingSlots: maxCapacity - (bookedCount + args.quantity),
-    bookedCount: bookedCount + args.quantity,
+    remainingSlots: maxCapacity - (bookedCount + qty),
+    bookedCount: bookedCount + qty,
   };
 }
 
@@ -1991,8 +2064,9 @@ export async function d1DeductWristbandCoins(
     throw new D1AppError(404, 'not-found', `Wristband ${args.bandDocId} not found.`);
   }
 
+  const prevUpdatedAt = String(band.updatedAt || '');
   const currentCoins = Number(band.balance ?? band.coins ?? 0);
-  if (currentCoins < args.amount) {
+  if (!Number.isFinite(args.amount) || currentCoins < args.amount) {
     return {
       success: false,
       error: 'Insufficient wristband coin balance.',
@@ -2002,21 +2076,32 @@ export async function d1DeductWristbandCoins(
 
   const newBalance = currentCoins - args.amount;
   const now = new Date().toISOString();
+  const nextBand = {
+    ...band,
+    id: args.bandDocId,
+    balance: newBalance,
+    coins: newBalance,
+    totalSpent: Number(band.totalSpent || 0) + args.amount,
+    lastTapAt: now,
+    updatedAt: now,
+  };
 
-  await rawUpsertDocument(
-    db,
-    'rfid_wristbands',
-    args.bandDocId,
-    {
-      ...band,
-      balance: newBalance,
-      coins: newBalance,
-      totalSpent: Number(band.totalSpent || 0) + args.amount,
-      lastTapAt: now,
-      updatedAt: now,
-    },
-    false
-  );
+  // Atomic optimistic lock: fails if another concurrent tap modified the wristband first
+  const updateRes = await db
+    .prepare(
+      `UPDATE documents SET data = ?, updated_at = ?
+       WHERE collection = 'rfid_wristbands' AND doc_id = ? AND COALESCE(updated_at, '') = ?`
+    )
+    .bind(JSON.stringify(nextBand), now, args.bandDocId, prevUpdatedAt)
+    .run();
+
+  if (Number(updateRes?.meta?.changes ?? updateRes?.changes ?? 1) === 0) {
+    throw new D1AppError(
+      409,
+      'conflict',
+      'Wristband balance changed concurrently. Please scan again.'
+    );
+  }
 
   await rawUpsertDocument(
     db,
@@ -2138,7 +2223,25 @@ export async function d1PosAtomicCommit(
     return 0;
   })();
 
-  const delta = Math.round(Number(args.pointsDelta || 0));
+  const rawDelta = Number(args.pointsDelta || 0);
+  if (!Number.isFinite(rawDelta)) {
+    throw new D1AppError(400, 'invalid-argument', 'Invalid pointsDelta value.');
+  }
+  const delta = Math.round(rawDelta);
+
+  if (args.mode === 'topup' && delta < 0) {
+    throw new D1AppError(400, 'invalid-argument', 'Top-up pointsDelta cannot be negative.');
+  }
+  if (args.mode === 'topup' && delta > 100000 && !actor.isManagerOrBoss) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      'Single top-up over 100,000 Pts requires Manager or Super Admin approval.'
+    );
+  }
+  if ((args.mode === 'checkout' || args.mode === 'redeem') && delta > 0) {
+    throw new D1AppError(400, 'invalid-argument', 'Checkout/redeem pointsDelta cannot be positive.');
+  }
 
   // Server-side integrity check: when checking out with band points, deduction must cover entitlement pointsPaid
   if (args.mode === 'checkout' && Array.isArray(args.appendEntitlements) && args.appendEntitlements.length > 0) {
@@ -2235,9 +2338,18 @@ export async function d1PosAtomicCommit(
         )
       : args.bandPatch?.redeemed;
 
+  const safeBandPatch: Record<string, any> = { ...(args.bandPatch || {}) };
+  if (!actor.isManagerOrBoss) {
+    delete safeBandPatch.id;
+    delete safeBandPatch.uid;
+    delete safeBandPatch.bookingId;
+    delete safeBandPatch.bookingCode;
+    delete safeBandPatch.createdAt;
+  }
+
   const nextBand: Record<string, any> = {
     ...band,
-    ...(args.bandPatch || {}),
+    ...safeBandPatch,
     id: bandDocId,
     pointsBalance: nextPoints,
     walletBalance: nextWalletIdr,
@@ -2387,10 +2499,31 @@ export async function d1PosAtomicCommit(
   }
 
   if (Array.isArray(args.extraWrites)) {
+    const journalExtras = new Set(['accounting_journals', 'erp_journals']);
     for (const w of args.extraWrites.slice(0, 20)) {
       const col = String(w?.collection || '').trim();
       const id = String(w?.docId || '').trim();
       if (!col || !id || !POS_ATOMIC_ALLOWED_COLLECTIONS.has(col)) continue;
+      if (col === 'payouts' && !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) && !actor.isBoss) {
+        continue;
+      }
+      if (
+        journalExtras.has(col) &&
+        !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+        actor.role !== 'counter' &&
+        !actor.isBoss
+      ) {
+        continue;
+      }
+      if (
+        col === 'bookings' &&
+        !RESERVATION_OR_ABOVE_ROLES.has(actor.role) &&
+        !TICKETING_OR_ABOVE_ROLES.has(actor.role) &&
+        !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+        !actor.isBoss
+      ) {
+        continue;
+      }
       const payload = { ...(w.data || {}) };
       if (col === 'nfc_transactions') {
         payload.balanceAfter = nextPoints;
@@ -2717,8 +2850,8 @@ export async function d1KioskLookupBand(db: D1LikeDatabase, rawQuery: string) {
     found: true,
     bandStatus,
     bandNumber: String(matchedBand?.bandNumber || registeredBand?.bandNumber || ''),
-    guestName,
-    bookingCode,
+    guestName: maskGuestName(guestName),
+    bookingCode: bookingCode ? bookingCode.slice(-8).toUpperCase() : '',
     tourTitle,
     date,
     guestsCount: Number(matchedBooking?.guests || matchedBooking?.adults || 1) || 1,

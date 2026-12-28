@@ -49,7 +49,7 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
     const userEmail = (decodedToken?.email || '').trim().toLowerCase();
     const isRoleAdmin = decodedToken?.role === 'admin' || decodedToken?.admin === true;
 
-    let isAdmin = decodedToken && (userEmail === rawAdminEmail || userEmail === 'admin@tripbone.com' || userEmail === 'kuotabox@gmail.com' || isRoleAdmin);
+    let isAdmin = decodedToken && (userEmail === rawAdminEmail || isRoleAdmin);
     let isSupplier = false;
 
     // Fallback lookups in database

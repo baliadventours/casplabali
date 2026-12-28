@@ -236,7 +236,11 @@ export function registerLocalD1Routes(
       }
       const resetPayload = await d1AuthCreateResetToken(db, cleanEmail, adminEmail);
       if (resetPayload.found && resetPayload.token && opts?.sendEmail) {
-        const origin = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+        const isLocal = req.hostname === 'localhost' || req.hostname === '127.0.0.1';
+        const origin = process.env.APP_URL || (isLocal ? `${req.protocol}://${req.get('host')}` : '');
+        if (!origin) {
+          return res.status(503).json({ error: 'Password reset service is not configured.' });
+        }
         const resetLink = `${origin.replace(/\/+$/, '')}/login?mode=reset&token=${encodeURIComponent(
           resetPayload.token
         )}`;
@@ -280,7 +284,8 @@ export function registerLocalD1Routes(
       const result = await d1AuthSignInWithGoogle(
         db,
         String(req.body?.idToken || ''),
-        adminEmail
+        adminEmail,
+        process.env.GOOGLE_CLIENT_ID
       );
       setSessionCookie(res, result.token, isSecureRequest(req));
       return res.json(result);
