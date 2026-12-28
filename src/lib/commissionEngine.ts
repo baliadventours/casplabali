@@ -8,6 +8,12 @@ import {
   StoredWristbandDoc,
 } from '../components/Admin/nfcHubHelpers';
 import { toIDR } from '../components/Admin/Accounting/accountingTypes';
+import {
+  computeBlendedCommissionPct,
+  getBaliTodayYmd,
+  parseYmdToBaliDayMs,
+  toIntegerIDR,
+} from './pricingEngine';
 
 export type BandRecognitionStatus =
   | 'redeemed'
@@ -63,12 +69,12 @@ export function evaluateBandRecognition(
   },
   now: Date = new Date()
 ): BandRecognitionEvaluation {
-  const todayUtcMs = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  const todayStr = formatUtcMsToYmd(todayUtcMs);
+  const todayStr = getBaliTodayYmd(now);
+  const todayUtcMs = parseYmdToBaliDayMs(todayStr) ?? Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const rawTripDate = String(booking.date || '').trim().slice(0, 10);
-  const tripUtcMs = parseYmdToUtcMs(rawTripDate) ?? todayUtcMs;
+  const tripUtcMs = parseYmdToBaliDayMs(rawTripDate) ?? todayUtcMs;
   const tripDate = formatUtcMsToYmd(tripUtcMs);
-  const unlockUtcMs = tripUtcMs + 86400000; // +1 calendar day after trip date
+  const unlockUtcMs = tripUtcMs + 86400000; // +1 calendar day after trip date (Bali WITA)
   const unlockDate = formatUtcMsToYmd(unlockUtcMs);
   const daysSinceTrip = Math.floor((todayUtcMs - tripUtcMs) / 86400000);
 
@@ -370,7 +376,10 @@ export function computeAgentPerformance(
     const slots = buildGuestWristbandSlots(b, wristbands);
     const recognizedSlots = slots.filter((s) => evaluateBandRecognition(b, s).isRecognized);
     if (recognizedSlots.length > 0) {
-      redeemedBookingsCount += 1;
+      // Only count a booking as fully redeemed toward tier booking thresholds once ALL bands are recognized
+      if (recognizedSlots.length >= Math.max(1, slots.length)) {
+        redeemedBookingsCount += 1;
+      }
       const ratio = slots.length > 0 ? Math.min(1, recognizedSlots.length / slots.length) : 1;
       redeemedGrossIDR += Math.round(grossIDR * ratio);
     }
@@ -454,7 +463,7 @@ export interface CommissionCalculationResult {
 export function calculateCommissionBreakdown(
   input: CommissionCalculationInput
 ): CommissionCalculationResult {
-  const gross = Math.max(0, Number(input.grossAmount || 0));
+  const gross = toIntegerIDR(input.grossAmount);
   const units = Math.max(1, Math.floor(Number(input.productUnitsCount || 1) || 1));
   const type: CommissionType = input.commissionType || 'percentage';
 
@@ -465,21 +474,21 @@ export function calculateCommissionBreakdown(
   if (type === 'percentage') {
     const pct = Math.max(0, Math.min(100, Number(input.percentageRate || 0)));
     commissionPercent = pct;
-    commissionAmount = Number(((gross * pct) / 100).toFixed(2));
+    commissionAmount = Math.min(gross, Math.round((gross * pct) / 100));
   } else if (type === 'fixed_per_product') {
-    fixedPerProductAmount = Math.max(0, Number(input.fixedPerProductAmount || 0));
-    commissionAmount = Math.min(gross, Number((fixedPerProductAmount * units).toFixed(2)));
-    commissionPercent = gross > 0 ? Number(((commissionAmount / gross) * 100).toFixed(2)) : 0;
+    fixedPerProductAmount = toIntegerIDR(input.fixedPerProductAmount);
+    commissionAmount = Math.min(gross, Math.round(fixedPerProductAmount * units));
+    commissionPercent = computeBlendedCommissionPct(commissionAmount, gross);
   } else if (type === 'custom') {
-    commissionAmount = Math.min(gross, Math.max(0, Number(input.customCommissionAmount || 0)));
-    commissionPercent = gross > 0 ? Number(((commissionAmount / gross) * 100).toFixed(2)) : 0;
+    commissionAmount = Math.min(gross, toIntegerIDR(input.customCommissionAmount));
+    commissionPercent = computeBlendedCommissionPct(commissionAmount, gross);
   } else {
     // manual
-    commissionAmount = Math.min(gross, Math.max(0, Number(input.manualCommissionAmount || 0)));
-    commissionPercent = gross > 0 ? Number(((commissionAmount / gross) * 100).toFixed(2)) : 0;
+    commissionAmount = Math.min(gross, toIntegerIDR(input.manualCommissionAmount));
+    commissionPercent = computeBlendedCommissionPct(commissionAmount, gross);
   }
 
-  const netAmount = Math.max(0, Number((gross - commissionAmount).toFixed(2)));
+  const netAmount = Math.max(0, gross - commissionAmount);
 
   return {
     commissionType: type,
@@ -704,41 +713,7 @@ export function resolveLockedGuestReferral(
     }
   }
 
-  // 6. Exact full name match (skip generic names like "Walk-In Guest")
-  if (cleanName.length >= 3 && !GENERIC_GUEST_NAMES.has(cleanName)) {
-    const byName = chronologicalAgentBookings.find(
-      (b) => normalizeName(b.customerData?.fullName) === cleanName
-    );
-    if (byName) {
-      return {
-        agentId: byName.agentId || '',
-        agentName: byName.agentName || 'Travel Agent',
-        agentAgencyName: byName.agentAgencyName || '',
-        originalBookingId: byName.id,
-        customerId: byName.customerId,
-        matchedBy: 'name',
-      };
-    }
-
-    const crmName = crmContacts.find(
-      (c) =>
-        normalizeName(c.fullName || c.guestName || c.name) === cleanName &&
-        (c.lockedAgentId || c.lockedAgentName || c.agentId || c.agentName)
-    );
-    if (crmName) {
-      const agName = String(crmName.lockedAgentName || crmName.agentName || '').trim();
-      const agId = String(crmName.lockedAgentId || crmName.agentId || '').trim();
-      if ((agId || agName) && !/^ota\s*-/i.test(agName)) {
-        return {
-          agentId: agId,
-          agentName: agName || 'Travel Agent',
-          agentAgencyName: crmName.agentAgencyName || '',
-          customerId: crmName.customerId || crmName.id,
-          matchedBy: 'name',
-        };
-      }
-    }
-  }
-
+  // Intentionally removed unsafe full-name-only referral locking so two unrelated guests
+  // sharing a common name (e.g. "John Smith" / "Budi Santoso") cannot cross-credit commissions.
   return null;
 }

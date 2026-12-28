@@ -66,18 +66,21 @@ export function getBandCoinBalance(
   ) {
     return Math.max(0, Math.round(Number(wb.walletBalance) / NFC_COIN_VALUE_IDR));
   }
+  if ((wb as Record<string, any>).coins !== undefined && Number((wb as Record<string, any>).coins) > 0) {
+    return Math.max(0, Math.round(Number((wb as Record<string, any>).coins)));
+  }
   const legacyBal = (wb as Record<string, any>).balance;
   if (legacyBal !== undefined && legacyBal !== null && Number(legacyBal) > 0) {
     const num = Number(legacyBal);
-    return num >= 1000 ? Math.round(num / NFC_COIN_VALUE_IDR) : Math.round(num);
+    return num >= NFC_COIN_VALUE_IDR ? Math.round(num / NFC_COIN_VALUE_IDR) : Math.round(num);
   }
   return 0;
 }
 
 export function idrToNfcCoins(amountIdr: number): number {
-  const safe = Math.max(0, Number(amountIdr || 0));
+  const safe = Math.max(0, Math.round(Number(amountIdr || 0)));
   if (safe <= 0) return 0;
-  return Math.ceil(safe / NFC_COIN_VALUE_IDR);
+  return Math.round(safe / NFC_COIN_VALUE_IDR);
 }
 
 export interface BandPurchaseRecord {

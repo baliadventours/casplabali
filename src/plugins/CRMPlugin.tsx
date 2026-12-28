@@ -40,8 +40,10 @@ import {
 import { db } from '../lib/firebase';
 import {
   deriveAgentLoginEmail,
+  findDuplicateAgent,
   GeneratedAgentCredentials,
   generateSecureAgentPassword,
+  normalizeAgentEmail,
   provisionAgentLoginAccount,
 } from '../lib/agentAccountProvisioning';
 import AgentCredentialsModal from '../components/Admin/AgentCredentialsModal';
@@ -202,6 +204,7 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
   const [generatedAgentPassword, setGeneratedAgentPassword] = useState('');
   const [showAgentPassword, setShowAgentPassword] = useState(true);
   const [isSavingAgentLogin, setIsSavingAgentLogin] = useState(false);
+  const [agentFormError, setAgentFormError] = useState<string | null>(null);
   const [createdAgentCredentials, setCreatedAgentCredentials] =
     useState<GeneratedAgentCredentials | null>(null);
 
@@ -735,11 +738,13 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
     setCreateAgentLogin(true);
     setGeneratedAgentPassword(generateSecureAgentPassword(12));
     setShowAgentPassword(true);
+    setAgentFormError(null);
     setShowNewAgentModal(true);
   };
 
   const openEditAgentModal = (ag: (typeof agentStats)[number]) => {
     setEditingAgentId(ag.isRegistered ? ag.id : null);
+    setAgentFormError(null);
     setAgentForm({
       name: ag.name,
       agencyName: ag.agencyName === 'Partner Agent' || ag.agencyName === 'Referring Agent' ? '' : ag.agencyName,
@@ -758,24 +763,40 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
 
   const handleSaveAgent = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAgentFormError(null);
     const cleanName = agentForm.name.trim();
-    if (!cleanName) return;
+    if (!cleanName) {
+      setAgentFormError('Agent name is required.');
+      return;
+    }
     setIsSavingAgentLogin(true);
     try {
       const selectedManualTier = commissionTiers.find((t) => t.id === agentForm.tierId);
       const commRate = Math.max(0, Math.min(100, Number(agentForm.commissionRate) || 0));
-      const cleanEmail = agentForm.email.trim().toLowerCase();
+      const cleanEmail = normalizeAgentEmail(agentForm.email);
+      const cleanPhone = agentForm.phone.trim();
       const agentCode = `AGT-${Date.now().toString(36).slice(-4).toUpperCase()}`;
       const loginEmailToUse =
         !editingAgentId && createAgentLogin
           ? cleanEmail || deriveAgentLoginEmail(agentCode, cleanName)
           : cleanEmail;
 
+      const dupMatch = await findDuplicateAgent({
+        email: loginEmailToUse,
+        phone: cleanPhone,
+        excludeAgentId: editingAgentId || null,
+      });
+      if (dupMatch) {
+        setAgentFormError(dupMatch.message);
+        setIsSavingAgentLogin(false);
+        return;
+      }
+
       const payload = {
         name: cleanName,
         agencyName: agentForm.agencyName.trim(),
         companyName: agentForm.agencyName.trim() || cleanName,
-        phone: agentForm.phone.trim(),
+        phone: cleanPhone,
         email: loginEmailToUse,
         commissionType: agentForm.commissionType,
         commissionRate: commRate,
@@ -809,7 +830,7 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
             agentName: cleanName,
             companyName: agentForm.agencyName.trim() || cleanName,
             email: loginEmailToUse,
-            phone: agentForm.phone.trim(),
+            phone: cleanPhone,
             password: tempPassword,
             commissionRatePct: commRate,
             onSiteCommissionRatePct: commRate,
@@ -821,6 +842,8 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
       if (credentialsResult) {
         setCreatedAgentCredentials(credentialsResult);
       }
+    } catch (err: any) {
+      setAgentFormError(err?.message || 'Unable to save agent profile.');
     } finally {
       setIsSavingAgentLogin(false);
     }
@@ -1918,6 +1941,12 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
               </button>
             </div>
             <form onSubmit={handleSaveAgent} className="p-5 space-y-4 text-xs">
+              {agentFormError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 flex items-start gap-2">
+                  <X className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
+                  <span>{agentFormError}</span>
+                </div>
+              )}
               {!editingAgentId && agentStats.length > 0 && (
                 <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">

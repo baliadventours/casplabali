@@ -10,6 +10,7 @@ import {
 import { auth, db } from './firebase';
 import { Booking, BookingLog } from '../types';
 import { DEFAULT_ACCOUNTING_SETTINGS, JournalLineItem } from '../components/Admin/EnterpriseAccounting/accountingSchema';
+import { getBaliTodayYmd, toIntegerIDR } from './pricingEngine';
 
 export type BookingPaymentStatus =
   | 'pending'
@@ -163,23 +164,19 @@ function addDaysIso(isoDate: string, days: number): string {
 }
 
 export function resolveInvoiceAmounts(booking: Partial<Booking>) {
-  const gross = Math.max(0, Number(booking.totalAmount || (booking as any).totalPrice || 0));
+  const gross = toIntegerIDR(booking.totalAmount || (booking as any).totalPrice || 0);
   const isNetRateContract = booking.agentContractMode === 'net_rate';
   const comm = isNetRateContract
     ? 0
-    : Math.max(0, Number(booking.agentCommissionAmount ?? booking.merchantFee ?? 0));
+    : Math.min(gross, toIntegerIDR(booking.agentCommissionAmount ?? booking.merchantFee ?? 0));
   const net = isNetRateContract
     ? gross
     : comm > 0
     ? Math.max(0, gross - comm)
-    : Math.max(0, Number(booking.netAmount ?? booking.supplierEarnings ?? gross));
+    : toIntegerIDR(booking.netAmount ?? booking.supplierEarnings ?? gross);
   const billableTotal = net;
-  const paidAmount = Math.max(
-    0,
-    Number(
-      booking.paidAmount ??
-        (booking.paymentStatus === 'paid' ? billableTotal : 0)
-    )
+  const paidAmount = toIntegerIDR(
+    booking.paidAmount ?? (booking.paymentStatus === 'paid' ? billableTotal : 0)
   );
   const balanceDue = Math.max(0, billableTotal - paidAmount);
   return { gross, comm, net, billableTotal, paidAmount, balanceDue };
@@ -189,10 +186,10 @@ export function buildDeterministicInvoiceNumber(booking: Partial<Booking> & { id
   if (booking.invoiceNumber) return booking.invoiceNumber;
   const baseDate = booking.date && /^\d{4}-\d{2}-\d{2}$/.test(booking.date)
     ? booking.date
-    : new Date().toISOString().split('T')[0];
+    : getBaliTodayYmd();
   const yy = baseDate.slice(2, 4);
   const mm = baseDate.slice(5, 7);
-  return `INV-${yy}${mm}-${booking.id.slice(-5).toUpperCase()}`;
+  return `INV-${yy}${mm}-${booking.id.slice(-8).toUpperCase()}`;
 }
 
 function buildInvoicePartyName(booking: Partial<Booking>): string {
@@ -279,10 +276,10 @@ export async function ensureBookingInvoice(
       grossAmountIDR: gross,
       commissionAmountIDR: comm,
       subtotalIDR: billableTotal,
-      taxPct: 0,
-      taxAmountIDR: 0,
-      pphPct: 0,
-      pphAmountIDR: 0,
+      taxPct: Math.max(0, Number((booking as any).taxPct || 0)),
+      taxAmountIDR: toIntegerIDR((booking as any).taxAmountIDR || (booking as any).taxAmount || 0),
+      pphPct: Math.max(0, Number((booking as any).pphPct || 0)),
+      pphAmountIDR: toIntegerIDR((booking as any).pphAmountIDR || 0),
       totalIDR: billableTotal,
       total: billableTotal, // Required by firestore.rules accounting_docs rule
       paidAmountIDR: paidAmount,
@@ -468,7 +465,7 @@ export async function recordBookingInvoicePayment(
     ? 'paid'
     : 'partially_paid';
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getBaliTodayYmd();
   const actor = auth.currentUser?.email || 'accounting';
   const receiptNumber = `CR-${Date.now().toString(36).toUpperCase().slice(-5)}`;
   const partyName = buildInvoicePartyName(freshBooking);

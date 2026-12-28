@@ -10,6 +10,7 @@ import {
 } from './categoryModules';
 import { NFC_COIN_VALUE_IDR } from '../components/Admin/nfcHubHelpers';
 import { BUILTIN_REICON_PRESETS } from './reiconUtils';
+import { idrToCoinsCanonical, toIntegerIDR } from './pricingEngine';
 
 export interface ParsedProductCsvRow {
   rowNumber: number;
@@ -603,9 +604,8 @@ export function parseProductCsv(
     const defaultPreset = getDefaultIconPreset(categoryKey);
 
     const description = pickCell(record, ['description', 'subtitle', 'details', 'notes']);
-    const publishedPrice = parseNumberCell(
-      pickCell(record, ['published_price_idr', 'published_price', 'published_rate', 'price', 'rate']),
-      0
+    const publishedPrice = toIntegerIDR(
+      pickCell(record, ['published_price_idr', 'published_price', 'published_rate', 'price', 'rate'])
     );
     const rawNet = pickCell(record, [
       'net_agent_price_idr',
@@ -614,17 +614,24 @@ export function parseProductCsv(
       'agent_rate',
       'net_price',
     ]);
-    const netAgentPrice = rawNet ? parseNumberCell(rawNet, publishedPrice) : publishedPrice;
-
     const rawComm = pickCell(record, ['commission_pct', 'commission', 'commission_rate_pct']);
-    const commissionRatePct = rawComm
-      ? Math.min(100, parseNumberCell(rawComm, 0))
-      : computeProductCommission(publishedPrice, netAgentPrice).pct;
+    const parsedComm = rawComm ? Math.max(0, Math.min(100, parseNumberCell(rawComm, 0))) : null;
+
+    const netAgentPrice = rawNet
+      ? toIntegerIDR(parseNumberCell(rawNet, publishedPrice))
+      : parsedComm !== null
+      ? Math.round(publishedPrice * (1 - parsedComm / 100))
+      : publishedPrice;
+
+    const commissionRatePct =
+      parsedComm !== null
+        ? parsedComm
+        : computeProductCommission(publishedPrice, netAgentPrice).pct;
 
     const rawPoints = pickCell(record, ['point_price', 'points', 'band_points']);
     const pointPrice = rawPoints
       ? Math.round(parseNumberCell(rawPoints, 0))
-      : Math.round(publishedPrice / NFC_COIN_VALUE_IDR);
+      : idrToCoinsCanonical(publishedPrice);
 
     const unitLabel =
       pickCell(record, ['unit_label', 'unit']) || meta.defaultUnit;

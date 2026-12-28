@@ -838,42 +838,52 @@ export default function Checkout() {
   const summary = useMemo(() => {
     if (!selectedPackage)
       return { packageTotal: 0, transportTotal: 0, addonsTotal: 0, discount: 0, grandTotal: 0, amountToPay: 0 };
-    const packageTotal = calculatePackagePrice(selectedPackage);
-    const addonsTotal = selectedAddOns.reduce(
-      (sum, addon) => sum + addon.price * addon.quantity,
-      0,
+    const packageTotal = Math.round(calculatePackagePrice(selectedPackage));
+    const addonsTotal = Math.round(
+      selectedAddOns.reduce((sum, addon) => sum + addon.price * addon.quantity, 0)
     );
 
     let transportTotal = 0;
     if (selectedTransport && selectedTransport.type !== "meet") {
       if (selectedTransport.priceType === "per_person") {
-        transportTotal = selectedTransport.price * (adults + children);
+        transportTotal = Math.round(selectedTransport.price * (adults + children));
       } else {
-        transportTotal = selectedTransport.price;
+        transportTotal = Math.round(selectedTransport.price);
       }
     }
 
     let discount = 0;
     let agentDiscount = 0;
+    const subtotalBeforeDiscount = packageTotal + addonsTotal + transportTotal;
 
     if (userProfile?.role === "agent" && userProfile.discountRate) {
-      agentDiscount = (packageTotal * userProfile.discountRate) / 100;
+      agentDiscount = Math.round((packageTotal * userProfile.discountRate) / 100);
       discount = agentDiscount;
     } else if (appliedCoupon) {
       if (appliedCoupon.discountType === "percentage") {
-        discount = (packageTotal * appliedCoupon.discountValue) / 100;
+        discount = Math.round((packageTotal * appliedCoupon.discountValue) / 100);
       } else {
-        discount = appliedCoupon.discountValue;
+        discount = Math.round(Number(appliedCoupon.discountValue || 0));
       }
     } else if (existingBooking?.discountAmount) {
-      // Keep existing discount if applicable
-      discount = existingBooking.discountAmount;
+      discount = Math.round(Number(existingBooking.discountAmount || 0));
     }
 
-    const grandTotal = Math.max(0, packageTotal + addonsTotal + transportTotal - discount);
-    const amountPaid = (existingBooking?.proposedUpdate?.oldTotal !== undefined) 
-      ? existingBooking.proposedUpdate.oldTotal 
-      : (existingBooking?.totalAmount || 0);
+    discount = Math.min(subtotalBeforeDiscount, Math.max(0, discount));
+    const grandTotal = Math.max(0, subtotalBeforeDiscount - discount);
+    const amountPaid = existingBooking
+      ? Math.max(
+          0,
+          Math.round(
+            Number(
+              existingBooking.paidAmount ??
+                (existingBooking.paymentStatus === "paid"
+                  ? existingBooking.proposedUpdate?.oldTotal ?? existingBooking.totalAmount ?? 0
+                  : 0)
+            )
+          )
+        )
+      : 0;
 
     const amountToPay = existingBooking ? Math.max(0, grandTotal - amountPaid) : grandTotal;
 

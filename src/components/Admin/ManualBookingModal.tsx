@@ -16,8 +16,10 @@ import * as Icons from 'lucide-react';
 import { cn, formatPrice, getCurrencySymbol, resolvePackagePricing } from '../../lib/utils';
 import {
   deriveAgentLoginEmail,
+  findDuplicateAgent,
   GeneratedAgentCredentials,
   generateSecureAgentPassword,
+  normalizeAgentEmail,
   provisionAgentLoginAccount,
 } from '../../lib/agentAccountProvisioning';
 import AgentCredentialsModal from './AgentCredentialsModal';
@@ -43,6 +45,11 @@ import {
   resolveLockedGuestReferral,
   useCommissionTiers,
 } from '../../lib/commissionEngine';
+import {
+  computeBlendedCommissionPct,
+  findAgentProductContractStrict,
+  resolveCanonicalAgentUnitPricing,
+} from '../../lib/pricingEngine';
 import { StoredWristbandDoc } from './nfcHubHelpers';
 import { COUNTRIES } from '../../constants';
 import RfidHardwareWriterModal from './RfidHardwareWriterModal';
@@ -97,19 +104,7 @@ function findAgentProductContract(
   agent: AgentProfile | null | undefined,
   item: { itemId?: string; id?: string; sku?: string; title?: string }
 ): AgentProductContract | null {
-  const contracts = agent?.productContracts;
-  if (!contracts) return null;
-  const lookupIds = [item.itemId, item.id].filter(Boolean) as string[];
-  for (const lid of lookupIds) {
-    if (contracts[lid]) return contracts[lid];
-  }
-  const skuLower = (item.sku || '').trim().toLowerCase();
-  const titleLower = (item.title || '').trim().toLowerCase();
-  for (const c of Object.values(contracts)) {
-    if (skuLower && c.sku && c.sku.trim().toLowerCase() === skuLower) return c;
-    if (titleLower && c.productName && c.productName.trim().toLowerCase() === titleLower) return c;
-  }
-  return null;
+  return findAgentProductContractStrict(agent, item);
 }
 
 function resolveAgentAwareItemPrices(
@@ -132,13 +127,13 @@ function resolveAgentAwareItemPrices(
   const pubChild = Number(pkgObj ? baseResolved.childPrice : (item.childPrice ?? pubAdult));
 
   if (attributionMode === 'agent' && resolveAgentContractMode(activeAgent) === 'net_rate') {
-    const contract = findAgentProductContract(activeAgent, item);
-    const contractedNet =
-      contract && typeof contract.netRate === 'number' && contract.netRate > 0
-        ? Number(contract.netRate)
-        : typeof item.agentPrice === 'number' && item.agentPrice > 0
-        ? Number(item.agentPrice)
-        : pubAdult;
+    const resolvedNet = resolveCanonicalAgentUnitPricing({
+      agent: activeAgent,
+      item,
+      publishedPriceIDR: pubAdult,
+      baseNetPriceIDR: Number(item.agentPrice || 0),
+    });
+    const contractedNet = resolvedNet.unitPayableIDR;
     const childRatio = pubAdult > 0 && pubChild !== pubAdult ? pubChild / pubAdult : 1;
     return {
       adultPrice: contractedNet,
@@ -323,9 +318,11 @@ export default function ManualBookingModal({
   const [newAgentName, setNewAgentName] = useState('');
   const [newAgentAgency, setNewAgentAgency] = useState('');
   const [newAgentEmail, setNewAgentEmail] = useState('');
+  const [newAgentPhone, setNewAgentPhone] = useState('');
   const [newAgentContractMode, setNewAgentContractMode] = useState<'commission' | 'net_rate'>('commission');
   const [newAgentComm, setNewAgentComm] = useState<number>(20);
   const [isSavingAgent, setIsSavingAgent] = useState(false);
+  const [quickAgentError, setQuickAgentError] = useState<string | null>(null);
   const [quickAgentCredentials, setQuickAgentCredentials] =
     useState<GeneratedAgentCredentials | null>(null);
 
@@ -1101,19 +1098,36 @@ export default function ManualBookingModal({
   };
 
   const handleQuickSaveAgent = async () => {
+    setQuickAgentError(null);
     const cleanName = newAgentName.trim();
-    if (!cleanName) return;
+    if (!cleanName) {
+      setQuickAgentError('Agent name is required.');
+      return;
+    }
     setIsSavingAgent(true);
     try {
       const rateNum = newAgentContractMode === 'net_rate' ? 0 : Math.max(0, Number(newAgentComm) || 20);
       const agentCode = `AGT-${Date.now().toString(36).slice(-4).toUpperCase()}`;
-      const cleanEmail = newAgentEmail.trim().toLowerCase() || deriveAgentLoginEmail(agentCode, cleanName);
+      const cleanEmail =
+        normalizeAgentEmail(newAgentEmail) || deriveAgentLoginEmail(agentCode, cleanName);
+      const cleanPhone = newAgentPhone.trim();
+
+      const dupMatch = await findDuplicateAgent({
+        email: cleanEmail,
+        phone: cleanPhone,
+      });
+      if (dupMatch) {
+        setQuickAgentError(dupMatch.message);
+        setIsSavingAgent(false);
+        return;
+      }
+
       const payload = {
         code: agentCode,
         name: cleanName,
         companyName: newAgentAgency.trim() || cleanName,
         agencyName: newAgentAgency.trim() || cleanName,
-        phone: '',
+        phone: cleanPhone,
         email: cleanEmail,
         contractMode: newAgentContractMode,
         pricingMode: newAgentContractMode === 'net_rate' ? ('NET_RATE' as const) : ('PUBLISHED' as const),
@@ -1136,6 +1150,7 @@ export default function ManualBookingModal({
         agentName: cleanName,
         companyName: newAgentAgency.trim() || cleanName,
         email: cleanEmail,
+        phone: cleanPhone,
         password: tempPassword,
         commissionRatePct: rateNum,
         onSiteCommissionRatePct: rateNum,
@@ -1146,8 +1161,11 @@ export default function ManualBookingModal({
       setNewAgentName('');
       setNewAgentAgency('');
       setNewAgentEmail('');
-    } catch (err) {
+      setNewAgentPhone('');
+      setQuickAgentError(null);
+    } catch (err: any) {
       console.error('Failed saving agent:', err);
+      setQuickAgentError(err?.message || 'Unable to save agent profile.');
     } finally {
       setIsSavingAgent(false);
     }
@@ -1220,7 +1238,7 @@ export default function ManualBookingModal({
       });
       const safeComm = Math.min(grossTotal, Math.max(0, exactComm));
       const blendedPct =
-        grossTotal > 0 ? Number(((safeComm / grossTotal) * 100).toFixed(2)) : fallbackPct;
+        grossTotal > 0 ? computeBlendedCommissionPct(safeComm, grossTotal) : fallbackPct;
       return {
         grossTotal,
         commissionType: 'percentage' as CommissionType,
@@ -1855,26 +1873,39 @@ export default function ManualBookingModal({
 
                       {showQuickAddAgent && !lockedReferral && (
                         <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          {quickAgentError && (
+                            <div className="sm:col-span-12 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 flex items-start gap-2">
+                              <Icons.X className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600" />
+                              <span>{quickAgentError}</span>
+                            </div>
+                          )}
                           <input
                             type="text"
                             placeholder="Agent Name *"
                             value={newAgentName}
                             onChange={(e) => setNewAgentName(e.target.value)}
-                            className="sm:col-span-4 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm font-semibold text-slate-900 outline-none focus:border-slate-950"
+                            className="sm:col-span-3 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm font-semibold text-slate-900 outline-none focus:border-slate-950"
                           />
                           <input
                             type="text"
                             placeholder="Agency / Company"
                             value={newAgentAgency}
                             onChange={(e) => setNewAgentAgency(e.target.value)}
-                            className="sm:col-span-4 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm text-slate-900 outline-none focus:border-slate-950"
+                            className="sm:col-span-3 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm text-slate-900 outline-none focus:border-slate-950"
                           />
                           <input
                             type="email"
                             placeholder="Login Email (auto if blank)"
                             value={newAgentEmail}
                             onChange={(e) => setNewAgentEmail(e.target.value)}
-                            className="sm:col-span-4 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm text-slate-900 outline-none focus:border-slate-950"
+                            className="sm:col-span-3 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm text-slate-900 outline-none focus:border-slate-950"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Phone / WhatsApp"
+                            value={newAgentPhone}
+                            onChange={(e) => setNewAgentPhone(e.target.value)}
+                            className="sm:col-span-3 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm tabular-nums text-slate-900 outline-none focus:border-slate-950"
                           />
                           <select
                             value={newAgentContractMode}

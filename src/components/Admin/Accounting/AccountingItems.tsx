@@ -85,9 +85,9 @@ export default function AccountingItems({
         code: formCode.trim().toUpperCase(),
         name: formName.trim(),
         category: formCategory,
-        salePriceIDR,
-        salePriceUSD: Number((salePriceIDR / 15500).toFixed(2)),
-        purchasePriceIDR: cogsIDR,
+        salePriceIDR: Math.round(salePriceIDR),
+        salePriceUSD: 0,
+        purchasePriceIDR: Math.round(cogsIDR),
         taxRatePercent: 11,
         isActive: true,
       });

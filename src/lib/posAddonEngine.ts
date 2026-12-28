@@ -36,6 +36,7 @@ import {
 import { parsePhysicalBandId } from './nfcEngine';
 import { Booking } from '../types';
 import { RfidEntitlementItem } from '../plugins/PluginContext';
+import { findAgentProductContractStrict } from './pricingEngine';
 
 // ============================================================================
 // CLOSED-LOOP WRISTBAND POINTS, ADD-ON ENTITLEMENT & DEFERRED REVENUE ENGINE
@@ -207,24 +208,18 @@ export function resolveBandAgentAttribution(
 export function resolveAgentOnSiteCommissionPct(
   agent: ResolvedBandAgent | null,
   productDocId: string,
-  productName?: string
+  _productName?: string,
+  productSku?: string
 ): number {
   if (!agent) return 0;
-  const contracts = agent.productContracts;
-  if (contracts && typeof contracts === 'object') {
-    const direct = contracts[productDocId];
-    if (direct && typeof direct.commissionPct === 'number' && !Number.isNaN(direct.commissionPct)) {
-      return Math.max(0, Math.min(100, Number(direct.commissionPct)));
-    }
-    if (productName) {
-      const lower = productName.trim().toLowerCase();
-      const byName = Object.values(contracts).find(
-        (c) => c?.productName && c.productName.trim().toLowerCase() === lower
-      );
-      if (byName && typeof byName.commissionPct === 'number' && !Number.isNaN(byName.commissionPct)) {
-        return Math.max(0, Math.min(100, Number(byName.commissionPct)));
-      }
-    }
+  const contract = findAgentProductContractStrict(agent, {
+    docId: productDocId,
+    productId: productDocId,
+    id: productDocId,
+    sku: productSku,
+  });
+  if (contract && typeof contract.commissionPct === 'number' && !Number.isNaN(contract.commissionPct)) {
+    return Math.max(0, Math.min(100, Number(contract.commissionPct)));
   }
   return Math.max(0, Math.min(100, Number(agent.defaultOnSiteCommissionPct || 0)));
 }
@@ -347,7 +342,7 @@ export async function executePointsOnlyAddonCheckout(params: {
     const unitPoints = Math.max(0, Math.round(Number(l.unitPointPrice ?? idrToNfcCoins(unitPrice))));
     const subtotal = unitPrice * qty;
     const divisionCode = normalizeDivisionCode(l.divisionCode, l.categoryKey, l.name);
-    const commissionPct = resolveAgentOnSiteCommissionPct(agent || null, l.docId, l.name);
+    const commissionPct = resolveAgentOnSiteCommissionPct(agent || null, l.docId, l.name, l.productId);
     const unitCommissionIDR = agent ? Math.round((unitPrice * commissionPct) / 100) : 0;
     const commissionIDR = unitCommissionIDR * qty;
 

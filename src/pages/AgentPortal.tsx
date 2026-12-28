@@ -78,6 +78,10 @@ import {
   getPaymentStatusMeta,
   resolveInvoiceAmounts,
 } from '../lib/bookingPayment';
+import {
+  computeBlendedCommissionPct,
+  resolveCanonicalAgentUnitPricing,
+} from '../lib/pricingEngine';
 import { getRoleDisplayLabel, isManagerOrBoss, normalizeRole } from '../lib/rbac';
 import BookingInvoiceModal from '../components/Admin/BookingInvoiceModal';
 import { StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
@@ -771,22 +775,15 @@ export default function AgentPortal() {
         0,
         Math.round(Number(raw.childPrice || 0) > 0 ? Number(raw.childPrice) : pub * 0.75)
       );
-      const override = agentProfile.productContracts?.[raw.id];
-      const pricingBasis: 'commission' | 'net_rate' = agentProfile.contractMode;
+      const resolved = resolveCanonicalAgentUnitPricing({
+        agent: agentProfile,
+        item: { id: raw.id, sku: raw.sku },
+        publishedPriceIDR: pub,
+        baseNetPriceIDR: Number(raw.baseNetPrice || 0),
+      });
 
-      const defaultPct = Math.max(0, Math.min(100, Number(agentProfile.commissionRatePct || 0)));
-      const effectivePct =
-        override?.commissionPct !== undefined && !Number.isNaN(Number(override.commissionPct))
-          ? Math.max(0, Math.min(100, Number(override.commissionPct)))
-          : defaultPct;
-
-      if (pricingBasis === 'net_rate') {
-        const netAdult =
-          override?.netRate && Number(override.netRate) > 0
-            ? Math.round(Number(override.netRate))
-            : raw.baseNetPrice && Number(raw.baseNetPrice) > 0 && Number(raw.baseNetPrice) < pub
-            ? Math.round(Number(raw.baseNetPrice))
-            : Math.round(pub * (1 - effectivePct / 100));
+      if (resolved.pricingBasis === 'net_rate') {
+        const netAdult = resolved.unitPayableIDR;
         const ratio = pub > 0 ? netAdult / pub : 1;
         const netChild = Math.round(childPub * ratio);
         return {
@@ -804,14 +801,14 @@ export default function AgentPortal() {
           contractNetRateIDR: netAdult,
           payablePerAdultIDR: netAdult,
           payablePerChildIDR: netChild,
-          agencyMarginPerAdultIDR: Math.max(0, pub - netAdult),
-          hasCustomOverride: Boolean(override),
+          agencyMarginPerAdultIDR: resolved.agencyMarginUnitIDR,
+          hasCustomOverride: resolved.hasCustomOverride,
           redeemableItems: raw.redeemableItems,
         };
       }
 
-      const commAdult = Math.round(pub * (effectivePct / 100));
-      const commChild = Math.round(childPub * (effectivePct / 100));
+      const commAdult = resolved.commissionUnitIDR;
+      const commChild = Math.round(childPub * (resolved.commissionPct / 100));
       return {
         id: raw.id,
         sku: raw.sku,
@@ -822,13 +819,13 @@ export default function AgentPortal() {
         baseNetPrice: Number(raw.baseNetPrice || 0),
         unitLabel: raw.unitLabel || 'per pax',
         pricingBasis: 'commission',
-        commissionPct: effectivePct,
+        commissionPct: resolved.commissionPct,
         commissionAmountIDR: commAdult,
         contractNetRateIDR: Math.max(0, pub - commAdult),
         payablePerAdultIDR: Math.max(0, pub - commAdult),
         payablePerChildIDR: Math.max(0, childPub - commChild),
         agencyMarginPerAdultIDR: commAdult,
-        hasCustomOverride: Boolean(override),
+        hasCustomOverride: resolved.hasCustomOverride,
         redeemableItems: raw.redeemableItems,
       };
     };
@@ -1001,7 +998,7 @@ export default function AgentPortal() {
         : resolvedLines.length === 1
         ? resolvedLines[0].commissionPct
         : publishedRefTotal > 0
-        ? Math.round((commissionTotal / publishedRefTotal) * 100)
+        ? computeBlendedCommissionPct(commissionTotal, publishedRefTotal)
         : agentProfile?.commissionRatePct || 0;
 
     return {

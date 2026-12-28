@@ -1598,21 +1598,24 @@ export function calculateBandRevenueShare(
             : totalSlots)
       );
       bookingCommissionAmount = Math.min(
-        bookingGross,
-        Number((Number(bookingData.commissionFixedPerProductIDR) * units).toFixed(2))
+        Math.round(bookingGross),
+        Math.round(Number(bookingData.commissionFixedPerProductIDR) * units)
       );
       commissionPercent =
         bookingGross > 0
           ? Number(((bookingCommissionAmount / bookingGross) * 100).toFixed(2))
           : 0;
     } else if (commissionPercent > 0 && bookingCommissionAmount <= 0 && bookingGross > 0) {
-      bookingCommissionAmount = Number(((bookingGross * commissionPercent) / 100).toFixed(2));
+      bookingCommissionAmount = Math.min(
+        Math.round(bookingGross),
+        Math.round((bookingGross * commissionPercent) / 100)
+      );
     } else if (
       bookingData.agentDiscount &&
       bookingData.agentDiscount > 0 &&
       bookingCommissionAmount <= 0
     ) {
-      bookingCommissionAmount = Number(bookingData.agentDiscount);
+      bookingCommissionAmount = Math.min(Math.round(bookingGross), Math.round(Number(bookingData.agentDiscount)));
       commissionPercent =
         bookingGross > 0
           ? Number(((bookingCommissionAmount / bookingGross) * 100).toFixed(2))
@@ -1620,7 +1623,7 @@ export function calculateBandRevenueShare(
     }
   } else if (isOta && bookingCommissionAmount <= 0 && commissionPercent <= 0) {
     commissionPercent = 20;
-    bookingCommissionAmount = Number((bookingGross * 0.2).toFixed(2));
+    bookingCommissionAmount = Math.round(bookingGross * 0.2);
   } else if (isWalkIn) {
     commissionPercent = 0;
     bookingCommissionAmount = 0;
@@ -1687,9 +1690,7 @@ export function calculateBandRevenueShare(
       return baseGross / totalSlots + extraAmt;
     };
 
-    const isUsdScaleCheck = bookingGross > 0 && bookingGross < 10000;
-    const scaleMult = isUsdScaleCheck ? 15500 : 1;
-    const totalBaseIDR = Math.round(baseGross * scaleMult);
+    const totalBaseIDR = Math.round(baseGross);
 
     if (totalSlots > 1 && allBandExtrasTotal === 0) {
       let runningBaseIDR = 0;
@@ -1703,7 +1704,7 @@ export function calculateBandRevenueShare(
             : 'Child';
         if (i < totalSlots) {
           const rawVal = computeRawSlotGross(i, iType, 0);
-          const rounded = Math.round(rawVal * scaleMult);
+          const rounded = Math.round(rawVal);
           runningBaseIDR += rounded;
           if (i === slotIndex) thisSlotBaseIDR = rounded;
         } else {
@@ -1711,24 +1712,21 @@ export function calculateBandRevenueShare(
           if (i === slotIndex) thisSlotBaseIDR = remainder;
         }
       }
-      bandGross = isUsdScaleCheck
-        ? Number((thisSlotBaseIDR / 15500).toFixed(2))
-        : thisSlotBaseIDR;
+      bandGross = thisSlotBaseIDR;
     } else {
-      bandGross = Number(computeRawSlotGross(slotIndex, guestType, bandSpecificExtrasTotal).toFixed(2));
+      bandGross = Math.round(computeRawSlotGross(slotIndex, guestType, bandSpecificExtrasTotal));
     }
   }
 
-  const bandCommission =
+  const bandGrossIDR = Math.max(0, Math.round(bandGross));
+  const bandCommIDR =
     bookingGross > 0 && bookingCommissionAmount > 0
-      ? Number(((bookingCommissionAmount * bandGross) / bookingGross).toFixed(2))
-      : Number(((bandGross * commissionPercent) / 100).toFixed(2));
-  const bandNet = Number(Math.max(0, bandGross - bandCommission).toFixed(2));
-
-  const isUsdScale = bookingGross > 0 && bookingGross < 10000;
-  const bandGrossIDR = isUsdScale ? Math.round(bandGross * 15500) : Math.round(bandGross);
-  const bandCommIDR = isUsdScale ? Math.round(bandCommission * 15500) : Math.round(bandCommission);
+      ? Math.min(bandGrossIDR, Math.round((bookingCommissionAmount * bandGrossIDR) / bookingGross))
+      : Math.min(bandGrossIDR, Math.round((bandGrossIDR * commissionPercent) / 100));
   const bandNetIDR = Math.max(0, bandGrossIDR - bandCommIDR);
+  const bandCommission = bandCommIDR;
+  const bandNet = bandNetIDR;
+  bandGross = bandGrossIDR;
 
   return {
     bookingId,
@@ -1923,8 +1921,9 @@ export async function recognizeBookingRevenueOnRedeem(
   }
 
   const taxRate = 0.11;
-  const tax = Number((gross - gross / (1 + taxRate)).toFixed(2));
-  const netRevenueBeforeComm = Number((gross - tax).toFixed(2));
+  const grossInt = Math.round(gross);
+  const tax = Math.round(grossInt - grossInt / (1 + taxRate));
+  const netRevenueBeforeComm = Math.max(0, grossInt - tax);
   const recognitionTag = isNoShowRecognition ? 'No-Show (+1 Day)' : 'Band Redeemed';
 
   const lines: Array<{
@@ -2000,10 +1999,7 @@ export async function recognizeBookingRevenueOnRedeem(
       ? share.bandGross / share.bookingGross
       : 1 / Math.max(1, share.totalSlots);
   const bandCogsIDR = Math.round(totalBookingCogsIDR * shareRatio);
-  const isEntryInIDR = grossIDR === Math.round(gross) || gross >= 50000;
-  const bandCogs = isEntryInIDR
-    ? bandCogsIDR
-    : Number((bandCogsIDR / 15500).toFixed(2));
+  const bandCogs = bandCogsIDR;
 
   if (bandCogs > 0) {
     lines.push(
@@ -2022,8 +2018,8 @@ export async function recognizeBookingRevenueOnRedeem(
     );
   }
 
-  const totalDebit = Number(lines.reduce((s, l) => s + l.debit, 0).toFixed(2));
-  const totalCredit = Number(lines.reduce((s, l) => s + l.credit, 0).toFixed(2));
+  const totalDebit = Math.round(lines.reduce((s, l) => s + Math.round(l.debit), 0));
+  const totalCredit = Math.round(lines.reduce((s, l) => s + Math.round(l.credit), 0));
 
   // 2. Post idempotent PER-BAND Double-Entry Journal Entry (`je_{bookingId}-{suffix}`)
   await setDoc(

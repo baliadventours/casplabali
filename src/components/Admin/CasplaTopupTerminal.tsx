@@ -191,7 +191,7 @@ export default function CasplaTopupTerminal({
         pointsAfter: newBal,
         gtRefNumber: posRef,
         status: 'SUCCESSFUL',
-        remarks: `Manual Topup${manualRemarks ? `: ${manualRemarks}` : ''} (${formatPrice(manualPoints * 1000 / 15500)})`,
+        remarks: `Manual Topup${manualRemarks ? `: ${manualRemarks}` : ''} (${formatPrice(manualPoints * 1000)})`,
         staffName: staff,
       };
       await addDoc(collection(db, 'nfc_transactions'), trxData);
@@ -295,7 +295,6 @@ export default function CasplaTopupTerminal({
       const nowIso = new Date().toISOString();
       const refundPoints = currentBalance;
       const refundAmountIdr = refundPoints * 1000;
-      const refundAmountUsd = Number((refundAmountIdr / 15500).toFixed(2));
       const staff = auth.currentUser?.displayName || 'Penida Cashier Staff';
 
       if (selectedBooking) {
@@ -324,7 +323,7 @@ export default function CasplaTopupTerminal({
         points: -refundPoints,
         pointsAfter: 0,
         status: 'SUCCESSFUL',
-        remarks: `Cash Refund: Rp ${refundAmountIdr.toLocaleString('id-ID')} ($${refundAmountUsd})`,
+        remarks: `Cash Refund: Rp ${refundAmountIdr.toLocaleString('id-ID')}`,
         staffName: staff,
       };
       await addDoc(collection(db, 'nfc_transactions'), trxData);

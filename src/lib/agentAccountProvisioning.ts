@@ -1,4 +1,4 @@
-import { collection, doc, getDocs, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, provisionAuthUserBySuperadmin } from './firebase';
 
 export interface GeneratedAgentCredentials {
@@ -12,6 +12,147 @@ export interface GeneratedAgentCredentials {
   uid?: string;
   loginUrl: string;
   message?: string;
+}
+
+export interface DuplicateAgentMatch {
+  field: 'email' | 'phone';
+  value: string;
+  existingId: string;
+  existingName: string;
+  source: 'agents' | 'users';
+  message: string;
+}
+
+export function normalizeAgentEmail(raw?: string | null): string {
+  return String(raw || '').trim().toLowerCase();
+}
+
+/**
+ * Normalizes phone/WhatsApp strings to digits-only for reliable duplicate matching.
+ * Converts Indonesian leading "0" numbers (e.g. 0812-xxx) to "62812xxx".
+ */
+export function normalizeAgentPhone(raw?: string | null): string {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('0') && digits.length >= 9) {
+    digits = `62${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+/**
+ * Checks Firestore / D1 (`agents` and `users`) to ensure no other agent already uses
+ * the same email address or phone/WhatsApp number.
+ */
+export async function findDuplicateAgent(params: {
+  email?: string | null;
+  phone?: string | null;
+  excludeAgentId?: string | null;
+  excludeUid?: string | null;
+}): Promise<DuplicateAgentMatch | null> {
+  const cleanEmail = normalizeAgentEmail(params.email);
+  const cleanPhone = normalizeAgentPhone(params.phone);
+  if (!cleanEmail && !cleanPhone) return null;
+
+  const excludeAgentId = params.excludeAgentId ? String(params.excludeAgentId) : '';
+  const excludeUid = params.excludeUid ? String(params.excludeUid) : '';
+
+  const [agentsSnap, usersSnap] = await Promise.all([
+    getDocs(query(collection(db, 'agents'), limit(1000))).catch(() => null),
+    getDocs(query(collection(db, 'users'), limit(1000))).catch(() => null),
+  ]);
+
+  if (agentsSnap) {
+    for (const d of agentsSnap.docs) {
+      if (excludeAgentId && d.id === excludeAgentId) continue;
+      const raw = d.data() as Record<string, any>;
+      const existingName =
+        String(raw.name || raw.companyName || raw.agencyName || raw.code || 'existing agent').trim();
+
+      const existingEmails = [
+        normalizeAgentEmail(raw.email),
+        normalizeAgentEmail(raw.loginEmail),
+      ].filter(Boolean);
+
+      if (cleanEmail && existingEmails.includes(cleanEmail)) {
+        return {
+          field: 'email',
+          value: cleanEmail,
+          existingId: d.id,
+          existingName,
+          source: 'agents',
+          message: `An agent with email "${cleanEmail}" already exists (${existingName}). Please use a different email or edit the existing agent.`,
+        };
+      }
+
+      if (cleanPhone && cleanPhone.length >= 7) {
+        const existingPhones = [
+          normalizeAgentPhone(raw.phone),
+          normalizeAgentPhone(raw.whatsapp),
+        ].filter(Boolean);
+        if (existingPhones.includes(cleanPhone)) {
+          return {
+            field: 'phone',
+            value: String(params.phone || cleanPhone).trim(),
+            existingId: d.id,
+            existingName,
+            source: 'agents',
+            message: `An agent with phone number "${String(params.phone || cleanPhone).trim()}" already exists (${existingName}). Please use a different phone number or edit the existing agent.`,
+          };
+        }
+      }
+    }
+  }
+
+  if (usersSnap) {
+    for (const d of usersSnap.docs) {
+      if (excludeUid && d.id === excludeUid) continue;
+      const raw = d.data() as Record<string, any>;
+      // Skip user doc that already belongs to the agent currently being edited
+      if (excludeAgentId && (d.id === excludeAgentId || String(raw.agentId || '') === excludeAgentId)) {
+        continue;
+      }
+
+      const role = String(raw.role || '').trim().toLowerCase();
+      const existingName =
+        String(raw.displayName || raw.companyName || raw.email || 'existing account').trim();
+      const existingEmail = normalizeAgentEmail(raw.email);
+
+      if (cleanEmail && existingEmail === cleanEmail) {
+        return {
+          field: 'email',
+          value: cleanEmail,
+          existingId: d.id,
+          existingName,
+          source: 'users',
+          message: `Email "${cleanEmail}" is already registered to another account (${existingName}${role ? ` · ${role}` : ''}). Please use a unique email address.`,
+        };
+      }
+
+      if (cleanPhone && cleanPhone.length >= 7 && role === 'agent') {
+        const existingPhones = [
+          normalizeAgentPhone(raw.phoneNumber),
+          normalizeAgentPhone(raw.phone),
+          normalizeAgentPhone(raw.whatsapp),
+        ].filter(Boolean);
+        if (existingPhones.includes(cleanPhone)) {
+          return {
+            field: 'phone',
+            value: String(params.phone || cleanPhone).trim(),
+            existingId: d.id,
+            existingName,
+            source: 'users',
+            message: `Phone number "${String(params.phone || cleanPhone).trim()}" is already registered to another agent account (${existingName}).`,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
 }
 
 const UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -190,60 +331,15 @@ export async function provisionAgentLoginAccount(params: {
       msg.includes('already in use');
 
     if (alreadyExists) {
-      try {
-        const snap = await getDocs(
-          query(collection(db, 'users'), where('email', '==', cleanEmail))
-        );
-        const existingDoc = snap.docs[0];
-        if (existingDoc) {
-          await setDoc(
-            doc(db, 'users', existingDoc.id),
-            {
-              agentId: params.agentId,
-              agentCode: params.agentCode,
-              companyName: cleanCompany,
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-          await setDoc(
-            doc(db, 'agents', params.agentId),
-            {
-              loginUid: existingDoc.id,
-              loginEmail: cleanEmail,
-              hasLoginAccount: true,
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          ).catch(() => {});
-
-          return {
-            status: 'linked',
-            agentId: params.agentId,
-            agentCode: params.agentCode,
-            agentName: cleanName,
-            companyName: cleanCompany,
-            email: cleanEmail,
-            uid: existingDoc.id,
-            loginUrl,
-            message:
-              'An account with this email already exists. It has been linked to this agent profile (existing password unchanged).',
-          };
-        }
-      } catch {
-        // fall through to message below
-      }
-
       return {
-        status: 'linked',
+        status: 'error',
         agentId: params.agentId,
         agentCode: params.agentCode,
         agentName: cleanName,
         companyName: cleanCompany,
         email: cleanEmail,
         loginUrl,
-        message:
-          'An account with this email already exists. The agent profile was saved; use Forgot Password on Agent Login if they need a reset.',
+        message: `Email "${cleanEmail}" is already registered to an existing account. Existing agent/user records were not modified or replaced.`,
       };
     }
 

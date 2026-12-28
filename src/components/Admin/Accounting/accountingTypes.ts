@@ -173,22 +173,12 @@ export interface AccountingBankAccount {
 export type AccountingCurrency = 'IDR' | 'USD' | 'EUR' | 'AUD' | 'GBP' | 'SGD' | string;
 
 export function getDefaultAccountingCurrency(): string {
-  if (typeof window === 'undefined') return 'IDR';
-  return (
-    localStorage.getItem('site_default_currency') ||
-    localStorage.getItem('preferred_currency') ||
-    'IDR'
-  ).toUpperCase();
+  return 'IDR';
 }
 
 export function toIDR(amount: number): number {
   const num = Number(amount || 0);
-  if (num === 0) return 0;
-  const activeCurr = getDefaultAccountingCurrency();
-  // If the system currency is already IDR, keep exact values as entered
-  if (activeCurr === 'IDR') {
-    return Math.round(num);
-  }
+  if (!Number.isFinite(num) || num === 0) return 0;
   return Math.round(num);
 }
 
@@ -203,32 +193,12 @@ const ACCOUNTING_SYMBOLS: Record<string, string> = {
   JPY: '¥',
 };
 
-export function formatAccountingPrice(amount: number, currency?: AccountingCurrency): string {
-  const safeAmount = Number(amount || 0);
-  const code = (currency || getDefaultAccountingCurrency() || 'IDR').toUpperCase();
-  const siteBase = getDefaultAccountingCurrency();
-
-  let displayValue = safeAmount;
-  if (code !== siteBase) {
-    if (siteBase === 'IDR' && code === 'USD') {
-      displayValue = safeAmount / 15500;
-    } else if (siteBase === 'USD' && code === 'IDR') {
-      displayValue = safeAmount * 15500;
-    }
-  }
-
-  if (code === 'IDR') {
-    return `Rp\u00A0${new Intl.NumberFormat('id-ID', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(Math.round(displayValue))}`;
-  }
-
-  const symbol = ACCOUNTING_SYMBOLS[code] || '$';
-  return `${symbol}${new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(displayValue)}`;
+export function formatAccountingPrice(amount: number, _currency?: AccountingCurrency): string {
+  const safeAmount = Math.round(Number(amount || 0));
+  return `Rp\u00A0${new Intl.NumberFormat('id-ID', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(safeAmount)}`;
 }
 
 export function formatAccountingPriceWithCents(amount: number, currency?: AccountingCurrency): string {

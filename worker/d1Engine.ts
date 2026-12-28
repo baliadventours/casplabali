@@ -1727,6 +1727,110 @@ export async function d1UpsertDocument(
     }
   }
 
+  // 6. Agents: enforce unique email and phone/WhatsApp so no agent can duplicate or replace another
+  if (args.collection === 'agents') {
+    const normEmail = (raw: unknown): string => String(raw || '').trim().toLowerCase();
+    const normPhone = (raw: unknown): string => {
+      let digits = String(raw || '').replace(/\D/g, '');
+      if (!digits) return '';
+      if (digits.startsWith('00')) digits = digits.slice(2);
+      if (digits.startsWith('0') && digits.length >= 9) digits = `62${digits.slice(1)}`;
+      return digits;
+    };
+
+    const nextEmails = [normEmail(nextData.email), normEmail(nextData.loginEmail)].filter(Boolean);
+    const nextPhones = [normPhone(nextData.phone), normPhone(nextData.whatsapp)].filter(
+      (p) => p.length >= 7
+    );
+
+    const existingEmails = existingData
+      ? new Set([normEmail(existingData.email), normEmail(existingData.loginEmail)].filter(Boolean))
+      : new Set<string>();
+    const existingPhones = existingData
+      ? new Set([normPhone(existingData.phone), normPhone(existingData.whatsapp)].filter(Boolean))
+      : new Set<string>();
+
+    const shouldCheckEmail =
+      !existingData
+        ? nextEmails.length > 0
+        : nextEmails.some((e) => !existingEmails.has(e));
+    const shouldCheckPhone =
+      !existingData
+        ? nextPhones.length > 0
+        : nextPhones.some((p) => !existingPhones.has(p));
+
+    if (shouldCheckEmail || shouldCheckPhone) {
+      const allAgents = await rawListCollection(db, { collection: 'agents', limit: 2000 });
+      for (const other of allAgents) {
+        if (String(other.id || '') === args.docId) continue;
+        const otherName = String(
+          other.name || other.companyName || other.agencyName || other.code || 'existing agent'
+        ).trim();
+
+        if (shouldCheckEmail) {
+          const otherEmails = new Set(
+            [normEmail(other.email), normEmail(other.loginEmail)].filter(Boolean)
+          );
+          const dupEmail = nextEmails.find((e) => otherEmails.has(e));
+          if (dupEmail) {
+            throw new D1AppError(
+              409,
+              'already-exists',
+              `Duplicate email: "${dupEmail}" is already used by agent "${otherName}".`
+            );
+          }
+        }
+
+        if (shouldCheckPhone) {
+          const otherPhones = new Set(
+            [normPhone(other.phone), normPhone(other.whatsapp)].filter((p) => p.length >= 7)
+          );
+          const dupPhone = nextPhones.find((p) => otherPhones.has(p));
+          if (dupPhone) {
+            throw new D1AppError(
+              409,
+              'already-exists',
+              `Duplicate phone: "${String(nextData.phone || nextData.whatsapp || dupPhone).trim()}" is already used by agent "${otherName}".`
+            );
+          }
+        }
+      }
+
+      const allUsers = await rawListCollection(db, { collection: 'users', limit: 2000 });
+      for (const usr of allUsers) {
+        if (String(usr.id || '') === args.docId || String(usr.agentId || '') === args.docId) continue;
+        const usrName = String(usr.displayName || usr.companyName || usr.email || 'existing account').trim();
+        const usrRole = String(usr.role || '').trim().toLowerCase();
+        if (shouldCheckEmail) {
+          const usrEmail = normEmail(usr.email);
+          const dupEmail = nextEmails.find((e) => e === usrEmail);
+          if (dupEmail) {
+            throw new D1AppError(
+              409,
+              'already-exists',
+              `Duplicate email: "${dupEmail}" is already registered to account "${usrName}".`
+            );
+          }
+        }
+        if (shouldCheckPhone && usrRole === 'agent') {
+          const usrPhones = new Set(
+            [normPhone(usr.phoneNumber), normPhone(usr.phone), normPhone(usr.whatsapp)].filter(
+              (p) => p.length >= 7
+            )
+          );
+          const dupPhone = nextPhones.find((p) => usrPhones.has(p));
+          if (dupPhone) {
+            throw new D1AppError(
+              409,
+              'already-exists',
+              `Duplicate phone: "${String(nextData.phone || nextData.whatsapp || dupPhone).trim()}" is already used by agent account "${usrName}".`
+            );
+          }
+        }
+      }
+    }
+  }
+
   return await rawUpsertDocument(db, args.collection, args.docId, nextData, false);
 }
 
@@ -2008,18 +2112,48 @@ export async function d1PosAtomicCommit(
     throw new D1AppError(404, 'not-found', 'Wristband record not found.');
   }
 
-  const livePoints = Math.max(
-    0,
-    Math.round(
-      Number(
-        band.pointsBalance ??
-          band.balance ??
-          band.coins ??
-          Math.floor(Number(band.walletBalance || 0) / 1000)
-      ) || 0
-    )
-  );
+  const livePoints = (() => {
+    if (
+      band.pointsBalance !== undefined &&
+      band.pointsBalance !== null &&
+      !Number.isNaN(Number(band.pointsBalance))
+    ) {
+      return Math.max(0, Math.round(Number(band.pointsBalance)));
+    }
+    if (
+      band.walletBalance !== undefined &&
+      band.walletBalance !== null &&
+      Number(band.walletBalance) > 0
+    ) {
+      return Math.max(0, Math.round(Number(band.walletBalance) / 1000));
+    }
+    if (band.coins !== undefined && band.coins !== null && Number(band.coins) > 0) {
+      return Math.max(0, Math.round(Number(band.coins)));
+    }
+    const legacyBal = band.balance;
+    if (legacyBal !== undefined && legacyBal !== null && Number(legacyBal) > 0) {
+      const num = Number(legacyBal);
+      return num >= 1000 ? Math.round(num / 1000) : Math.round(num);
+    }
+    return 0;
+  })();
+
   const delta = Math.round(Number(args.pointsDelta || 0));
+
+  // Server-side integrity check: when checking out with band points, deduction must cover entitlement pointsPaid
+  if (args.mode === 'checkout' && Array.isArray(args.appendEntitlements) && args.appendEntitlements.length > 0) {
+    const requiredPtsFromEnts = args.appendEntitlements.reduce(
+      (sum, ent) => sum + Math.max(0, Math.round(Number(ent?.pointsPaid || 0))),
+      0
+    );
+    if (requiredPtsFromEnts > 0 && delta > -requiredPtsFromEnts) {
+      throw new D1AppError(
+        400,
+        'POINTS_MISMATCH',
+        `POINTS_MISMATCH: Deduction (${Math.abs(delta)} Pts) does not cover item total (${requiredPtsFromEnts} Pts).`
+      );
+    }
+  }
 
   if (delta < 0 && livePoints < Math.abs(delta)) {
     throw new D1AppError(

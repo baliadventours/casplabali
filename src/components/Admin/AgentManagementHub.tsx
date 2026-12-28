@@ -34,8 +34,11 @@ import { canAccessMenu, canDirectDelete, canProcessPayments, NormalizedRole } fr
 import { resolveInvoiceAmounts } from '../../lib/bookingPayment';
 import {
   deriveAgentLoginEmail,
+  findDuplicateAgent,
   GeneratedAgentCredentials,
   generateSecureAgentPassword,
+  normalizeAgentEmail,
+  normalizeAgentPhone,
   provisionAgentLoginAccount,
 } from '../../lib/agentAccountProvisioning';
 import PayoutManager from './PayoutManager';
@@ -87,6 +90,7 @@ export default function AgentManagementHub({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingAgent, setEditingAgent] = useState<AgentDirectoryRecord | null>(null);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [formCode, setFormCode] = useState('');
   const [formName, setFormName] = useState('');
@@ -165,12 +169,18 @@ export default function AgentManagementHub({
     };
   }, []);
 
-  // Merge `agents` collection + `users` with role === 'agent' without duplicates
+  // Merge `agents` collection + `users` with role === 'agent' without replacing any `agents` doc
   const allAgents = useMemo<AgentDirectoryRecord[]>(() => {
-    const byKey = new Map<string, AgentDirectoryRecord>();
+    const byId = new Map<string, AgentDirectoryRecord>();
+    const representedEmails = new Set<string>();
+    const representedUids = new Set<string>();
 
     firestoreAgents.forEach((raw) => {
-      const key = normalizeMatchKey(raw.email) || raw.id;
+      const emailNorm = normalizeAgentEmail(raw.email || raw.loginEmail);
+      if (emailNorm) representedEmails.add(emailNorm);
+      if (raw.loginUid) representedUids.add(String(raw.loginUid));
+      representedUids.add(String(raw.id));
+
       const pricingMode: 'PUBLISHED' | 'NET_RATE' =
         raw.contractMode === 'net_rate' || raw.pricingMode === 'NET_RATE'
           ? 'NET_RATE'
@@ -182,7 +192,7 @@ export default function AgentManagementHub({
           ? 'net_rate'
           : 'commission';
 
-      byKey.set(key, {
+      byId.set(String(raw.id), {
         id: raw.id,
         source: 'agents',
         code: raw.code || `AGT-${String(raw.id).slice(0, 5).toUpperCase()}`,
@@ -217,37 +227,41 @@ export default function AgentManagementHub({
     users
       .filter((u) => u.role === 'agent')
       .forEach((u) => {
-        const key = normalizeMatchKey(u.email) || u.uid;
-        if (!byKey.has(key)) {
-          const basePct = Number(u.discountRate ?? u.commissionRate ?? 15);
-          byKey.set(key, {
-            id: u.uid,
-            source: 'users',
-            code: `USR-${String(u.uid).slice(0, 5).toUpperCase()}`,
-            name: u.displayName || u.email?.split('@')[0] || 'Agent Partner',
-            companyName: u.companyName || u.displayName || 'Registered Agent',
-            contactPerson: u.displayName || '',
-            email: u.email || '',
-            phone: u.phoneNumber || (u as any).phone || '',
-            channelType: 'AGENT',
-            pricingMode: 'PUBLISHED',
-            contractMode: 'commission',
-            paymentMode: 'CREDIT_INVOICE',
-            commissionRatePct: basePct,
-            onSiteCommissionRatePct: basePct,
-            creditLimitIDR: 0,
-            bankName: u.payoutDetails?.bankName || (u as any).bankName || '',
-            bankAccountNumber: u.payoutDetails?.accountNumber || (u as any).bankAccountNumber || '',
-            bankAccountHolder: u.payoutDetails?.accountHolder || (u as any).bankAccountHolder || '',
-            status: 'active',
-            productContracts: {},
-            excludedCategories: [],
-            excludedProductIds: [],
-          });
+        const emailNorm = normalizeAgentEmail(u.email);
+        if (
+          representedUids.has(String(u.uid)) ||
+          (emailNorm && representedEmails.has(emailNorm))
+        ) {
+          return;
         }
+        const basePct = Number(u.discountRate ?? u.commissionRate ?? 15);
+        byId.set(`usr_${u.uid}`, {
+          id: u.uid,
+          source: 'users',
+          code: `USR-${String(u.uid).slice(0, 5).toUpperCase()}`,
+          name: u.displayName || u.email?.split('@')[0] || 'Agent Partner',
+          companyName: u.companyName || u.displayName || 'Registered Agent',
+          contactPerson: u.displayName || '',
+          email: u.email || '',
+          phone: u.phoneNumber || (u as any).phone || '',
+          channelType: 'AGENT',
+          pricingMode: 'PUBLISHED',
+          contractMode: 'commission',
+          paymentMode: 'CREDIT_INVOICE',
+          commissionRatePct: basePct,
+          onSiteCommissionRatePct: basePct,
+          creditLimitIDR: 0,
+          bankName: u.payoutDetails?.bankName || (u as any).bankName || '',
+          bankAccountNumber: u.payoutDetails?.accountNumber || (u as any).bankAccountNumber || '',
+          bankAccountHolder: u.payoutDetails?.accountHolder || (u as any).bankAccountHolder || '',
+          status: 'active',
+          productContracts: {},
+          excludedCategories: [],
+          excludedProductIds: [],
+        });
       });
 
-    return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [firestoreAgents, users]);
 
   // Track paid bookingIds & settled amounts from `payouts`
@@ -448,6 +462,7 @@ export default function AgentManagementHub({
     setFormBankAccount('');
     setFormBankHolder('');
     setFormNotes('');
+    setFormError(null);
     setFormCreateLogin(true);
     setFormGeneratedPassword(generateSecureAgentPassword(12));
     setFormShowPassword(true);
@@ -472,33 +487,72 @@ export default function AgentManagementHub({
     setFormBankAccount(ag.bankAccountNumber);
     setFormBankHolder(ag.bankAccountHolder);
     setFormNotes(ag.notes || '');
+    setFormError(null);
     setModalOpen(true);
   };
 
   const handleSaveAgent = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     const cleanName = formName.trim();
     if (!cleanName) {
-      showToast('error', 'Agent name is required.');
+      setFormError('Agent name is required.');
       return;
     }
     setSaving(true);
     try {
       const docId =
-        editingAgent?.source === 'agents'
-          ? editingAgent.id
-          : `agent_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+        editingAgent?.id ||
+        `agent_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
 
       const pricingMode = formContractMode === 'net_rate' ? 'NET_RATE' : 'PUBLISHED';
       const commPct = Math.max(0, Math.min(100, Number(formCommissionPct) || 0));
       const onSiteCommPct = Math.max(0, Math.min(100, Number(formOnSiteCommissionPct) || 0));
 
       const finalCode = formCode.trim().toUpperCase() || `AGT-${docId.slice(-4).toUpperCase()}`;
-      const cleanEmailInput = formEmail.trim().toLowerCase();
+      const cleanEmailInput = normalizeAgentEmail(formEmail);
+      const cleanPhoneInput = formPhone.trim();
       const loginEmailToUse =
         !editingAgent && formCreateLogin
           ? cleanEmailInput || deriveAgentLoginEmail(finalCode, cleanName)
           : cleanEmailInput;
+
+      // Fast local check against currently loaded agents first
+      const excludeAgentId = editingAgent?.source === 'agents' ? editingAgent.id : null;
+      const excludeUid = editingAgent?.source === 'users' ? editingAgent.id : null;
+      const localPhoneNorm = normalizeAgentPhone(cleanPhoneInput);
+
+      const localDup = allAgents.find((ag) => {
+        if (excludeAgentId && ag.source === 'agents' && ag.id === excludeAgentId) return false;
+        if (excludeUid && ag.source === 'users' && ag.id === excludeUid) return false;
+        const agEmail = normalizeAgentEmail(ag.email);
+        const agPhone = normalizeAgentPhone(ag.phone);
+        if (loginEmailToUse && agEmail === loginEmailToUse) return true;
+        if (localPhoneNorm && localPhoneNorm.length >= 7 && agPhone === localPhoneNorm) return true;
+        return false;
+      });
+      if (localDup) {
+        const reason =
+          loginEmailToUse && normalizeAgentEmail(localDup.email) === loginEmailToUse
+            ? `An agent with email "${loginEmailToUse}" already exists (${localDup.name}). Please use a different email or edit the existing agent.`
+            : `An agent with phone number "${cleanPhoneInput}" already exists (${localDup.name}). Please use a different phone number or edit the existing agent.`;
+        setFormError(reason);
+        setSaving(false);
+        return;
+      }
+
+      // Authoritative live check against both `agents` and `users` collections
+      const dupMatch = await findDuplicateAgent({
+        email: loginEmailToUse,
+        phone: cleanPhoneInput,
+        excludeAgentId,
+        excludeUid,
+      });
+      if (dupMatch) {
+        setFormError(dupMatch.message);
+        setSaving(false);
+        return;
+      }
 
       await setDoc(
         doc(db, 'agents', docId),
@@ -508,7 +562,7 @@ export default function AgentManagementHub({
           companyName: formCompany.trim() || cleanName,
           contactPerson: formContactPerson.trim() || cleanName,
           email: loginEmailToUse,
-          phone: formPhone.trim(),
+          phone: cleanPhoneInput,
           channelType: formChannel,
           contractMode: formContractMode,
           pricingMode,
@@ -543,7 +597,7 @@ export default function AgentManagementHub({
           companyName: formCompany.trim() || cleanName,
           contactPerson: formContactPerson.trim() || cleanName,
           email: loginEmailToUse,
-          phone: formPhone.trim(),
+          phone: cleanPhoneInput,
           password: tempPassword,
           commissionRatePct: commPct,
           onSiteCommissionRatePct: onSiteCommPct,
@@ -555,8 +609,6 @@ export default function AgentManagementHub({
         setCreatedCredentials(credentialsResult);
         if (credentialsResult.status === 'created') {
           showToast('success', `Added agent "${cleanName}" and generated portal login.`);
-        } else if (credentialsResult.status === 'linked') {
-          showToast('success', `Added agent "${cleanName}" and linked existing account.`);
         } else {
           showToast('error', credentialsResult.message || `Added "${cleanName}", but login creation failed.`);
         }
@@ -564,7 +616,9 @@ export default function AgentManagementHub({
         showToast('success', editingAgent ? `Updated ${cleanName}.` : `Added new agent "${cleanName}".`);
       }
     } catch (err: any) {
-      showToast('error', err?.message || 'Unable to save agent profile.');
+      const msg = err?.message || 'Unable to save agent profile.';
+      setFormError(msg);
+      showToast('error', msg);
     } finally {
       setSaving(false);
     }
@@ -966,6 +1020,12 @@ export default function AgentManagementHub({
             </div>
 
             <form onSubmit={handleSaveAgent} className="p-6 overflow-y-auto space-y-4">
+              {formError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-700 flex items-start gap-2">
+                  <X className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+                  <span>{formError}</span>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-slate-700 block">Agent ID / Code</label>
