@@ -13,6 +13,7 @@ import { BUILTIN_REICON_PRESETS } from './reiconUtils';
 
 export interface ParsedProductCsvRow {
   rowNumber: number;
+  categoryKey: CategoryModuleKey;
   sku: string;
   name: string;
   description: string;
@@ -34,6 +35,7 @@ export interface ParsedProductCsvRow {
 
 export interface ProductCsvParseResult {
   rows: ParsedProductCsvRow[];
+  hasCategoryColumn: boolean;
   errors: Array<{ rowNumber: number; message: string }>;
 }
 
@@ -65,6 +67,24 @@ const PACKAGE_HEADERS = [
   'schedule_slot',
   'capacity',
   'band_label',
+  'included_items',
+  'active',
+];
+
+const MASTER_ALL_HEADERS = [
+  'category',
+  'sku',
+  'name',
+  'description',
+  'published_price_idr',
+  'net_agent_price_idr',
+  'commission_pct',
+  'point_price',
+  'unit_label',
+  'schedule_slot',
+  'capacity',
+  'band_label',
+  'icon',
   'included_items',
   'active',
 ];
@@ -183,7 +203,22 @@ const CATEGORY_TEMPLATE_SAMPLES: Record<CategoryModuleKey, string[][]> = {
       'true',
     ],
     [
-      'WSP-JSKI02',
+      'WSP-BANA02',
+      'Banana Boat Ride 15 Minutes',
+      'Guided 15-minute banana boat fun ride with life vest and safety boat',
+      '200000',
+      '160000',
+      '20',
+      '200',
+      'per session',
+      '09:00 - 16:00',
+      '20',
+      'Banana Boat 15 Min',
+      'watersport',
+      'true',
+    ],
+    [
+      'WSP-JSKI03',
       'Jetski Ride 15 Minutes',
       'Guided 15-minute jetski session with life vest and safety briefing',
       '450000',
@@ -248,6 +283,79 @@ export function buildProductCsvTemplate(categoryKey: CategoryModuleKey): string 
     ...rows.map((row) => row.map(escapeCsvCell).join(',')),
   ];
   return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+export function buildAllCategoriesProductCsvTemplate(): string {
+  const orderedCategories: CategoryModuleKey[] = [
+    'tour',
+    'boat',
+    'watersport',
+    'fnb',
+    'package',
+  ];
+  const rows: string[][] = [];
+  for (const catKey of orderedCategories) {
+    const samples = CATEGORY_TEMPLATE_SAMPLES[catKey] || [];
+    for (const s of samples) {
+      if (catKey === 'package') {
+        // [sku,name,desc,pub,net,comm,pts,unit,slot,cap,band,included_items,active]
+        rows.push([
+          catKey,
+          s[0],
+          s[1],
+          s[2],
+          s[3],
+          s[4],
+          s[5],
+          s[6],
+          s[7],
+          s[8],
+          s[9],
+          s[10],
+          'package',
+          s[11],
+          s[12],
+        ]);
+      } else {
+        // [sku,name,desc,pub,net,comm,pts,unit,slot,cap,band,icon,active]
+        rows.push([
+          catKey,
+          s[0],
+          s[1],
+          s[2],
+          s[3],
+          s[4],
+          s[5],
+          s[6],
+          s[7],
+          s[8],
+          s[9],
+          s[10],
+          s[11],
+          '',
+          s[12],
+        ]);
+      }
+    }
+  }
+  const lines = [
+    MASTER_ALL_HEADERS.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+  ];
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+export function downloadAllCategoriesProductCsvTemplate(): void {
+  const csv = buildAllCategoriesProductCsvTemplate();
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'caspla-product-importer-template.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function downloadProductCsvTemplate(categoryKey: CategoryModuleKey): void {
@@ -403,22 +511,65 @@ function parsePackageInclusionsCell(raw: string): CategoryPackageInclusion[] {
   });
 }
 
+function resolveCsvCategoryKey(
+  raw: string,
+  fallback: CategoryModuleKey
+): CategoryModuleKey {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return fallback;
+  if (s === 'package' || s === 'packages' || s === 'combo' || s === 'bundle' || s === 'pkg') {
+    return 'package';
+  }
+  if (s === 'tour' || s === 'tours' || s === 'excursion' || s === 'activity') {
+    return 'tour';
+  }
+  if (s === 'boat' || s === 'fastboat' || s === 'fast_boat' || s === 'ferry' || s === 'transport') {
+    return 'boat';
+  }
+  if (
+    s === 'watersport' ||
+    s === 'watersports' ||
+    s === 'water_sport' ||
+    s === 'snorkel' ||
+    s === 'snorkeling' ||
+    s === 'jetski' ||
+    s === 'banana' ||
+    s === 'banana_boat'
+  ) {
+    return 'watersport';
+  }
+  if (
+    s === 'fnb' ||
+    s === 'f&b' ||
+    s === 'food' ||
+    s === 'meal' ||
+    s === 'meals' ||
+    s === 'drink' ||
+    s === 'restaurant' ||
+    s === 'beach_club'
+  ) {
+    return 'fnb';
+  }
+  return fallback;
+}
+
 export function parseProductCsv(
   csvText: string,
-  categoryKey: CategoryModuleKey
+  defaultCategoryKey: CategoryModuleKey
 ): ProductCsvParseResult {
   const matrix = parseCsvMatrix(csvText);
   if (matrix.length < 2) {
     return {
       rows: [],
+      hasCategoryColumn: false,
       errors: [{ rowNumber: 1, message: 'CSV must contain a header row and at least one product row.' }],
     };
   }
 
   const headers = matrix[0].map(normalizeHeader);
-  const meta = CATEGORY_MODULE_BY_KEY[categoryKey];
-  const isPackage = categoryKey === 'package';
-  const defaultPreset = getDefaultIconPreset(categoryKey);
+  const hasCategoryColumn = headers.some((h) =>
+    ['category', 'category_key', 'division', 'module', 'type'].includes(h)
+  );
 
   const rows: ParsedProductCsvRow[] = [];
   const errors: Array<{ rowNumber: number; message: string }> = [];
@@ -442,6 +593,14 @@ export function parseProductCsv(
       });
       continue;
     }
+
+    const rowCatRaw = pickCell(record, ['category', 'category_key', 'division', 'module', 'type']);
+    const categoryKey = rowCatRaw
+      ? resolveCsvCategoryKey(rowCatRaw, defaultCategoryKey)
+      : defaultCategoryKey;
+    const meta = CATEGORY_MODULE_BY_KEY[categoryKey];
+    const isPackage = categoryKey === 'package';
+    const defaultPreset = getDefaultIconPreset(categoryKey);
 
     const description = pickCell(record, ['description', 'subtitle', 'details', 'notes']);
     const publishedPrice = parseNumberCell(
@@ -495,6 +654,7 @@ export function parseProductCsv(
 
     rows.push({
       rowNumber,
+      categoryKey,
       sku,
       name,
       description,
@@ -519,5 +679,5 @@ export function parseProductCsv(
     errors.push({ rowNumber: 2, message: 'No product rows found in the CSV file.' });
   }
 
-  return { rows, errors };
+  return { rows, hasCategoryColumn, errors };
 }

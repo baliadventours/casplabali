@@ -74,7 +74,12 @@ function AppContent() {
   const isStation = location.pathname.startsWith('/station');
   const isReader = location.pathname.startsWith('/reader');
   const isRedeem = location.pathname.startsWith('/redeem');
-  const isAuth = location.pathname === '/' || location.pathname === '/login';
+  const isAuth =
+    location.pathname === '/' ||
+    location.pathname === '/login' ||
+    location.pathname === '/admin/login' ||
+    location.pathname === '/agent/login' ||
+    location.pathname === '/supplier/login';
   const isDashboard = location.pathname.startsWith('/customer');
   const isCheckout = location.pathname.startsWith('/checkout');
   const isTourDetail = location.pathname.startsWith('/tour/');
@@ -167,7 +172,10 @@ function AppContent() {
       )}>
         <Suspense fallback={<Loader />}>
           <Routes>
-            <Route path="/login" element={<Auth />} />
+            <Route path="/login" element={<Auth portal="admin" />} />
+            <Route path="/admin/login" element={<Auth portal="admin" />} />
+            <Route path="/agent/login" element={<Auth portal="agent" />} />
+            <Route path="/supplier/login" element={<Auth portal="agent" />} />
             <Route path="/customer" element={<DashboardLayout />}>
               <Route path="dashboard" element={<Overview />} />
               <Route path="bookings" element={<Bookings />} />
@@ -177,7 +185,7 @@ function AppContent() {
               <Route path="tickets" element={<Tickets />} />
               <Route path="google-analytics" element={<GoogleAnalytics />} />
             </Route>
-            <Route path="/" element={<Auth />} />
+            <Route path="/" element={<Auth portal="admin" />} />
             <Route path="/home" element={<Home />} />
             <Route path="/tours" element={<Tours />} />
             <Route path="/activities" element={<Activities />} />

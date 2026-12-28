@@ -47,6 +47,7 @@ import {
   resolveItemIconKey,
 } from '../../lib/categoryModules';
 import {
+  downloadAllCategoriesProductCsvTemplate,
   downloadProductCsvTemplate,
   ParsedProductCsvRow,
   parseProductCsv,
@@ -203,6 +204,7 @@ export default function CategoryModuleHub({
   const [csvFileName, setCsvFileName] = useState('');
   const [csvParsedRows, setCsvParsedRows] = useState<ParsedProductCsvRow[]>([]);
   const [csvErrors, setCsvErrors] = useState<Array<{ rowNumber: number; message: string }>>([]);
+  const [csvHasCategoryCol, setCsvHasCategoryCol] = useState(false);
   const [csvUpdateBySku, setCsvUpdateBySku] = useState(true);
   const [importingCsv, setImportingCsv] = useState(false);
 
@@ -524,6 +526,7 @@ export default function CategoryModuleHub({
     setCsvFileName('');
     setCsvParsedRows([]);
     setCsvErrors([]);
+    setCsvHasCategoryCol(false);
     setCsvUpdateBySku(true);
     setShowCsvModal(true);
   };
@@ -537,10 +540,12 @@ export default function CategoryModuleHub({
       const parsed = parseProductCsv(text, categoryKey);
       setCsvFileName(file.name);
       setCsvParsedRows(parsed.rows);
+      setCsvHasCategoryCol(parsed.hasCategoryColumn);
       setCsvErrors(parsed.errors);
     } catch (err: any) {
       setCsvFileName(file.name);
       setCsvParsedRows([]);
+      setCsvHasCategoryCol(false);
       setCsvErrors([{ rowNumber: 1, message: err?.message || 'Could not read CSV file.' }]);
     }
   };
@@ -550,8 +555,17 @@ export default function CategoryModuleHub({
     setImportingCsv(true);
     try {
       const existingBySku = new Map<string, CategoryProductDoc>();
+      const sourceList = csvHasCategoryCol && allCatalogProducts.length > 0
+        ? allCatalogProducts
+        : products;
+      sourceList.forEach((p) => {
+        if (p.sku) existingBySku.set(`${p.categoryKey}:${p.sku.trim().toUpperCase()}`, p);
+      });
+      // Fallback match by SKU inside current category
       products.forEach((p) => {
-        if (p.sku) existingBySku.set(p.sku.trim().toUpperCase(), p);
+        if (p.sku && !existingBySku.has(`${categoryKey}:${p.sku.trim().toUpperCase()}`)) {
+          existingBySku.set(`${categoryKey}:${p.sku.trim().toUpperCase()}`, p);
+        }
       });
 
       let createdCount = 0;
@@ -559,7 +573,9 @@ export default function CategoryModuleHub({
       let skippedCount = 0;
 
       for (const row of csvParsedRows) {
-        const match = existingBySku.get(row.sku);
+        const targetCat = row.categoryKey || categoryKey;
+        const targetMeta = CATEGORY_MODULE_BY_KEY[targetCat];
+        const match = existingBySku.get(`${targetCat}:${row.sku}`);
         if (match && !csvUpdateBySku) {
           skippedCount += 1;
           continue;
@@ -567,11 +583,11 @@ export default function CategoryModuleHub({
 
         const docId =
           match?.id ||
-          `catprod_${categoryKey}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+          `catprod_${targetCat}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
         const payload: Record<string, any> = {
-          categoryKey,
-          divisionCode: meta.divisionCode,
+          categoryKey: targetCat,
+          divisionCode: targetMeta.divisionCode,
           sku: row.sku,
           name: row.name,
           description: row.description,
@@ -588,8 +604,8 @@ export default function CategoryModuleHub({
           reiconName: row.reiconName,
           iconWeight: 'Outline',
           customIconSvg: row.customIconSvg,
-          isPackage: isPackageModule,
-          includedItems: isPackageModule ? row.includedItems : [],
+          isPackage: row.isPackage,
+          includedItems: row.isPackage ? row.includedItems : [],
           isActive: row.isActive,
           updatedAt: serverTimestamp(),
           ...(match ? {} : { createdAt: serverTimestamp() }),
@@ -607,7 +623,7 @@ export default function CategoryModuleHub({
       if (skippedCount > 0) summaryParts.push(`${skippedCount} skipped`);
       showToast(
         'success',
-        `Imported ${meta.label} CSV: ${summaryParts.join(', ') || 'no changes'}.`
+        `Imported ${csvHasCategoryCol ? 'multi-category' : meta.label} CSV: ${summaryParts.join(', ') || 'no changes'}.`
       );
     } catch (err: any) {
       showToast('error', err?.message || 'Failed to import CSV rows.');
@@ -1381,11 +1397,24 @@ export default function CategoryModuleHub({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-5">
-              {/* Download CSV Templates for Each Category */}
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-slate-700">
-                  Download CSV Template by Category
-                </p>
+              {/* Download CSV Templates for All Categories or Individual Category */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-slate-700">
+                    Download Product Importer CSV Template
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadAllCategoriesProductCsvTemplate();
+                      showToast('success', 'Downloaded All-Categories Product Importer CSV template.');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0F766E] bg-[#0F766E] text-white hover:bg-[#115E59] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>All Categories Master CSV</span>
+                  </button>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {CATEGORY_MODULES.map((cat) => (
                     <button
@@ -1404,12 +1433,14 @@ export default function CategoryModuleHub({
                     </button>
                   ))}
                 </div>
-                {isPackageModule && (
-                  <p className="text-[11px] text-slate-500">
-                    For Package CSVs, separate included items with <code className="font-mono text-slate-700">|</code> (e.g.{' '}
-                    <code className="font-mono text-slate-700">boat:Fastboat Return | tour:West Penida | fnb:Buffet Lunch</code>).
-                  </p>
-                )}
+                <p className="text-[11px] text-slate-500">
+                  Use the <strong>All Categories Master CSV</strong> to import Tour, Boat, Watersport (incl. Banana Boat), F&amp;B, and Package items in one upload using the <code className="font-mono text-slate-700">category</code> column.
+                  {isPackageModule && (
+                    <> Separate package items with <code className="font-mono text-slate-700">|</code> (e.g.{' '}
+                      <code className="font-mono text-slate-700">boat:Fastboat Return | tour:West Penida | fnb:Buffet Lunch</code>).
+                    </>
+                  )}
+                </p>
               </div>
 
               {/* File Upload Area */}
@@ -1423,11 +1454,10 @@ export default function CategoryModuleHub({
                   />
                   <Upload className="h-5 w-5 text-[#0F766E] mx-auto mb-1.5" />
                   <p className="text-xs font-semibold text-slate-800">
-                    {csvFileName ? csvFileName : `Choose ${meta.label} CSV file`}
+                    {csvFileName ? csvFileName : `Choose ${meta.label} or All-Categories CSV file`}
                   </p>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    Columns: sku, name, description, published_price_idr, net_agent_price_idr, commission_pct, point_price, unit_label, schedule_slot, capacity, band_label
-                    {isPackageModule ? ', included_items' : ', icon'}, active
+                    Columns: [category,] sku, name, description, published_price_idr, net_agent_price_idr, commission_pct, point_price, unit_label, schedule_slot, capacity, band_label, icon/included_items, active
                   </p>
                 </label>
 
@@ -1464,27 +1494,36 @@ export default function CategoryModuleHub({
                       Ready to import ({csvParsedRows.length}{' '}
                       {csvParsedRows.length === 1 ? 'product' : 'products'})
                     </span>
-                    <span className="text-slate-500">Target category: {meta.label}</span>
+                    <span className="text-slate-500">
+                      {csvHasCategoryCol
+                        ? 'Target: Matching category column'
+                        : `Target category: ${meta.label}`}
+                    </span>
                   </div>
                   <div className="border border-slate-200 rounded-xl overflow-hidden">
                     <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
                       <div className="grid grid-cols-12 gap-2 px-3 py-2 bg-slate-50 text-[11px] font-semibold text-slate-500">
-                        <div className="col-span-3">SKU</div>
+                        <div className="col-span-3">SKU / Cat</div>
                         <div className="col-span-5">Name</div>
                         <div className="col-span-2 text-right">Published</div>
                         <div className="col-span-2 text-right">Points</div>
                       </div>
                       {csvParsedRows.map((row) => (
                         <div
-                          key={`${row.rowNumber}-${row.sku}`}
+                          key={`${row.rowNumber}-${row.categoryKey}-${row.sku}`}
                           className="grid grid-cols-12 gap-2 px-3 py-2 text-xs items-center"
                         >
-                          <div className="col-span-3 font-mono text-[11px] text-slate-700 truncate">
-                            {row.sku}
+                          <div className="col-span-3 min-w-0">
+                            <p className="font-mono text-[11px] text-slate-700 truncate">{row.sku}</p>
+                            {csvHasCategoryCol && (
+                              <p className="text-[10px] font-semibold uppercase text-[#0F766E]">
+                                {CATEGORY_MODULE_BY_KEY[row.categoryKey].label}
+                              </p>
+                            )}
                           </div>
                           <div className="col-span-5 min-w-0">
                             <p className="font-medium text-slate-900 truncate">{row.name}</p>
-                            {isPackageModule && row.includedItems.length > 0 && (
+                            {row.isPackage && row.includedItems.length > 0 && (
                               <p className="text-[11px] text-slate-500 truncate">
                                 {row.includedItems.map((it) => it.label).join(' · ')}
                               </p>

@@ -233,7 +233,7 @@ export default function MobileBandReader() {
   useEffect(() => {
     if (loading) return;
     if (!user) {
-      navigate('/login', {
+      navigate('/admin/login', {
         replace: true,
         state: {
           from: {
@@ -378,7 +378,7 @@ export default function MobileBandReader() {
     setShowMenuDrawer(false);
     setRedirectingNotice(null);
     await signOut(auth);
-    navigate('/login', { replace: true });
+    navigate('/admin/login', { replace: true });
   };
 
   // Loading / Redirecting State (unauthenticated users redirect to unified /login)
@@ -392,7 +392,7 @@ export default function MobileBandReader() {
           </p>
           {!loading && !user && (
             <Link
-              to="/login"
+              to="/admin/login"
               className="inline-flex items-center justify-center px-4 py-2 rounded-full bg-[#181816] text-white text-xs font-bold"
             >
               Go to Sign In

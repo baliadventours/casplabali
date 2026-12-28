@@ -15,6 +15,13 @@ import {
 import * as Icons from 'lucide-react';
 import { cn, formatPrice, getCurrencySymbol, resolvePackagePricing } from '../../lib/utils';
 import {
+  deriveAgentLoginEmail,
+  GeneratedAgentCredentials,
+  generateSecureAgentPassword,
+  provisionAgentLoginAccount,
+} from '../../lib/agentAccountProvisioning';
+import AgentCredentialsModal from './AgentCredentialsModal';
+import {
   CATEGORY_MODULE_BY_KEY,
   CategoryModuleKey,
   CategoryProductDoc,
@@ -315,9 +322,12 @@ export default function ManualBookingModal({
   const [showQuickAddAgent, setShowQuickAddAgent] = useState(false);
   const [newAgentName, setNewAgentName] = useState('');
   const [newAgentAgency, setNewAgentAgency] = useState('');
+  const [newAgentEmail, setNewAgentEmail] = useState('');
   const [newAgentContractMode, setNewAgentContractMode] = useState<'commission' | 'net_rate'>('commission');
   const [newAgentComm, setNewAgentComm] = useState<number>(20);
   const [isSavingAgent, setIsSavingAgent] = useState(false);
+  const [quickAgentCredentials, setQuickAgentCredentials] =
+    useState<GeneratedAgentCredentials | null>(null);
 
   // Minimalist Progressive Disclosure Toggles
   const [showOptionalGuestDetails, setShowOptionalGuestDetails] = useState(false);
@@ -1091,16 +1101,20 @@ export default function ManualBookingModal({
   };
 
   const handleQuickSaveAgent = async () => {
-    if (!newAgentName.trim()) return;
+    const cleanName = newAgentName.trim();
+    if (!cleanName) return;
     setIsSavingAgent(true);
     try {
       const rateNum = newAgentContractMode === 'net_rate' ? 0 : Math.max(0, Number(newAgentComm) || 20);
+      const agentCode = `AGT-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+      const cleanEmail = newAgentEmail.trim().toLowerCase() || deriveAgentLoginEmail(agentCode, cleanName);
       const payload = {
-        name: newAgentName.trim(),
-        companyName: newAgentAgency.trim() || newAgentName.trim(),
-        agencyName: newAgentAgency.trim() || newAgentName.trim(),
+        code: agentCode,
+        name: cleanName,
+        companyName: newAgentAgency.trim() || cleanName,
+        agencyName: newAgentAgency.trim() || cleanName,
         phone: '',
-        email: '',
+        email: cleanEmail,
         contractMode: newAgentContractMode,
         pricingMode: newAgentContractMode === 'net_rate' ? ('NET_RATE' as const) : ('PUBLISHED' as const),
         paymentMode: 'CREDIT_INVOICE' as const,
@@ -1114,9 +1128,24 @@ export default function ManualBookingModal({
       setSavedAgents((prev) => [created, ...prev]);
       setSelectedAgentId(created.id);
       setCommissionPercent(rateNum);
+
+      const tempPassword = generateSecureAgentPassword(12);
+      const creds = await provisionAgentLoginAccount({
+        agentId: docRef.id,
+        agentCode,
+        agentName: cleanName,
+        companyName: newAgentAgency.trim() || cleanName,
+        email: cleanEmail,
+        password: tempPassword,
+        commissionRatePct: rateNum,
+        onSiteCommissionRatePct: rateNum,
+      });
+      setQuickAgentCredentials(creds);
+
       setShowQuickAddAgent(false);
       setNewAgentName('');
       setNewAgentAgency('');
+      setNewAgentEmail('');
     } catch (err) {
       console.error('Failed saving agent:', err);
     } finally {
@@ -1831,21 +1860,28 @@ export default function ManualBookingModal({
                             placeholder="Agent Name *"
                             value={newAgentName}
                             onChange={(e) => setNewAgentName(e.target.value)}
-                            className="sm:col-span-3 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm font-semibold text-slate-900 outline-none focus:border-slate-950"
+                            className="sm:col-span-4 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm font-semibold text-slate-900 outline-none focus:border-slate-950"
                           />
                           <input
                             type="text"
                             placeholder="Agency / Company"
                             value={newAgentAgency}
                             onChange={(e) => setNewAgentAgency(e.target.value)}
-                            className="sm:col-span-3 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm text-slate-900 outline-none focus:border-slate-950"
+                            className="sm:col-span-4 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm text-slate-900 outline-none focus:border-slate-950"
+                          />
+                          <input
+                            type="email"
+                            placeholder="Login Email (auto if blank)"
+                            value={newAgentEmail}
+                            onChange={(e) => setNewAgentEmail(e.target.value)}
+                            className="sm:col-span-4 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm text-slate-900 outline-none focus:border-slate-950"
                           />
                           <select
                             value={newAgentContractMode}
                             onChange={(e) =>
                               setNewAgentContractMode(e.target.value as 'commission' | 'net_rate')
                             }
-                            className="sm:col-span-3 h-10 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-bold text-slate-900 outline-none focus:border-slate-950"
+                            className="sm:col-span-5 h-10 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-bold text-slate-900 outline-none focus:border-slate-950"
                           >
                             <option value="commission">Commission Mode</option>
                             <option value="net_rate">Net Rate (0% Comm)</option>
@@ -1858,21 +1894,24 @@ export default function ManualBookingModal({
                               placeholder="Comm %"
                               value={newAgentComm}
                               onChange={(e) => setNewAgentComm(Number(e.target.value) || 0)}
-                              className="sm:col-span-1 h-10 bg-white border border-slate-300 rounded-lg px-2 text-sm font-bold tabular-nums text-slate-900 outline-none focus:border-slate-950"
+                              className="sm:col-span-3 h-10 bg-white border border-slate-300 rounded-lg px-3 text-sm font-bold tabular-nums text-slate-900 outline-none focus:border-slate-950"
                             />
                           ) : (
-                            <div className="sm:col-span-1 h-10 flex items-center justify-center text-xs font-semibold text-slate-500">
-                              0%
+                            <div className="sm:col-span-3 h-10 flex items-center justify-center text-xs font-semibold text-slate-500">
+                              0% Comm
                             </div>
                           )}
                           <button
                             type="button"
                             disabled={isSavingAgent || !newAgentName.trim()}
                             onClick={handleQuickSaveAgent}
-                            className="sm:col-span-2 h-10 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-xs font-bold cursor-pointer disabled:opacity-40"
+                            className="sm:col-span-4 h-10 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-xs font-bold cursor-pointer disabled:opacity-40"
                           >
-                            {isSavingAgent ? 'Saving...' : 'Save'}
+                            {isSavingAgent ? 'Creating...' : 'Save & Create Login'}
                           </button>
+                          <p className="sm:col-span-12 text-[11px] text-slate-500">
+                            Automatically generates an agent account and temporary password for <code className="font-mono">/agent/login</code>.
+                          </p>
                         </div>
                       )}
 
@@ -3053,6 +3092,11 @@ export default function ManualBookingModal({
         booking={createdBookingForRfid}
         isOpen={isHardwareWriterOpen}
         onClose={() => setIsHardwareWriterOpen(false)}
+      />
+
+      <AgentCredentialsModal
+        credentials={quickAgentCredentials}
+        onClose={() => setQuickAgentCredentials(null)}
       />
     </div>
   );

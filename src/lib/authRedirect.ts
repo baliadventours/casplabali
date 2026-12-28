@@ -276,7 +276,10 @@ export function resolveRoleDestination(params: {
     typeof requestedFrom === 'string' &&
     requestedFrom.startsWith('/') &&
     requestedFrom !== '/' &&
-    !requestedFrom.startsWith('/login')
+    !requestedFrom.startsWith('/login') &&
+    !requestedFrom.startsWith('/admin/login') &&
+    !requestedFrom.startsWith('/agent/login') &&
+    !requestedFrom.startsWith('/supplier/login')
   ) {
     return requestedFrom;
   }

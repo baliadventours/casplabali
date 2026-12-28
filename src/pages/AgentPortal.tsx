@@ -453,7 +453,7 @@ export default function AgentPortal() {
   // Redirect unauthenticated users back to the front-page login
   useEffect(() => {
     if (!authLoading && !user) {
-      navigate('/', { replace: true, state: { from: '/agent' } });
+      navigate('/agent/login', { replace: true, state: { from: '/agent' } });
     }
   }, [authLoading, user, navigate]);
 
@@ -1618,7 +1618,7 @@ export default function AgentPortal() {
 
   const handleSignOut = async () => {
     await signOut(auth);
-    navigate('/', { replace: true });
+    navigate('/agent/login', { replace: true });
   };
 
   // Filtered lists

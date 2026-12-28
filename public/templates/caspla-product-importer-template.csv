@@ -1,0 +1,12 @@
+category,sku,name,description,published_price_idr,net_agent_price_idr,commission_pct,point_price,unit_label,schedule_slot,capacity,band_label,icon,included_items,active
+tour,TOUR-WEST1,West Nusa Penida Land Tour,"Private AC car with driver to Kelingking, Broken Beach, and Angel Billabong",550000,440000,20,550,per person,08:30 - 16:00,40,West Penida Tour,tour,,true
+tour,TOUR-EAST1,East Nusa Penida Land Tour,"Private AC car with driver to Diamond Beach, Atuh Beach, and Tree House",600000,480000,20,600,per person,08:30 - 16:30,30,East Penida Tour,car,,true
+boat,BOAT-RTN01,Fastboat Sanur - Nusa Penida Return,Round-trip express fastboat ticket including harbor boarding pass,350000,280000,20,350,per trip,07:30 / 16:30,80,Fastboat Return,boat,,true
+boat,BOAT-ONE02,Fastboat Sanur - Nusa Penida One Way,Single-way express fastboat crossing from Sanur Harbor,200000,160000,20,200,per trip,08:00 / 10:30,80,Fastboat One Way,boat,,true
+watersport,WSP-SNRK01,3-Spot Snorkeling Adventure,"Boat & snorkel gear to Crystal Bay, Gamat Bay, and Wall Point",350000,280000,20,350,per session,09:00 - 15:00,25,3-Spot Snorkeling,snorkel,,true
+watersport,WSP-BANA02,Banana Boat Ride 15 Minutes,Guided 15-minute banana boat fun ride with life vest and safety boat,200000,160000,20,200,per session,09:00 - 16:00,20,Banana Boat 15 Min,watersport,,true
+watersport,WSP-JSKI03,Jetski Ride 15 Minutes,Guided 15-minute jetski session with life vest and safety briefing,450000,360000,20,450,per session,09:00 - 16:00,15,Jetski 15 Min,jetski,,true
+fnb,FNB-LUNCH1,Beachfront Indonesian Buffet Lunch,All-you-can-eat Indonesian lunch buffet with mineral water and tropical fruit,150000,120000,20,150,per serving,11:30 - 15:00,100,Buffet Lunch,food,,true
+fnb,FNB-COCO02,Fresh Young Coconut,Chilled whole Bali young coconut served fresh at the beach club,45000,35000,22.2,45,per serving,08:00 - 18:00,200,Young Coconut,drink,,true
+package,PKG-WEST01,West Nusa Penida Day Package,"Return fastboat, West Penida land tour, and beachfront buffet lunch",850000,680000,20,850,per package,07:30 - 17:00,40,West Penida Package,package,boat:Fastboat Bali - Nusa Penida | tour:West Penida Land Tour | fnb:Beachfront Buffet Lunch | boat:Fastboat Nusa Penida - Bali,true
+package,PKG-SNRK02,Penida Snorkeling & Island Combo,"Return fastboat, 3-spot snorkeling session, and tropical lunch set",950000,760000,20,950,per package,07:30 - 16:30,30,Snorkel Combo,package,boat:Fastboat Bali - Nusa Penida | watersport:3-Spot Snorkeling | fnb:Tropical Lunch Set | boat:Fastboat Nusa Penida - Bali,true

@@ -5325,7 +5325,7 @@ export default function Admin() {
   const handleLogout = async () => {
     try {
       await signOut(auth);
-      navigate('/login');
+      navigate('/admin/login');
     } catch (error) {
       console.error('Error signing out:', error);
       alert('Failed to log out. Please try again.');
@@ -6236,7 +6236,7 @@ export default function Admin() {
         loggedSessionForUid = null;
         setCurrentUserProfile(null);
         setIsAuthorized(false);
-        navigate('/login');
+        navigate('/admin/login');
         return;
       }
 

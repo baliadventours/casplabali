@@ -31,10 +31,20 @@ import {
   Lock,
   Sliders,
   Edit2,
+  Eye,
+  EyeOff,
+  KeyRound,
   Layers,
   Save,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
+import {
+  deriveAgentLoginEmail,
+  GeneratedAgentCredentials,
+  generateSecureAgentPassword,
+  provisionAgentLoginAccount,
+} from '../lib/agentAccountProvisioning';
+import AgentCredentialsModal from '../components/Admin/AgentCredentialsModal';
 import { Booking, Tour, Inquiry, AgentProfile, CommissionTier, CommissionType } from '../types';
 import {
   usePlugins,
@@ -188,6 +198,12 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
   const [showNewDealModal, setShowNewDealModal] = useState(false);
   const [showNewAgentModal, setShowNewAgentModal] = useState(false);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
+  const [createAgentLogin, setCreateAgentLogin] = useState(true);
+  const [generatedAgentPassword, setGeneratedAgentPassword] = useState('');
+  const [showAgentPassword, setShowAgentPassword] = useState(true);
+  const [isSavingAgentLogin, setIsSavingAgentLogin] = useState(false);
+  const [createdAgentCredentials, setCreatedAgentCredentials] =
+    useState<GeneratedAgentCredentials | null>(null);
 
   const [contactForm, setContactForm] = useState({
     fullName: '',
@@ -716,6 +732,9 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
       tierMode: 'auto',
       tierId: defaultTier.id,
     });
+    setCreateAgentLogin(true);
+    setGeneratedAgentPassword(generateSecureAgentPassword(12));
+    setShowAgentPassword(true);
     setShowNewAgentModal(true);
   };
 
@@ -739,37 +758,72 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
 
   const handleSaveAgent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!agentForm.name.trim()) return;
-    const selectedManualTier = commissionTiers.find((t) => t.id === agentForm.tierId);
-    const payload = {
-      name: agentForm.name.trim(),
-      agencyName: agentForm.agencyName.trim(),
-      phone: agentForm.phone.trim(),
-      email: agentForm.email.trim(),
-      commissionType: agentForm.commissionType,
-      commissionRate: Math.max(0, Math.min(100, Number(agentForm.commissionRate) || 0)),
-      fixedCommissionPerProductIDR: Math.max(
-        0,
-        Math.round(Number(agentForm.fixedCommissionPerProductIDR) || 0)
-      ),
-      customCommissionIDR: Math.max(0, Math.round(Number(agentForm.customCommissionIDR) || 0)),
-      tierMode: agentForm.tierMode,
-      tierId: agentForm.tierMode === 'manual' ? selectedManualTier?.id || '' : '',
-      tierName: agentForm.tierMode === 'manual' ? selectedManualTier?.name || '' : '',
-      status: 'active' as const,
-      updatedAt: serverTimestamp(),
-    };
+    const cleanName = agentForm.name.trim();
+    if (!cleanName) return;
+    setIsSavingAgentLogin(true);
+    try {
+      const selectedManualTier = commissionTiers.find((t) => t.id === agentForm.tierId);
+      const commRate = Math.max(0, Math.min(100, Number(agentForm.commissionRate) || 0));
+      const cleanEmail = agentForm.email.trim().toLowerCase();
+      const agentCode = `AGT-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+      const loginEmailToUse =
+        !editingAgentId && createAgentLogin
+          ? cleanEmail || deriveAgentLoginEmail(agentCode, cleanName)
+          : cleanEmail;
 
-    if (editingAgentId) {
-      await updateDoc(doc(db, 'agents', editingAgentId), payload);
-    } else {
-      await addDoc(collection(db, 'agents'), {
-        ...payload,
-        createdAt: serverTimestamp(),
-      });
+      const payload = {
+        name: cleanName,
+        agencyName: agentForm.agencyName.trim(),
+        companyName: agentForm.agencyName.trim() || cleanName,
+        phone: agentForm.phone.trim(),
+        email: loginEmailToUse,
+        commissionType: agentForm.commissionType,
+        commissionRate: commRate,
+        commissionRatePct: commRate,
+        fixedCommissionPerProductIDR: Math.max(
+          0,
+          Math.round(Number(agentForm.fixedCommissionPerProductIDR) || 0)
+        ),
+        customCommissionIDR: Math.max(0, Math.round(Number(agentForm.customCommissionIDR) || 0)),
+        tierMode: agentForm.tierMode,
+        tierId: agentForm.tierMode === 'manual' ? selectedManualTier?.id || '' : '',
+        tierName: agentForm.tierMode === 'manual' ? selectedManualTier?.name || '' : '',
+        status: 'active' as const,
+        updatedAt: serverTimestamp(),
+      };
+
+      let credentialsResult: GeneratedAgentCredentials | null = null;
+      if (editingAgentId) {
+        await updateDoc(doc(db, 'agents', editingAgentId), payload);
+      } else {
+        const createdRef = await addDoc(collection(db, 'agents'), {
+          ...payload,
+          code: agentCode,
+          createdAt: serverTimestamp(),
+        });
+        if (createAgentLogin) {
+          const tempPassword = generatedAgentPassword.trim() || generateSecureAgentPassword(12);
+          credentialsResult = await provisionAgentLoginAccount({
+            agentId: createdRef.id,
+            agentCode,
+            agentName: cleanName,
+            companyName: agentForm.agencyName.trim() || cleanName,
+            email: loginEmailToUse,
+            phone: agentForm.phone.trim(),
+            password: tempPassword,
+            commissionRatePct: commRate,
+            onSiteCommissionRatePct: commRate,
+          });
+        }
+      }
+      setShowNewAgentModal(false);
+      setEditingAgentId(null);
+      if (credentialsResult) {
+        setCreatedAgentCredentials(credentialsResult);
+      }
+    } finally {
+      setIsSavingAgentLogin(false);
     }
-    setShowNewAgentModal(false);
-    setEditingAgentId(null);
   };
 
   const handleSaveTiers = async () => {
@@ -2107,6 +2161,77 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
                 )}
               </div>
 
+              {!editingAgentId && (
+                <div className="rounded-xl border border-[#99F6E4] bg-[#F0FDFA]/70 p-3.5 space-y-2.5">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={createAgentLogin}
+                      onChange={(e) => setCreateAgentLogin(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+                    />
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <KeyRound className="h-3.5 w-3.5 text-[#0F766E]" />
+                        Auto-create Agent Login &amp; Password
+                      </span>
+                      <span className="text-[11px] text-slate-600 block">
+                        Creates an account for <code className="font-mono">/agent/login</code> without signing you out.
+                      </span>
+                    </div>
+                  </label>
+                  {createAgentLogin && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                          Login Email (auto if blank)
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={
+                            agentForm.email.trim().toLowerCase() ||
+                            deriveAgentLoginEmail('', agentForm.name.trim() || 'agent')
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#CCFBF1] bg-white font-mono text-[11px] text-slate-800"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                          Generated Password
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <div className="relative flex-1">
+                            <input
+                              type={showAgentPassword ? 'text' : 'password'}
+                              value={generatedAgentPassword}
+                              onChange={(e) => setGeneratedAgentPassword(e.target.value)}
+                              minLength={8}
+                              className="w-full pl-2.5 pr-7 py-1.5 rounded-lg border border-[#CCFBF1] bg-white font-mono font-bold text-[11px] text-slate-950 outline-none focus:border-[#0F766E]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowAgentPassword((p) => !p)}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            >
+                              {showAgentPassword ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setGeneratedAgentPassword(generateSecureAgentPassword(12))}
+                            title="Regenerate password"
+                            className="p-1.5 rounded-lg border border-[#99F6E4] bg-white text-[#0F766E] hover:bg-[#CCFBF1]/40 cursor-pointer"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
@@ -2120,9 +2245,14 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer transition-colors"
+                  disabled={isSavingAgentLogin}
+                  className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold cursor-pointer transition-colors"
                 >
-                  {editingAgentId ? 'Update Agent' : 'Save Agent'}
+                  {isSavingAgentLogin
+                    ? 'Saving...'
+                    : editingAgentId
+                    ? 'Update Agent'
+                    : 'Save Agent'}
                 </button>
               </div>
             </form>
@@ -2222,6 +2352,10 @@ export default function CRMPlugin({ bookings, tours, inquiries: inquiriesProp }:
           </div>
         </div>
       )}
+      <AgentCredentialsModal
+        credentials={createdAgentCredentials}
+        onClose={() => setCreatedAgentCredentials(null)}
+      />
     </div>
   );
 }

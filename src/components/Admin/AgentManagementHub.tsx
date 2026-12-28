@@ -15,9 +15,13 @@ import {
   Building2,
   CheckCircle2,
   ChevronRight,
+  Eye,
+  EyeOff,
   HandCoins,
+  KeyRound,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Users,
@@ -28,7 +32,14 @@ import { Booking, UserProfile } from '../../types';
 import { cn } from '../../lib/utils';
 import { canAccessMenu, canDirectDelete, canProcessPayments, NormalizedRole } from '../../lib/rbac';
 import { resolveInvoiceAmounts } from '../../lib/bookingPayment';
+import {
+  deriveAgentLoginEmail,
+  GeneratedAgentCredentials,
+  generateSecureAgentPassword,
+  provisionAgentLoginAccount,
+} from '../../lib/agentAccountProvisioning';
 import PayoutManager from './PayoutManager';
+import AgentCredentialsModal from './AgentCredentialsModal';
 import AgentDetailDrawer, {
   AgentDirectoryRecord,
   AgentPayoutDoc,
@@ -93,6 +104,10 @@ export default function AgentManagementHub({
   const [formBankAccount, setFormBankAccount] = useState('');
   const [formBankHolder, setFormBankHolder] = useState('');
   const [formNotes, setFormNotes] = useState('');
+  const [formCreateLogin, setFormCreateLogin] = useState(true);
+  const [formGeneratedPassword, setFormGeneratedPassword] = useState('');
+  const [formShowPassword, setFormShowPassword] = useState(true);
+  const [createdCredentials, setCreatedCredentials] = useState<GeneratedAgentCredentials | null>(null);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setToast({ type, text });
@@ -433,6 +448,9 @@ export default function AgentManagementHub({
     setFormBankAccount('');
     setFormBankHolder('');
     setFormNotes('');
+    setFormCreateLogin(true);
+    setFormGeneratedPassword(generateSecureAgentPassword(12));
+    setFormShowPassword(true);
     setModalOpen(true);
   };
 
@@ -475,14 +493,21 @@ export default function AgentManagementHub({
       const commPct = Math.max(0, Math.min(100, Number(formCommissionPct) || 0));
       const onSiteCommPct = Math.max(0, Math.min(100, Number(formOnSiteCommissionPct) || 0));
 
+      const finalCode = formCode.trim().toUpperCase() || `AGT-${docId.slice(-4).toUpperCase()}`;
+      const cleanEmailInput = formEmail.trim().toLowerCase();
+      const loginEmailToUse =
+        !editingAgent && formCreateLogin
+          ? cleanEmailInput || deriveAgentLoginEmail(finalCode, cleanName)
+          : cleanEmailInput;
+
       await setDoc(
         doc(db, 'agents', docId),
         {
-          code: formCode.trim().toUpperCase() || `AGT-${docId.slice(-4).toUpperCase()}`,
+          code: finalCode,
           name: cleanName,
           companyName: formCompany.trim() || cleanName,
           contactPerson: formContactPerson.trim() || cleanName,
-          email: formEmail.trim().toLowerCase(),
+          email: loginEmailToUse,
           phone: formPhone.trim(),
           channelType: formChannel,
           contractMode: formContractMode,
@@ -508,8 +533,36 @@ export default function AgentManagementHub({
         { merge: true }
       );
 
+      let credentialsResult: GeneratedAgentCredentials | null = null;
+      if (!editingAgent && formCreateLogin) {
+        const tempPassword = formGeneratedPassword.trim() || generateSecureAgentPassword(12);
+        credentialsResult = await provisionAgentLoginAccount({
+          agentId: docId,
+          agentCode: finalCode,
+          agentName: cleanName,
+          companyName: formCompany.trim() || cleanName,
+          contactPerson: formContactPerson.trim() || cleanName,
+          email: loginEmailToUse,
+          phone: formPhone.trim(),
+          password: tempPassword,
+          commissionRatePct: commPct,
+          onSiteCommissionRatePct: onSiteCommPct,
+        });
+      }
+
       setModalOpen(false);
-      showToast('success', editingAgent ? `Updated ${cleanName}.` : `Added new agent "${cleanName}".`);
+      if (credentialsResult) {
+        setCreatedCredentials(credentialsResult);
+        if (credentialsResult.status === 'created') {
+          showToast('success', `Added agent "${cleanName}" and generated portal login.`);
+        } else if (credentialsResult.status === 'linked') {
+          showToast('success', `Added agent "${cleanName}" and linked existing account.`);
+        } else {
+          showToast('error', credentialsResult.message || `Added "${cleanName}", but login creation failed.`);
+        }
+      } else {
+        showToast('success', editingAgent ? `Updated ${cleanName}.` : `Added new agent "${cleanName}".`);
+      }
     } catch (err: any) {
       showToast('error', err?.message || 'Unable to save agent profile.');
     } finally {
@@ -1111,6 +1164,88 @@ export default function AgentManagementHub({
                 </div>
               </div>
 
+              {!editingAgent && (
+                <div className="rounded-xl border border-[#99F6E4] bg-[#F0FDFA]/70 p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formCreateLogin}
+                        onChange={(e) => setFormCreateLogin(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+                      />
+                      <div>
+                        <span className="text-xs font-bold text-slate-950 flex items-center gap-1.5">
+                          <KeyRound className="h-3.5 w-3.5 text-[#0F766E]" />
+                          Auto-create Agent Portal Login Account
+                        </span>
+                        <span className="text-[11px] text-slate-600 block mt-0.5">
+                          Creates an agent user with a secure generated password for <code className="font-mono">/agent/login</code> without logging you out.
+                        </span>
+                      </div>
+                    </label>
+                  </div>
+
+                  {formCreateLogin && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700 block">
+                          Login Email (auto-generated if blank)
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={
+                            formEmail.trim().toLowerCase() ||
+                            deriveAgentLoginEmail(
+                              formCode.trim().toUpperCase() || 'AGT',
+                              formName.trim() || 'agent'
+                            )
+                          }
+                          className="w-full rounded-xl border border-[#CCFBF1] bg-white px-3 py-2 text-xs font-mono text-slate-800 outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700 block">
+                          Generated Temporary Password
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative flex-1">
+                            <input
+                              type={formShowPassword ? 'text' : 'password'}
+                              value={formGeneratedPassword}
+                              onChange={(e) => setFormGeneratedPassword(e.target.value)}
+                              minLength={8}
+                              className="w-full rounded-xl border border-[#CCFBF1] bg-white pl-3 pr-9 py-2 text-xs font-mono font-bold text-slate-950 outline-none focus:border-[#0F766E]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setFormShowPassword((prev) => !prev)}
+                              aria-label={formShowPassword ? 'Hide password' : 'Show password'}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            >
+                              {formShowPassword ? (
+                                <EyeOff className="h-3.5 w-3.5" />
+                              ) : (
+                                <Eye className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setFormGeneratedPassword(generateSecureAgentPassword(12))}
+                            title="Generate new password"
+                            className="p-2 rounded-xl border border-[#99F6E4] bg-white hover:bg-[#CCFBF1]/40 text-[#0F766E] cursor-pointer shrink-0"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -1132,6 +1267,11 @@ export default function AgentManagementHub({
           </div>
         </div>
       )}
+
+      <AgentCredentialsModal
+        credentials={createdCredentials}
+        onClose={() => setCreatedCredentials(null)}
+      />
     </div>
   );
 }
