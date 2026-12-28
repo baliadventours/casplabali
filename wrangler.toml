@@ -56,4 +56,9 @@ OPENWA_BASE_URL = "https://openwa-dashboard-production-b24e.up.railway.app"
 #   npx wrangler secret put WABA_APP_SECRET
 #   npx wrangler secret put GOOGLE_CLIENT_ID
 #   npx wrangler secret put APP_URL
+#   npx wrangler secret put PAYPAL_MODE
+#   npx wrangler secret put PAYPAL_CLIENT_ID
+#   npx wrangler secret put PAYPAL_CLIENT_SECRET
+#   npx wrangler secret put PAYPAL_SANDBOX_CLIENT_ID
+#   npx wrangler secret put PAYPAL_SANDBOX_SECRET
 # ------------------------------------------------------------------------------

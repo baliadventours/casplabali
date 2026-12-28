@@ -14,11 +14,13 @@ import {
   d1AuthSignOut,
   d1AuthSignUp,
   d1AuthUpdateProfile,
+  d1CreatePublicBooking,
   d1DeductWristbandCoins,
   d1DeleteDocument,
   d1GetDocument,
   d1KioskLookupBand,
   d1ListCollection,
+  d1MarkBookingPaidFromVerifiedPayment,
   d1PosAtomicCommit,
   d1ReserveInventory,
   d1UpsertDocument,
@@ -71,6 +73,11 @@ export interface Env {
   WABA_VERIFY_TOKEN?: string;
   WABA_APP_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
+  PAYPAL_MODE?: string;
+  PAYPAL_CLIENT_ID?: string;
+  PAYPAL_CLIENT_SECRET?: string;
+  PAYPAL_SANDBOX_CLIENT_ID?: string;
+  PAYPAL_SANDBOX_SECRET?: string;
 }
 
 const SESSION_COOKIE_NAME = 'caspla_session';
@@ -781,6 +788,9 @@ export default {
       }
 
       if (pathname === '/api/kiosk/lookup' && request.method === 'GET') {
+        if (!checkRateLimit(`kiosk:${getClientIp(request)}`, 30, 5 * 60 * 1000)) {
+          return json({ error: 'Too many lookup requests. Please wait a moment.' }, 429, cors);
+        }
         const db = requireD1(env);
         const code = url.searchParams.get('code') || url.searchParams.get('uid') || '';
         const lookup = await d1KioskLookupBand(db as any, code);
@@ -794,6 +804,9 @@ export default {
       // 2. Native Cloudflare D1 Authentication API
       // -----------------------------------------------------------------------
       if (pathname === '/api/auth/signup' && request.method === 'POST') {
+        if (!checkRateLimit(`auth:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
+          return json({ error: 'Too many authentication attempts. Please try again later.' }, 429, cors);
+        }
         const db = requireD1(env);
         const body = (await request.json().catch(() => ({}))) as {
           email?: string;
@@ -816,6 +829,9 @@ export default {
       }
 
       if (pathname === '/api/auth/signin' && request.method === 'POST') {
+        if (!checkRateLimit(`auth:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
+          return json({ error: 'Too many login attempts. Please try again later.' }, 429, cors);
+        }
         const db = requireD1(env);
         const body = (await request.json().catch(() => ({}))) as {
           email?: string;
@@ -1066,6 +1082,119 @@ export default {
           String(body.docId || '')
         );
         return json(res, 200, cors);
+      }
+
+      if (pathname === '/api/bookings/create' && request.method === 'POST') {
+        if (!checkRateLimit(`booking:${getClientIp(request)}`, 15, 10 * 60 * 1000)) {
+          return json({ error: 'Too many booking requests. Please wait a few minutes.' }, 429, cors);
+        }
+        const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        const body = (await request.json().catch(() => ({}))) as any;
+        const created = await d1CreatePublicBooking(db as any, actor, {
+          tourId: String(body.tourId || ''),
+          packageName: body.packageName,
+          date: String(body.date || ''),
+          time: body.time,
+          adults: Number(body.adults || 0),
+          children: Number(body.children || 0),
+          selectedTransportId: body.selectedTransportId ?? body.selectedTransport?.id ?? null,
+          selectedAddOns: Array.isArray(body.selectedAddOns) ? body.selectedAddOns : [],
+          couponCode: body.couponCode,
+          paymentMethod: body.paymentMethod,
+          customerId: body.customerId,
+          customerData: body.customerData || {},
+        });
+        return json(created, 201, cors);
+      }
+
+      if (pathname === '/api/payments/paypal/verify' && request.method === 'POST') {
+        if (!checkRateLimit(`pay:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
+          return json({ error: 'Too many payment verification attempts.' }, 429, cors);
+        }
+        const db = requireD1(env);
+        const body = (await request.json().catch(() => ({}))) as {
+          bookingId?: string;
+          orderId?: string;
+        };
+        const bookingId = String(body.bookingId || '').trim();
+        const orderId = String(body.orderId || '').trim();
+        if (!bookingId || !orderId || !/^[A-Za-z0-9_-]{4,80}$/.test(orderId)) {
+          return json({ error: 'Valid bookingId and PayPal orderId are required.' }, 400, cors);
+        }
+
+        const paySettings = (await rawGetDocument(db as any, 'settings', 'payment')) || {};
+        const mode = String(env.PAYPAL_MODE || paySettings.paypalMode || 'sandbox').toLowerCase();
+        const isLive = mode === 'live';
+        const clientId = String(
+          isLive
+            ? env.PAYPAL_CLIENT_ID || paySettings.paypalClientId || ''
+            : env.PAYPAL_SANDBOX_CLIENT_ID || paySettings.paypalSandboxClientId || env.PAYPAL_CLIENT_ID || paySettings.paypalClientId || ''
+        ).trim();
+        const clientSecret = String(
+          isLive
+            ? env.PAYPAL_CLIENT_SECRET || paySettings.paypalSecret || ''
+            : env.PAYPAL_SANDBOX_SECRET || paySettings.paypalSandboxSecret || env.PAYPAL_CLIENT_SECRET || paySettings.paypalSecret || ''
+        ).trim();
+
+        if (!clientId || !clientSecret) {
+          logSecurityEvent('paypal_secret_missing', { bookingId });
+          return json(
+            { error: 'PayPal server verification is not configured. Booking remains pending manual verification.' },
+            503,
+            cors
+          );
+        }
+
+        const ppBase = isLive ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+        const tokenRes = await fetch(`${ppBase}/v1/oauth2/token`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: 'grant_type=client_credentials',
+        });
+        if (!tokenRes.ok) {
+          logSecurityEvent('paypal_oauth_failed', { bookingId, status: tokenRes.status });
+          return json({ error: 'Could not authenticate with PayPal verification API.' }, 502, cors);
+        }
+        const tokenData = (await tokenRes.json()) as { access_token?: string };
+        const accessToken = tokenData.access_token;
+        if (!accessToken) {
+          return json({ error: 'Invalid PayPal token response.' }, 502, cors);
+        }
+
+        const orderRes = await fetch(`${ppBase}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!orderRes.ok) {
+          logSecurityEvent('paypal_order_lookup_failed', { bookingId, orderId, status: orderRes.status });
+          return json({ error: 'PayPal order verification failed.' }, 400, cors);
+        }
+        const order = (await orderRes.json()) as any;
+        if (String(order?.status || '').toUpperCase() !== 'COMPLETED') {
+          return json(
+            { error: `PayPal order status is ${String(order?.status || 'UNKNOWN')}, not COMPLETED.` },
+            400,
+            cors
+          );
+        }
+
+        const purchaseUnit = Array.isArray(order?.purchase_units) ? order.purchase_units[0] : null;
+        const verifiedAmount = Number(purchaseUnit?.amount?.value ?? 0);
+        const verifiedCurrency = String(purchaseUnit?.amount?.currency_code || '');
+        if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
+          return json({ error: 'Verified PayPal payment amount is invalid.' }, 400, cors);
+        }
+
+        const updatedBooking = await d1MarkBookingPaidFromVerifiedPayment(db as any, bookingId, {
+          paymentId: orderId,
+          paymentMethod: 'paypal',
+          verifiedAmount,
+          verifiedCurrency,
+        });
+        return json({ verified: true, booking: updatedBooking }, 200, cors);
       }
 
       if (pathname === '/api/d1/reserve-inventory' && request.method === 'POST') {

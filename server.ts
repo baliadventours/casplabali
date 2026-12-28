@@ -17,12 +17,85 @@ import { resolveEmailConfig } from "./src/services/email/recipientResolver.js";
 import { handleChatbotRequest } from "./src/services/chatbotHandler.js";
 import { fallbackHtmlTemplate } from "./src/indexHtmlFallback.js";
 import { registerLocalD1Routes } from "./worker/expressD1Routes.js";
+import { resolveActorFromToken } from "./worker/d1Engine.js";
+import { getLocalSqliteD1 } from "./worker/localSqliteD1.js";
 import {
   escapeJsonForHtmlScript,
   isSafeExternalHttpUrl,
   isSafeStorageId,
   SAFE_IMAGE_MIME_TYPES,
 } from "./src/lib/security.js";
+
+function extractExpressToken(req: any): string | null {
+  const authHeader = String(req.headers?.authorization || "");
+  if (authHeader.startsWith("Bearer ")) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer && bearer !== "undefined" && bearer !== "null") return bearer;
+  }
+  const cookieHeader = String(req.headers?.cookie || "");
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() === "caspla_session") {
+      const val = part.slice(eq + 1).trim();
+      return val ? decodeURIComponent(val) : null;
+    }
+  }
+  return null;
+}
+
+async function resolveExpressActor(req: any) {
+  const token = extractExpressToken(req);
+  if (token) {
+    try {
+      const actor = await resolveActorFromToken(
+        getLocalSqliteD1(),
+        token,
+        process.env.ADMIN_EMAIL || "baliadventours@gmail.com"
+      );
+      if (actor.authenticated) return actor;
+    } catch {
+      // ignore and fall back to Firebase check
+    }
+  }
+  if (token) {
+    const adminCheck = await verifyAdmin(token).catch(() => null);
+    if (adminCheck?.isAdmin) {
+      return { authenticated: true, isStaff: true, isManagerOrBoss: true, isBoss: true, uid: adminCheck.uid || "admin", email: adminCheck.email || "", role: "boss" };
+    }
+    const userCheck = await verifyUser(token).catch(() => null);
+    if (userCheck?.uid) {
+      return { authenticated: true, isStaff: false, isManagerOrBoss: false, isBoss: false, uid: userCheck.uid, email: userCheck.email || "", role: "customer" };
+    }
+  }
+  return { authenticated: false, isStaff: false, isManagerOrBoss: false, isBoss: false, uid: null, email: null, role: "guest" };
+}
+
+function detectNodeImageMime(buf: Buffer): string | null {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) return "image/png";
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return "image/gif";
+  if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) return "image/webp";
+  if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    const brand = buf.subarray(8, 12).toString("ascii");
+    if (brand === "avif" || brand === "avis" || brand === "mif1") return "image/avif";
+  }
+  return null;
+}
+
+const expressRateBuckets = new Map<string, { count: number; resetAt: number }>();
+function checkExpressRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const entry = expressRateBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    expressRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) return false;
+  entry.count += 1;
+  return true;
+}
 
 dotenv.config();
 
@@ -454,15 +527,21 @@ export async function createServer() {
   // API Route: Safe Image Upload Proxy (stores in Firestore uploads collection + memory/disk cache)
   app.post("/api/upload", upload.single("image"), async (req: any, res: any) => {
     try {
+      const actor = await resolveExpressActor(req);
+      if (!actor.authenticated) {
+        return res.status(401).json({ error: "Unauthorized: Sign in required to upload files." });
+      }
       if (!req.file) {
         return res.status(400).json({ error: "No file uploaded" });
       }
 
       const file = req.file;
       const normalizedMime = String(file.mimetype || "").toLowerCase().split(";")[0].trim();
-      if (!SAFE_IMAGE_MIME_TYPES.has(normalizedMime)) {
-        return res.status(400).json({ error: "Unsupported file type. Only JPEG, PNG, WebP, GIF, and AVIF images are allowed." });
+      const detectedMime = detectNodeImageMime(file.buffer);
+      if (!detectedMime || !SAFE_IMAGE_MIME_TYPES.has(normalizedMime)) {
+        return res.status(415).json({ error: "Unsupported or invalid image file. Only genuine JPEG, PNG, WebP, GIF, and AVIF images are allowed." });
       }
+      file.mimetype = detectedMime;
       const sanitizedName = file.originalname.replace(/[^a-zA-Z0-9_.-]/g, "_");
       const base64Data = file.buffer.toString("base64");
 
@@ -874,15 +953,18 @@ export async function createServer() {
     }
   });
 
-  // API Route: AI Grounded Concierge Search & Chat (Public)
+  // API Route: AI Grounded Concierge Search & Chat (Public, rate-limited)
   app.post("/api/gemini/ask-concierge", async (req, res) => {
     try {
-      const { query, apiKey: bodyApiKey } = req.body;
+      if (!checkExpressRateLimit(`ai:${req.ip}`, 15, 10 * 60 * 1000)) {
+        return res.status(429).json({ error: "Too many concierge requests. Please wait a few minutes." });
+      }
+      const { query } = req.body;
       if (!query || typeof query !== 'string') {
         return res.status(400).json({ error: "Missing query or invalid input." });
       }
 
-      const apiKey = await resolveGeminiApiKey(bodyApiKey, req);
+      const apiKey = await resolveGeminiApiKey(undefined, req);
       if (!apiKey) {
         return res.status(400).json({ error: "Gemini API service is currently not configured on this server." });
       }
@@ -980,15 +1062,19 @@ export async function createServer() {
     }
   });
 
-  // API Route: Generate Tour Data (Public/Admin proxy)
+  // API Route: Generate Tour Data (Staff/Admin only)
   app.post("/api/gemini/generate-tour", async (req, res) => {
     try {
-      const { prompt, apiKey } = req.body;
+      const actor = await resolveExpressActor(req);
+      if (!actor.isStaff) {
+        return res.status(403).json({ error: "Unauthorized: Staff access required." });
+      }
+      const { prompt } = req.body;
       if (!prompt) {
         return res.status(400).json({ error: "Missing required field: prompt" });
       }
 
-      const finalKey = await resolveGeminiApiKey(apiKey, req);
+      const finalKey = await resolveGeminiApiKey(undefined, req);
       if (!finalKey) {
         return res.status(400).json({ error: "Gemini API Key is not configured on the server." });
       }
@@ -1078,15 +1164,19 @@ The output MUST be in valid JSON format according to the schema provided.`,
     }
   });
 
-  // API Route: Generate Inventory Item (Activity, Meal, Rental, Merchandise)
+  // API Route: Generate Inventory Item (Staff/Admin only)
   app.post("/api/gemini/generate-inventory", async (req, res) => {
     try {
-      const { prompt, category, title, apiKey } = req.body;
+      const actor = await resolveExpressActor(req);
+      if (!actor.isStaff) {
+        return res.status(403).json({ error: "Unauthorized: Staff access required." });
+      }
+      const { prompt, category, title } = req.body;
       if (!prompt && !title) {
         return res.status(400).json({ error: "Missing required field: prompt or title" });
       }
 
-      const finalKey = await resolveGeminiApiKey(apiKey, req);
+      const finalKey = await resolveGeminiApiKey(undefined, req);
       if (!finalKey) {
         return res.status(400).json({ error: "Gemini API Key is not configured on the server." });
       }
@@ -1145,15 +1235,19 @@ Respond strictly in valid JSON matching the schema.`,
     }
   });
 
-  // API Route: Generate Blog Post Data (Public/Admin proxy)
+  // API Route: Generate Blog Post Data (Staff/Admin only)
   app.post("/api/gemini/generate-blog", async (req, res) => {
     try {
-      const { prompt, apiKey } = req.body;
+      const actor = await resolveExpressActor(req);
+      if (!actor.isStaff) {
+        return res.status(403).json({ error: "Unauthorized: Staff access required." });
+      }
+      const { prompt } = req.body;
       if (!prompt) {
         return res.status(400).json({ error: "Missing required field: prompt" });
       }
 
-      const finalKey = await resolveGeminiApiKey(apiKey, req);
+      const finalKey = await resolveGeminiApiKey(undefined, req);
       if (!finalKey) {
         return res.status(400).json({ error: "Gemini API Key is not configured on the server." });
       }
@@ -1376,15 +1470,19 @@ RULES:
     }
   });
 
-  // API Route: Extract Booking From Email (Public/Admin proxy)
+  // API Route: Extract Booking From Email (Staff/Admin only)
   app.post("/api/gemini/extract-booking", async (req, res) => {
     try {
-      const { emailText, apiKey } = req.body;
+      const actor = await resolveExpressActor(req);
+      if (!actor.isStaff) {
+        return res.status(403).json({ error: "Unauthorized: Staff access required." });
+      }
+      const { emailText } = req.body;
       if (!emailText) {
         return res.status(400).json({ error: "Missing required field: emailText" });
       }
 
-      const finalKey = await resolveGeminiApiKey(apiKey, req);
+      const finalKey = await resolveGeminiApiKey(undefined, req);
       if (!finalKey) {
         return res.status(400).json({ error: "Gemini API Key is not configured on the server." });
       }

@@ -1734,12 +1734,19 @@ export async function d1UpsertDocument(
     }
   }
 
-  // Strip privilege-escalation keys on public creates
+  // Strip privilege-escalation keys on public creates and force unpaid/pending booking status
   if (isPublicCreate && !actor.isStaff) {
     delete nextData.isAdmin;
     delete nextData.role;
     delete nextData.customPermissions;
     delete nextData.useCustomPermissions;
+    if (args.collection === 'bookings') {
+      nextData.status = 'pending';
+      nextData.paymentStatus = 'pending';
+      nextData.paidAmount = 0;
+      nextData.payoutStatus = 'pending';
+      delete nextData.paymentVerifiedAt;
+    }
   }
 
   // 5. Bookings: enforce Reservation vs Ticketing / Band Inventory vs Accounting boundaries
@@ -2860,4 +2867,356 @@ export async function d1KioskLookupBand(db: D1LikeDatabase, rawQuery: string) {
     items,
   };
 }
+
+// =============================================================================
+// Server-Authoritative Booking Creation & PayPal Payment Confirmation
+// =============================================================================
+
+function generateSecureBookingId(): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let id = '';
+  for (let i = 0; i < 8; i += 1) {
+    id += chars[bytes[i] % chars.length];
+  }
+  return id;
+}
+
+function toIntIdr(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num);
+}
+
+export async function d1CreatePublicBooking(
+  db: D1LikeDatabase,
+  actor: D1ActorContext,
+  args: {
+    tourId: string;
+    packageName?: string;
+    date: string;
+    time?: string;
+    adults: number;
+    children?: number;
+    selectedTransportId?: string | null;
+    selectedAddOns?: Array<{ id?: string; name?: string; quantity?: number }>;
+    couponCode?: string;
+    paymentMethod?: string;
+    bookingSource?: string;
+    customerId?: string;
+    customerData: Record<string, any>;
+    bookedItems?: any[];
+  }
+) {
+  await ensureD1Schema(db);
+  const tourId = String(args.tourId || '').trim();
+  const date = String(args.date || '').trim();
+  const adults = Math.floor(Number(args.adults || 0));
+  const children = Math.max(0, Math.floor(Number(args.children || 0)));
+  const totalPax = adults + children;
+
+  if (!tourId || tourId.length > 128) {
+    throw new D1AppError(400, 'invalid-argument', 'Valid tourId is required.');
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new D1AppError(400, 'invalid-argument', 'Valid trip date (YYYY-MM-DD) is required.');
+  }
+  if (!Number.isFinite(adults) || adults < 1 || totalPax > 100) {
+    throw new D1AppError(400, 'invalid-argument', 'Participant count must be between 1 and 100.');
+  }
+
+  const email = String(args.customerData?.email || '').trim().toLowerCase();
+  const fullName = String(args.customerData?.fullName || '').trim().slice(0, 120);
+  if (!fullName || !email || !email.includes('@')) {
+    throw new D1AppError(400, 'invalid-argument', 'Guest full name and valid email are required.');
+  }
+
+  const tour = await rawGetDocument(db, 'tours', tourId);
+  if (!tour) {
+    throw new D1AppError(404, 'not-found', 'Selected tour or product was not found.');
+  }
+
+  const packages: any[] = Array.isArray(tour.packages) ? tour.packages : [];
+  const requestedPkgName = String(args.packageName || '').trim();
+  const selectedPkg =
+    packages.find(
+      (p: any) => String(p?.name || '').trim().toLowerCase() === requestedPkgName.toLowerCase()
+    ) ||
+    packages[0] ||
+    null;
+
+  let unitAdultPrice = toIntIdr(tour.regularPrice ?? tour.price ?? 0);
+  let applicableTier: any = null;
+  if (selectedPkg) {
+    const tiers: any[] = Array.isArray(selectedPkg.pricingTiers) ? selectedPkg.pricingTiers : [];
+    applicableTier =
+      tiers.find((t: any) => {
+        const min = Number(t?.minParticipants ?? t?.minPax ?? 1);
+        const max = Number(t?.maxParticipants ?? t?.maxPax ?? 999);
+        return totalPax >= min && totalPax <= max;
+      }) ||
+      tiers[0] ||
+      null;
+    if (applicableTier) {
+      unitAdultPrice = toIntIdr(applicableTier.adultPrice ?? applicableTier.price ?? unitAdultPrice);
+    } else if (selectedPkg.price) {
+      unitAdultPrice = toIntIdr(selectedPkg.price);
+    }
+  }
+
+  // Canonical single-IDR base pricing per participant
+  const packageTotal = Math.round(unitAdultPrice * totalPax);
+
+  // Authoritative transport lookup
+  let selectedTransport: Record<string, any> | null = null;
+  let transportTotal = 0;
+  const transportId = String(args.selectedTransportId || '').trim();
+  if (transportId) {
+    const tourTransports: any[] = Array.isArray(tour.transportOptions) ? tour.transportOptions : [];
+    let tDoc = tourTransports.find((t: any) => String(t?.id || '') === transportId) || null;
+    if (!tDoc) {
+      tDoc = await rawGetDocument(db, 'globalTransports', transportId);
+    }
+    if (tDoc) {
+      const tPrice = toIntIdr(tDoc.price ?? tDoc.priceIdr ?? 0);
+      const tType = String(tDoc.priceType || 'flat');
+      transportTotal = tType === 'per_person' ? tPrice * totalPax : tPrice;
+      selectedTransport = {
+        id: String(tDoc.id || transportId),
+        name: String(tDoc.name || '').slice(0, 120),
+        type: String(tDoc.type || 'pickup'),
+        price: tPrice,
+        priceType: tType,
+        carType: String(tDoc.carType || '').slice(0, 80),
+      };
+    }
+  }
+
+  // Authoritative add-on lookup
+  const tourAddOns: any[] = Array.isArray(tour.addOns) ? tour.addOns : [];
+  const requestedAddOns = Array.isArray(args.selectedAddOns) ? args.selectedAddOns.slice(0, 20) : [];
+  const normalizedAddOns: Array<{ id: string; name: string; price: number; quantity: number }> = [];
+  let addOnsTotal = 0;
+  for (const reqAo of requestedAddOns) {
+    const aoId = String(reqAo?.id || '').trim();
+    const qty = Math.floor(Number(reqAo?.quantity || 0));
+    if (!aoId || qty <= 0 || qty > 50) continue;
+    let aoDoc = tourAddOns.find((a: any) => String(a?.id || '') === aoId) || null;
+    if (!aoDoc) {
+      aoDoc =
+        (await rawGetDocument(db, 'globalAddOns', aoId)) ||
+        (await rawGetDocument(db, 'merchandise', aoId));
+    }
+    if (!aoDoc) continue;
+    const price = toIntIdr(aoDoc.price ?? aoDoc.priceIdr ?? aoDoc.regularPrice ?? 0);
+    normalizedAddOns.push({
+      id: String(aoDoc.id || aoId),
+      name: String(aoDoc.name || aoDoc.title || 'Add-On').slice(0, 120),
+      price,
+      quantity: qty,
+    });
+    addOnsTotal += price * qty;
+  }
+
+  const grossBeforeDiscount = packageTotal + transportTotal + addOnsTotal;
+
+  // Authoritative coupon lookup
+  let appliedCouponCode = '';
+  let couponDiscount = 0;
+  const rawCoupon = String(args.couponCode || '').trim().toUpperCase();
+  if (rawCoupon) {
+    const coupons = await rawListCollection(db, { collection: 'coupons', limit: 300 });
+    const match = coupons.find(
+      (c: any) =>
+        String(c?.code || '').trim().toUpperCase() === rawCoupon &&
+        c?.isActive !== false &&
+        String(c?.status || 'active').toLowerCase() !== 'inactive'
+    );
+    if (match) {
+      const expiresAt = match.expiryDate || match.expiresAt;
+      const notExpired = !expiresAt || new Date(String(expiresAt)).getTime() >= Date.now() - 86400000;
+      const minSpend = toIntIdr(match.minSpend || match.minAmount || 0);
+      if (notExpired && grossBeforeDiscount >= minSpend) {
+        const dType = String(match.discountType || match.type || 'percentage').toLowerCase();
+        const dVal = Number(match.discountValue ?? match.value ?? match.discount ?? 0);
+        if (dVal > 0) {
+          couponDiscount =
+            dType === 'fixed' || dType === 'amount'
+              ? Math.min(grossBeforeDiscount, Math.round(dVal))
+              : Math.min(grossBeforeDiscount, Math.round((grossBeforeDiscount * Math.min(dVal, 100)) / 100));
+          appliedCouponCode = rawCoupon;
+        }
+      }
+    }
+  }
+
+  // Authoritative agent discount (only for authenticated agent actors)
+  let agentDiscount = 0;
+  if (isAgentActor(actor)) {
+    const scope = await resolveAgentScope(db, actor);
+    const agentDocs = await rawListCollection(db, { collection: 'agents', limit: 300 });
+    const matchedAgent = agentDocs.find(
+      (a: any) =>
+        a.id === actor.uid ||
+        scope.agentIds.has(String(a.id || '')) ||
+        (scope.cleanEmail && String(a.email || '').trim().toLowerCase() === scope.cleanEmail)
+    );
+    const ratePct = Math.max(
+      0,
+      Math.min(100, Number(matchedAgent?.commissionRatePct ?? matchedAgent?.discountRate ?? 0))
+    );
+    if (ratePct > 0) {
+      agentDiscount = Math.round(((grossBeforeDiscount - couponDiscount) * ratePct) / 100);
+    }
+  }
+
+  const grandTotal = Math.max(0, grossBeforeDiscount - couponDiscount - agentDiscount);
+  const nowIso = new Date().toISOString();
+  const bookingId = generateSecureBookingId();
+  const allowedMethods = new Set(['paypal', 'bank_transfer', 'pay_on_arrival', 'card', 'qris']);
+  const paymentMethod = allowedMethods.has(String(args.paymentMethod || ''))
+    ? String(args.paymentMethod)
+    : 'bank_transfer';
+
+  const cleanCustomerData = {
+    fullName,
+    email,
+    phone: String(args.customerData?.phone || '').trim().slice(0, 40),
+    nationality: String(args.customerData?.nationality || args.customerData?.country || '').trim().slice(0, 80),
+    country: String(args.customerData?.country || args.customerData?.nationality || '').trim().slice(0, 80),
+    pickupAddress: String(args.customerData?.pickupAddress || '').trim().slice(0, 300),
+    specialRequirements: String(args.customerData?.specialRequirements || '').trim().slice(0, 600),
+  };
+
+  const cleanItemId = tourId.replace(/^(activity_|meal_|rental_|merch_|merchandise_)/, '');
+  const resolvedPkgName = String(selectedPkg?.name || requestedPkgName || 'Standard').slice(0, 120);
+  const primaryLineItem = {
+    id: `tour_${cleanItemId}`,
+    itemId: cleanItemId,
+    category: 'tour',
+    title: String(tour.title || 'Booked Experience'),
+    packageName: resolvedPkgName,
+    quantity: Math.max(1, totalPax),
+    unitPrice: unitAdultPrice,
+    subtotal: packageTotal,
+    cogsIDR: Math.max(0, Number(tour.cogsIDR || 0)),
+    date,
+    timeSlot: String(args.time || '').slice(0, 40),
+  };
+
+  const addOnLineItems = normalizedAddOns.map((ao) => ({
+    id: `merchandise_${ao.id}`,
+    itemId: ao.id,
+    category: 'merchandise',
+    title: ao.name,
+    quantity: ao.quantity,
+    unitPrice: ao.price,
+    subtotal: ao.price * ao.quantity,
+    date,
+    timeSlot: String(args.time || '').slice(0, 40),
+  }));
+
+  const bookingDoc: Record<string, any> = {
+    id: bookingId,
+    customerId: String(args.customerId || '').slice(0, 80) || undefined,
+    tourId,
+    tourTitle: String(tour.title || 'Booked Experience'),
+    userId: actor.authenticated && actor.uid ? actor.uid : 'anonymous',
+    supplierId: tour.supplierId || null,
+    supplierName: String(tour.supplierName || tour.vendor || tour.businessName || ''),
+    supplierEmail: String(tour.supplierEmail || tour.vendorEmail || ''),
+    customerData: cleanCustomerData,
+    date,
+    participants: { adults, children },
+    time: String(args.time || '').slice(0, 40),
+    timeSlot: String(args.time || '').slice(0, 40),
+    packageName: resolvedPkgName,
+    bookedItems: [primaryLineItem, ...addOnLineItems],
+    selectedTransport,
+    transportTotal,
+    selectedAddOns: normalizedAddOns,
+    totalAmount: grandTotal,
+    netAmount: grandTotal,
+    paidAmount: 0,
+    couponCode: appliedCouponCode,
+    discountAmount: couponDiscount,
+    agentDiscount,
+    bookedBy:
+      actor.authenticated && actor.uid
+        ? {
+            uid: actor.uid,
+            name: actor.displayName || fullName,
+            email: actor.email || email,
+            role: actor.role,
+          }
+        : {
+            uid: 'anonymous',
+            name: fullName,
+            email,
+            role: 'customer',
+          },
+    status: 'pending',
+    bookingSource: isAgentActor(actor) ? 'Agent - Direct' : 'Direct Website',
+    paymentId: null,
+    paymentMethod,
+    paymentStatus: 'pending',
+    payoutStatus: 'pending',
+    serverPriced: true,
+    pricingBreakdown: {
+      adultRate: unitAdultPrice,
+      childRate: 0,
+      packageTotal,
+      transportTotal,
+      addOnsTotal,
+    },
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  await rawUpsertDocument(db, 'bookings', bookingId, bookingDoc, false);
+
+  return {
+    id: bookingId,
+    booking: bookingDoc,
+    totalAmount: grandTotal,
+    netAmount: grandTotal,
+  };
+}
+
+export async function d1MarkBookingPaidFromVerifiedPayment(
+  db: D1LikeDatabase,
+  bookingId: string,
+  paymentMeta: {
+    paymentId: string;
+    paymentMethod: string;
+    verifiedAmount?: number;
+    verifiedCurrency?: string;
+  }
+) {
+  await ensureD1Schema(db);
+  const existing = await rawGetDocument(db, 'bookings', bookingId);
+  if (!existing) {
+    throw new D1AppError(404, 'not-found', 'Booking not found.');
+  }
+  const nowIso = new Date().toISOString();
+  const updated = {
+    ...existing,
+    id: bookingId,
+    status: 'confirmed',
+    paymentStatus: 'paid',
+    paymentMethod: paymentMeta.paymentMethod,
+    paymentId: paymentMeta.paymentId,
+    paidAmount: Number(existing.totalAmount || 0),
+    paymentVerifiedAt: nowIso,
+    paymentVerifiedMeta: {
+      verifiedAmount: paymentMeta.verifiedAmount ?? null,
+      verifiedCurrency: paymentMeta.verifiedCurrency ?? null,
+    },
+    updatedAt: nowIso,
+  };
+  await rawUpsertDocument(db, 'bookings', bookingId, updated, false);
+  return updated;
+}
+
 

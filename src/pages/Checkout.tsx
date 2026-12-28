@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { db, auth, handleFirestoreError, OperationType } from "../lib/firebase";
+import { d1Request, isD1BackendEnabled } from "../lib/d1Client";
 import {
   doc,
   getDoc,
@@ -1182,21 +1183,66 @@ const toggleAddOn = (addon: AddOn) => {
         return;
       }
 
-      // Generate a clean, shortened 8-character capitalized booking ID
-      const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-      let generatedId = '';
-      for (let i = 0; i < 8; i++) {
-        generatedId += chars.charAt(Math.floor(Math.random() * chars.length));
+      let serverCreatedBooking: Booking | null = null;
+
+      if (isD1BackendEnabled()) {
+        const created = await d1Request<{ id: string; booking: Booking; totalAmount: number }>('/api/bookings/create', {
+          method: 'POST',
+          body: JSON.stringify({
+            tourId: tour?.id,
+            packageName: selectedPackage.name,
+            date,
+            time: selectedTime,
+            adults,
+            children,
+            selectedTransportId: selectedTransport?.id || null,
+            selectedAddOns: selectedAddOns.map((ao) => ({ id: ao.id, name: ao.name, quantity: ao.quantity })),
+            couponCode: appliedCoupon?.code || '',
+            paymentMethod,
+            customerId: generatedCustomerId,
+            customerData: {
+              ...customerData,
+              country: customerData.nationality,
+              phone: formattedCustomerPhone,
+              email: customerEmailNormalized,
+            },
+          }),
+        });
+        finalBookingId = created.id;
+        serverCreatedBooking = { ...created.booking, id: created.id } as Booking;
+
+        if (paymentId && paymentMethod === 'paypal') {
+          try {
+            const verifyRes = await d1Request<{ verified: boolean; booking?: Booking }>('/api/payments/paypal/verify', {
+              method: 'POST',
+              body: JSON.stringify({ bookingId: finalBookingId, orderId: paymentId }),
+            });
+            if (verifyRes?.verified && verifyRes.booking) {
+              serverCreatedBooking = { ...verifyRes.booking, id: finalBookingId } as Booking;
+            }
+          } catch (verifyErr) {
+            console.warn('[Checkout] PayPal server verification pending:', verifyErr);
+          }
+        }
+      } else {
+        // Generate a clean, shortened 8-character capitalized booking ID with CSPRNG
+        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        const randBytes = new Uint8Array(8);
+        crypto.getRandomValues(randBytes);
+        let generatedId = '';
+        for (let i = 0; i < 8; i++) {
+          generatedId += chars.charAt(randBytes[i] % chars.length);
+        }
+
+        try {
+          await setDoc(doc(db, "bookings", generatedId), { ...bookingData, createdAt: serverTimestamp() });
+          finalBookingId = generatedId;
+        } catch (err) {
+          handleFirestoreError(err, 'create' as any, 'bookings');
+        }
       }
 
-      try {
-        await setDoc(doc(db, "bookings", generatedId), { ...bookingData, createdAt: serverTimestamp() });
-        finalBookingId = generatedId;
-      } catch (err) {
-        handleFirestoreError(err, 'create' as any, 'bookings');
-      }
-
-      const newBooking = { id: finalBookingId, ...bookingData } as Booking;
+      const newBooking = serverCreatedBooking || ({ id: finalBookingId, ...bookingData } as Booking);
 
       // Automatically upsert CRM customer record, deduct physical stock for rentals/merch, and sync RFID & Accounting
       upsertCrmContactFromBooking(newBooking).catch(() => {});

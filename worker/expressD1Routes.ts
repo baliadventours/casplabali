@@ -9,15 +9,18 @@ import {
   d1AuthSignOut,
   d1AuthSignUp,
   d1AuthUpdateProfile,
+  d1CreatePublicBooking,
   d1DeductWristbandCoins,
   d1DeleteDocument,
   d1GetDocument,
   d1KioskLookupBand,
   d1ListCollection,
+  d1MarkBookingPaidFromVerifiedPayment,
   d1PosAtomicCommit,
   d1ReserveInventory,
   d1UpsertDocument,
   ensureD1Schema,
+  rawGetDocument,
   resolveActorFromToken,
 } from './d1Engine';
 import { getLocalSqliteD1 } from './localSqliteD1';
@@ -360,6 +363,97 @@ export function registerLocalD1Routes(
         String(req.body?.docId || '')
       );
       return res.json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/bookings/create', async (req, res) => {
+    try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      const created = await d1CreatePublicBooking(db, actor, {
+        tourId: String(req.body?.tourId || ''),
+        packageName: req.body?.packageName,
+        date: String(req.body?.date || ''),
+        time: req.body?.time,
+        adults: Number(req.body?.adults || 0),
+        children: Number(req.body?.children || 0),
+        selectedTransportId: req.body?.selectedTransportId ?? req.body?.selectedTransport?.id ?? null,
+        selectedAddOns: Array.isArray(req.body?.selectedAddOns) ? req.body.selectedAddOns : [],
+        couponCode: req.body?.couponCode,
+        paymentMethod: req.body?.paymentMethod,
+        customerId: req.body?.customerId,
+        customerData: req.body?.customerData || {},
+      });
+      return res.status(201).json(created);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/payments/paypal/verify', async (req, res) => {
+    try {
+      const bookingId = String(req.body?.bookingId || '').trim();
+      const orderId = String(req.body?.orderId || '').trim();
+      if (!bookingId || !orderId || !/^[A-Za-z0-9_-]{4,80}$/.test(orderId)) {
+        return res.status(400).json({ error: 'Valid bookingId and PayPal orderId are required.' });
+      }
+      const paySettings = (await rawGetDocument(db, 'settings', 'payment')) || {};
+      const mode = String(process.env.PAYPAL_MODE || paySettings.paypalMode || 'sandbox').toLowerCase();
+      const isLive = mode === 'live';
+      const clientId = String(
+        isLive
+          ? process.env.PAYPAL_CLIENT_ID || paySettings.paypalClientId || ''
+          : process.env.PAYPAL_SANDBOX_CLIENT_ID || paySettings.paypalSandboxClientId || process.env.PAYPAL_CLIENT_ID || paySettings.paypalClientId || ''
+      ).trim();
+      const clientSecret = String(
+        isLive
+          ? process.env.PAYPAL_CLIENT_SECRET || paySettings.paypalSecret || ''
+          : process.env.PAYPAL_SANDBOX_SECRET || paySettings.paypalSandboxSecret || process.env.PAYPAL_CLIENT_SECRET || paySettings.paypalSecret || ''
+      ).trim();
+      if (!clientId || !clientSecret) {
+        return res.status(503).json({
+          error: 'PayPal server verification is not configured. Booking remains pending manual verification.',
+        });
+      }
+      const ppBase = isLive ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+      const tokenRes = await fetch(`${ppBase}/v1/oauth2/token`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'grant_type=client_credentials',
+      });
+      if (!tokenRes.ok) {
+        return res.status(502).json({ error: 'Could not authenticate with PayPal verification API.' });
+      }
+      const tokenData = (await tokenRes.json()) as { access_token?: string };
+      const orderRes = await fetch(`${ppBase}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
+        headers: { Authorization: `Bearer ${tokenData.access_token || ''}` },
+      });
+      if (!orderRes.ok) {
+        return res.status(400).json({ error: 'PayPal order verification failed.' });
+      }
+      const order = (await orderRes.json()) as any;
+      if (String(order?.status || '').toUpperCase() !== 'COMPLETED') {
+        return res.status(400).json({ error: `PayPal order status is ${String(order?.status || 'UNKNOWN')}, not COMPLETED.` });
+      }
+      const purchaseUnit = Array.isArray(order?.purchase_units) ? order.purchase_units[0] : null;
+      const verifiedAmount = Number(purchaseUnit?.amount?.value ?? 0);
+      const verifiedCurrency = String(purchaseUnit?.amount?.currency_code || '');
+      if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
+        return res.status(400).json({ error: 'Verified PayPal payment amount is invalid.' });
+      }
+      const updatedBooking = await d1MarkBookingPaidFromVerifiedPayment(db, bookingId, {
+        paymentId: orderId,
+        paymentMethod: 'paypal',
+        verifiedAmount,
+        verifiedCurrency,
+      });
+      return res.json({ verified: true, booking: updatedBooking });
     } catch (err) {
       return handleError(res, err);
     }

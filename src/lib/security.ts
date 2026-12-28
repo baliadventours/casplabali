@@ -1,7 +1,8 @@
 /**
  * Core Security Utilities (Domain / Pure Core Layer)
- * Zero external dependencies — safe for both browser and Node/Express runtimes.
+ * Safe for both browser and Node/Express runtimes.
  */
+import DOMPurify from 'dompurify';
 
 export const SAFE_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
@@ -112,33 +113,49 @@ export function escapeJsonForHtmlScript(data: unknown): string {
 export function sanitizeRichHtml(rawHtml: string): string {
   if (!rawHtml || typeof rawHtml !== 'string') return '';
 
+  // Browser runtime: use battle-tested DOMPurify parser-based sanitizer
+  if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+    return DOMPurify.sanitize(rawHtml, {
+      ALLOWED_TAGS: [
+        'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'strong', 'b', 'em', 'i', 'u', 's', 'del', 'mark', 'small', 'sub', 'sup',
+        'ul', 'ol', 'li', 'blockquote', 'pre', 'code',
+        'a', 'img', 'figure', 'figcaption',
+        'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+        'div', 'span',
+      ],
+      ALLOWED_ATTR: [
+        'href', 'title', 'target', 'rel',
+        'src', 'alt', 'width', 'height', 'loading',
+        'class', 'colspan', 'rowspan',
+      ],
+      FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form', 'input', 'button', 'meta', 'link', 'base'],
+      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'srcdoc', 'formaction'],
+      ALLOW_DATA_ATTR: false,
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|\/(?!\/)|#)/i,
+    });
+  }
+
+  // Non-DOM (Node/SSR) fallback: strict strip of executable tags, handlers, and unsafe URLs
   let clean = rawHtml;
-
-  // 1. Strip dangerous paired tags and their inner content
   clean = clean.replace(
-    /<\s*(script|iframe|object|embed|applet|style|form|textarea|select)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+    /<\s*(script|iframe|object|embed|applet|style|form|textarea|select|svg|math)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
     ''
   );
-
-  // 2. Strip dangerous standalone/self-closing tags
   clean = clean.replace(
-    /<\s*\/?\s*(script|iframe|object|embed|applet|style|form|input|button|meta|link|base)\b[^>]*>/gi,
+    /<\s*\/?\s*(script|iframe|object|embed|applet|style|form|input|button|meta|link|base|svg|math)\b[^>]*>/gi,
     ''
   );
-
-  // 3. Remove inline event handler attributes (onload=, onclick=, onerror=, etc.)
   clean = clean.replace(
     /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
     ''
   );
-
-  // 4. Neutralize javascript:, vbscript:, and data:text/html URLs in href/src/action attributes
   clean = clean.replace(
-    /\b(href|src|xlink:href|action|formaction)\s*=\s*(["'])\s*(?:javascript|vbscript|data\s*:\s*text\/html)[\s\S]*?\2/gi,
+    /\b(href|src|xlink:href|action|formaction)\s*=\s*(["'])\s*(?:javascript|vbscript|data\s*:)[\s\S]*?\2/gi,
     '$1="#"'
   );
   clean = clean.replace(
-    /\b(href|src|xlink:href|action|formaction)\s*=\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^\s>]*/gi,
+    /\b(href|src|xlink:href|action|formaction)\s*=\s*(?:javascript|vbscript|data\s*:)[^\s>]*/gi,
     '$1="#"'
   );
 
