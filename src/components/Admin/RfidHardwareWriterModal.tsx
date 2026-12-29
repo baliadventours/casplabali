@@ -14,7 +14,7 @@ import {
 } from '../../plugins/PluginContext';
 import { formatPrice } from '../../lib/utils';
 import { classifyWebNfcError, normalizeTagUid, toWebNdefWritePayload } from '../../lib/nfcEngine';
-import { useLiveNfcCatalog } from './nfcHubHelpers';
+import { getBandWriteEligibility, useLiveNfcCatalog } from './nfcHubHelpers';
 import * as Icons from 'lucide-react';
 
 interface RfidHardwareWriterModalProps {
@@ -71,6 +71,7 @@ export default function RfidHardwareWriterModal({
   if (!isOpen) return null;
 
   const customerId = selectedBooking ? resolveCustomerIdFromBooking(selectedBooking) : 'CUS-000000';
+  const writeEligibility = getBandWriteEligibility(selectedBooking?.date);
   const entitlements: RfidEntitlementItem[] = selectedBooking
     ? buildEntitlementsFromBooking(selectedBooking, undefined, {
         perBand: true,
@@ -115,6 +116,14 @@ export default function RfidHardwareWriterModal({
     method: 'usb_hid' | 'web_nfc'
   ) => {
     if (!selectedBooking) return;
+    if (!writeEligibility.allowed) {
+      setNfcListenStatus('error');
+      setStatusMessage({
+        type: 'error',
+        text: writeEligibility.reason || 'Only Today and Tomorrow bookings can be written today.',
+      });
+      return;
+    }
     setIsWriting(true);
     setStatusMessage(null);
 
@@ -203,6 +212,14 @@ export default function RfidHardwareWriterModal({
   // Handler for Web NFC API Hardware Write (compact NTAG213-safe payload, no scan collision)
   const handleWebNfcWrite = async () => {
     if (!selectedBooking || !ndefPayload) return;
+    if (!writeEligibility.allowed) {
+      setNfcListenStatus('error');
+      setStatusMessage({
+        type: 'error',
+        text: writeEligibility.reason || 'Only Today and Tomorrow bookings can be written today.',
+      });
+      return;
+    }
 
     if (!isWebNfcSupported) {
       setStatusMessage({
@@ -266,6 +283,14 @@ export default function RfidHardwareWriterModal({
   // Fallback for MIFARE Classic 1K / F08 or read-only wristbands: Read hardware UID & bind to booking
   const handleReadUidAndBind = async () => {
     if (!selectedBooking) return;
+    if (!writeEligibility.allowed) {
+      setNfcListenStatus('error');
+      setStatusMessage({
+        type: 'error',
+        text: writeEligibility.reason || 'Only Today and Tomorrow bookings can be written today.',
+      });
+      return;
+    }
     if (!isWebNfcSupported) {
       setStatusMessage({
         type: 'error',
@@ -490,6 +515,13 @@ export default function RfidHardwareWriterModal({
                 </div>
               )}
 
+              {!writeEligibility.allowed && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium flex items-start gap-2">
+                  <Icons.Lock className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
+                  <span>{writeEligibility.reason}</span>
+                </div>
+              )}
+
               {/* MODE 1: USB Reader */}
               {writeMode === 'usb_hid' && (
                 <form
@@ -559,8 +591,8 @@ export default function RfidHardwareWriterModal({
 
                     <button
                       type="submit"
-                      disabled={isWriting}
-                      className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-md font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      disabled={isWriting || !writeEligibility.allowed}
+                      className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-md font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {isWriting ? (
                         <Icons.Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -610,16 +642,18 @@ export default function RfidHardwareWriterModal({
                         <>
                           <button
                             type="button"
+                            disabled={!writeEligibility.allowed}
                             onClick={handleReadUidAndBind}
-                            className="px-3 py-2 bg-brand-soft hover:bg-orange-100/70 text-primary-hover border border-brand-border rounded-md font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                            className="px-3 py-2 bg-brand-soft hover:bg-orange-100/70 text-primary-hover border border-brand-border rounded-md font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             <Icons.ScanLine className="h-3.5 w-3.5" />
                             <span>Read UID &amp; Bind</span>
                           </button>
                           <button
                             type="button"
+                            disabled={!writeEligibility.allowed}
                             onClick={handleWebNfcWrite}
-                            className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-md font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                            className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-md font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             <Icons.Wifi className="h-3.5 w-3.5" />
                             <span>Write via NFC</span>

@@ -15,6 +15,64 @@ import {
 import { db } from '../../lib/firebase';
 import { parsePhysicalBandId, physicalIdsMatch } from '../../lib/nfcEngine';
 import { BookedLineItem, Booking, ProductInclusionItem } from '../../types';
+import { getBaliTodayYmd } from '../../lib/pricingEngine';
+
+export type BandWriteWindowStatus = 'today' | 'tomorrow' | 'past' | 'future_locked' | 'unknown';
+
+export interface BandWriteEligibility {
+  status: BandWriteWindowStatus;
+  allowed: boolean;
+  priority: number; // 0 = Today, 1 = Tomorrow, 2 = Past/Other, 3 = Future Locked
+  label: string;
+  writableFromYmd?: string;
+  reason?: string;
+}
+
+export function addYmdDays(baseYmd: string, days: number): string {
+  const clean = String(baseYmd || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return '';
+  const [y, m, d] = clean.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Single source of truth for wristband writing priority & date lock (Bali WITA timezone):
+ *   - Today              -> Priority 0 (allowed)
+ *   - Tomorrow           -> Priority 1 (allowed)
+ *   - Past / Earlier     -> Priority 2 (allowed for late check-ins / backfill)
+ *   - Day after tomorrow+ -> Priority 3 (LOCKED — cannot be written today)
+ */
+export function getBandWriteEligibility(
+  bookingDate?: string | null,
+  todayOverrideYmd?: string
+): BandWriteEligibility {
+  const todayYmd = todayOverrideYmd || getBaliTodayYmd();
+  const tomorrowYmd = addYmdDays(todayYmd, 1);
+  const cleanDate = String(bookingDate || '').trim().slice(0, 10);
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    return { status: 'unknown', allowed: true, priority: 2, label: '' };
+  }
+  if (cleanDate === todayYmd) {
+    return { status: 'today', allowed: true, priority: 0, label: 'Today' };
+  }
+  if (cleanDate === tomorrowYmd) {
+    return { status: 'tomorrow', allowed: true, priority: 1, label: 'Tomorrow' };
+  }
+  if (cleanDate > tomorrowYmd) {
+    const writableFromYmd = addYmdDays(cleanDate, -1);
+    return {
+      status: 'future_locked',
+      allowed: false,
+      priority: 3,
+      label: 'Locked',
+      writableFromYmd,
+      reason: `Only Today (${todayYmd}) and Tomorrow (${tomorrowYmd}) can be written today. Available from ${writableFromYmd}.`,
+    };
+  }
+  return { status: 'past', allowed: true, priority: 2, label: 'Past' };
+}
 
 export interface BandActionHistoryEntry {
   id: string;

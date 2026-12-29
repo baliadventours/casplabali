@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Coins,
   Copy,
+  Lock,
   Plus,
   Printer,
   QrCode,
@@ -60,6 +61,7 @@ import {
   BandActionHistoryEntry,
   clearPendingSanitationBands,
   getBandDocId,
+  getBandWriteEligibility,
   getBookingNfcSummary,
   getNfcDateKey,
   getNfcMonthKey,
@@ -295,6 +297,7 @@ export default function NfcWriteView({
       .map((booking) => ({
         booking,
         summary: getBookingNfcSummary(booking, wristbands),
+        eligibility: getBandWriteEligibility(booking.date),
       }));
   }, [bookings, wristbands]);
 
@@ -365,14 +368,23 @@ export default function NfcWriteView({
       const bDone = b.summary.written >= b.summary.required ? 1 : 0;
 
       if (sortMode === 'nfc_pending_first') {
+        // Priority: Today (0) -> Tomorrow (1) -> Past (2) -> Future Locked (3)
+        if (a.eligibility.priority !== b.eligibility.priority) {
+          return a.eligibility.priority - b.eligibility.priority;
+        }
+        // Within each priority window, show unwritten bookings first
         if (aDone !== bDone) return aDone - bDone;
+        // For future/past, show closest date first (ascending for upcoming, descending for past)
+        if (a.eligibility.status === 'future_locked') {
+          return dateA.localeCompare(dateB);
+        }
         return dateB.localeCompare(dateA);
       }
       if (sortMode === 'day_asc') {
         const cmp = dateA.localeCompare(dateB);
         return cmp !== 0 ? cmp : aDone - bDone;
       }
-      // day_desc (default: latest day first)
+      // day_desc
       const cmp = dateB.localeCompare(dateA);
       return cmp !== 0 ? cmp : aDone - bDone;
     });
@@ -381,7 +393,7 @@ export default function NfcWriteView({
   const unwrittenMatchingIds = useMemo(
     () =>
       matchingBookings
-        .filter(({ summary }) => summary.written < summary.required)
+        .filter(({ summary, eligibility }) => summary.written < summary.required && eligibility.allowed)
         .map(({ booking }) => booking.id),
     [matchingBookings]
   );
@@ -407,13 +419,13 @@ export default function NfcWriteView({
   const startMassWrite = (bookingIds: string[]) => {
     const queue = bookingIds.filter((id) => {
       const entry = activeBookingsWithSummary.find((x) => x.booking.id === id);
-      return entry && entry.summary.written < entry.summary.required;
+      return entry && entry.summary.written < entry.summary.required && entry.eligibility.allowed;
     });
     if (queue.length === 0) {
       setFeedback({
         type: 'info',
         title: 'Nothing to Mass Write',
-        message: 'All selected bookings already have their wristbands written.',
+        message: 'Only Today and Tomorrow unwritten bookings can be mass written today.',
       });
       return;
     }
@@ -1490,6 +1502,17 @@ export default function NfcWriteView({
   const handleWebNfcWrite = async () => {
     if (!selectedBooking || !currentSlot) return;
 
+    const writeWindow = getBandWriteEligibility(selectedBooking.date);
+    if (!writeWindow.allowed) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Writing Locked for Future Date',
+        message: writeWindow.reason || 'Only Today and Tomorrow bookings can be written today.',
+      });
+      return;
+    }
+
     if (isCurrentSlotActiveBand) {
       setFeedback({
         type: 'error',
@@ -1635,6 +1658,16 @@ export default function NfcWriteView({
   // Manual / USB HID Pair & Save
   const handleManualOrUsbBind = async (method: 'manual' | 'usb_hid') => {
     if (!selectedBooking || !currentSlot || writingLockRef.current) return;
+    const writeWindow = getBandWriteEligibility(selectedBooking.date);
+    if (!writeWindow.allowed) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Writing Locked for Future Date',
+        message: writeWindow.reason || 'Only Today and Tomorrow bookings can be written today.',
+      });
+      return;
+    }
     const resolved = resolveBandIdForWrite();
     if (!resolved) {
       setFeedback({
@@ -1662,6 +1695,16 @@ export default function NfcWriteView({
   // Single Write: Scan -> Write -> Done! (auto-writes immediately when autoWriteOnScan is ON)
   const handleContinuousScan = async (payload: ContinuousNfcScanPayload) => {
     if (!selectedBooking || !currentSlot || isCurrentSlotActiveBand || writingLockRef.current) {
+      return;
+    }
+    const writeWindow = getBandWriteEligibility(selectedBooking.date);
+    if (!writeWindow.allowed) {
+      playNfcBeep('err', soundEnabled);
+      setFeedback({
+        type: 'error',
+        title: 'Writing Locked for Future Date',
+        message: writeWindow.reason || 'Only Today and Tomorrow bookings can be written today.',
+      });
       return;
     }
 
@@ -1962,7 +2005,7 @@ export default function NfcWriteView({
                 onChange={(e) => setSortMode(e.target.value as any)}
                 className="sm:col-span-3 h-10 bg-white border border-slate-200 rounded-lg px-3 text-xs font-semibold text-slate-800 outline-none focus:border-[#0F766E] cursor-pointer"
               >
-                <option value="nfc_pending_first">Unwritten First</option>
+                <option value="nfc_pending_first">Priority (Today → Tomorrow)</option>
                 <option value="day_desc">Newest First</option>
                 <option value="day_asc">Oldest First</option>
               </select>
@@ -2008,9 +2051,10 @@ export default function NfcWriteView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {matchingBookings.map(({ booking: b, summary: sum }) => {
+                  {matchingBookings.map(({ booking: b, summary: sum, eligibility }) => {
                     const isWritten = sum.written >= sum.required;
                     const isPartial = sum.written > 0 && sum.written < sum.required;
+                    const isLockedFuture = !eligibility.allowed;
                     const isChecked = checkedBookingIds.includes(b.id);
                     const totalGuests =
                       Math.max(
@@ -2025,6 +2069,8 @@ export default function NfcWriteView({
                         : b.bookingSource || 'Direct';
                     const statusText = isWritten
                       ? 'Written'
+                      : isLockedFuture
+                      ? 'Locked'
                       : isPartial
                       ? `${sum.written} of ${sum.required} written`
                       : 'Unwritten';
@@ -2034,7 +2080,10 @@ export default function NfcWriteView({
                         key={b.id}
                         onClick={() => openBookingWriter(b.id)}
                         className={cn(
-                          'hover:bg-slate-50/80 transition-colors cursor-pointer',
+                          'transition-colors cursor-pointer',
+                          isLockedFuture
+                            ? 'bg-slate-50/40 hover:bg-slate-50'
+                            : 'hover:bg-slate-50/80',
                           isChecked && 'bg-[#F0FDFA]/50'
                         )}
                       >
@@ -2044,8 +2093,9 @@ export default function NfcWriteView({
                         >
                           <input
                             type="checkbox"
-                            disabled={isWritten}
+                            disabled={isWritten || isLockedFuture}
                             checked={isChecked}
+                            title={isLockedFuture ? eligibility.reason : undefined}
                             aria-label={`Select booking ${b.id.slice(-6).toUpperCase()}`}
                             onChange={(e) => {
                               if (e.target.checked) {
@@ -2084,8 +2134,17 @@ export default function NfcWriteView({
                           <div className="text-[13.5px] font-semibold text-slate-950 truncate">
                             {b.customerData?.fullName || 'Guest'}
                           </div>
-                          <div className="text-xs text-slate-500 truncate mt-0.5">
-                            {b.date || '—'}
+                          <div className="text-xs text-slate-500 truncate mt-0.5 flex items-center gap-1.5">
+                            <span>{b.date || '—'}</span>
+                            {eligibility.status === 'today' && (
+                              <span className="font-semibold text-[#0F766E]">· Today</span>
+                            )}
+                            {eligibility.status === 'tomorrow' && (
+                              <span className="font-semibold text-slate-700">· Tomorrow</span>
+                            )}
+                            {isLockedFuture && eligibility.writableFromYmd && (
+                              <span className="text-slate-400">· From {eligibility.writableFromYmd}</span>
+                            )}
                           </div>
                         </td>
 
@@ -2097,43 +2156,58 @@ export default function NfcWriteView({
                           </span>
                         </td>
 
-                        {/* Status: Written / Unwritten / X of Y written */}
+                        {/* Status: Written / Unwritten / X of Y written / Locked */}
                         <td className="py-3.5 px-3 align-middle whitespace-nowrap">
                           <span
                             className={cn(
-                              'text-xs font-bold',
+                              'text-xs font-bold inline-flex items-center gap-1',
                               isWritten
                                 ? 'text-emerald-700'
+                                : isLockedFuture
+                                ? 'text-slate-500'
                                 : isPartial
                                 ? 'text-[#0F766E]'
                                 : 'text-amber-700'
                             )}
                           >
+                            {isLockedFuture && <Lock className="h-3 w-3 shrink-0" />}
                             {statusText}
                           </span>
                         </td>
 
-                        {/* Action: Write Band | Mass Write */}
+                        {/* Action: Write Band | Mass Write | Locked */}
                         <td
                           className="py-3.5 pl-3 pr-5 text-right align-middle whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openBookingWriter(b.id)}
-                              className={cn(
-                                'h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
-                                isWritten
-                                  ? 'bg-white border border-slate-200 text-slate-800 hover:bg-slate-50'
-                                  : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
-                              )}
-                            >
-                              <Radio className="h-3.5 w-3.5" />
-                              <span>{isWritten ? 'Manage' : 'Write Band'}</span>
-                            </button>
+                            {isLockedFuture ? (
+                              <button
+                                type="button"
+                                disabled
+                                title={eligibility.reason}
+                                className="h-8 px-3 rounded-lg bg-slate-100 border border-slate-200 text-slate-400 text-xs font-semibold inline-flex items-center gap-1.5 cursor-not-allowed"
+                              >
+                                <Lock className="h-3.5 w-3.5" />
+                                <span>Locked</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openBookingWriter(b.id)}
+                                className={cn(
+                                  'h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                                  isWritten
+                                    ? 'bg-white border border-slate-200 text-slate-800 hover:bg-slate-50'
+                                    : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                                )}
+                              >
+                                <Radio className="h-3.5 w-3.5" />
+                                <span>{isWritten ? 'Manage' : 'Write Band'}</span>
+                              </button>
+                            )}
 
-                            {!isWritten && sum.required - sum.written > 1 && (
+                            {!isWritten && !isLockedFuture && sum.required - sum.written > 1 && (
                               <button
                                 type="button"
                                 onClick={() => startMassWrite([b.id])}
@@ -2154,9 +2228,10 @@ export default function NfcWriteView({
 
               {/* Mobile Compact Cards */}
               <div className="md:hidden divide-y divide-slate-100">
-                {matchingBookings.map(({ booking: b, summary: sum }) => {
+                {matchingBookings.map(({ booking: b, summary: sum, eligibility }) => {
                   const isWritten = sum.written >= sum.required;
                   const isPartial = sum.written > 0 && sum.written < sum.required;
+                  const isLockedFuture = !eligibility.allowed;
                   const totalGuests =
                     Math.max(
                       1,
@@ -2170,6 +2245,8 @@ export default function NfcWriteView({
                       : b.bookingSource || 'Direct';
                   const statusText = isWritten
                     ? 'Written'
+                    : isLockedFuture
+                    ? 'Locked'
                     : isPartial
                     ? `${sum.written} of ${sum.required} written`
                     : 'Unwritten';
@@ -2200,6 +2277,8 @@ export default function NfcWriteView({
                               'font-bold',
                               isWritten
                                 ? 'text-emerald-700'
+                                : isLockedFuture
+                                ? 'text-slate-500'
                                 : isPartial
                                 ? 'text-[#0F766E]'
                                 : 'text-amber-700'
@@ -2207,23 +2286,41 @@ export default function NfcWriteView({
                           >
                             {statusText}
                           </span>
+                          {eligibility.status === 'today' && (
+                            <span className="font-semibold text-[#0F766E]">· Today</span>
+                          )}
+                          {eligibility.status === 'tomorrow' && (
+                            <span className="font-semibold text-slate-600">· Tomorrow</span>
+                          )}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openBookingWriter(b.id);
-                        }}
-                        className={cn(
-                          'h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer',
-                          isWritten
-                            ? 'bg-white border border-slate-200 text-slate-900'
-                            : 'bg-[#0F766E] text-white'
-                        )}
-                      >
-                        <span>{isWritten ? 'Manage' : 'Write Band'}</span>
-                      </button>
+                      {isLockedFuture ? (
+                        <button
+                          type="button"
+                          disabled
+                          title={eligibility.reason}
+                          className="h-9 px-3 rounded-lg bg-slate-100 border border-slate-200 text-slate-400 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-not-allowed"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          <span>Locked</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openBookingWriter(b.id);
+                          }}
+                          className={cn(
+                            'h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer',
+                            isWritten
+                              ? 'bg-white border border-slate-200 text-slate-900'
+                              : 'bg-[#0F766E] text-white'
+                          )}
+                        >
+                          <span>{isWritten ? 'Manage' : 'Write Band'}</span>
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -2709,31 +2806,47 @@ export default function NfcWriteView({
                     </div>
 
                     {/* PRIMARY MANUAL WRITE CTA */}
-                    <div className="pt-1">
-                      <button
-                        type="button"
-                        disabled={Boolean(
-                          isWriting ||
-                            !bandIdInput.trim() ||
-                            liveBandResolution?.activeConflict
-                        )}
-                        onClick={() => void handleManualOrUsbBind('manual')}
-                        className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer transition-colors disabled:opacity-45 shadow-xs"
-                      >
-                        {isWriting ? (
-                          <RefreshCw className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Radio className="h-4 w-4" />
-                        )}
-                        <span>
-                          {isWriting
-                            ? 'Writing...'
-                            : `Write Band ${currentSlot.slotIndex}/${nfcSummary.required}${
-                                bandIdInput.trim() ? ` · ${bandIdInput.trim()}` : ''
-                              }${pointsToAdd > 0 ? ` (+${pointsToAdd.toLocaleString()} Coins)` : ''}`}
-                        </span>
-                      </button>
-                    </div>
+                    {(() => {
+                      const selectedWriteWindow = getBandWriteEligibility(selectedBooking?.date);
+                      return (
+                        <div className="pt-1 space-y-2">
+                          {!selectedWriteWindow.allowed && (
+                            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800 font-medium flex items-start gap-2">
+                              <Lock className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
+                              <span>{selectedWriteWindow.reason}</span>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            disabled={Boolean(
+                              isWriting ||
+                                !bandIdInput.trim() ||
+                                liveBandResolution?.activeConflict ||
+                                !selectedWriteWindow.allowed
+                            )}
+                            onClick={() => void handleManualOrUsbBind('manual')}
+                            className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed shadow-xs"
+                          >
+                            {isWriting ? (
+                              <RefreshCw className="h-4 w-4 animate-spin" />
+                            ) : !selectedWriteWindow.allowed ? (
+                              <Lock className="h-4 w-4" />
+                            ) : (
+                              <Radio className="h-4 w-4" />
+                            )}
+                            <span>
+                              {isWriting
+                                ? 'Writing...'
+                                : !selectedWriteWindow.allowed
+                                ? `Locked · Available ${selectedWriteWindow.writableFromYmd}`
+                                : `Write Band ${currentSlot.slotIndex}/${nfcSummary.required}${
+                                    bandIdInput.trim() ? ` · ${bandIdInput.trim()}` : ''
+                                  }${pointsToAdd > 0 ? ` (+${pointsToAdd.toLocaleString()} Coins)` : ''}`}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 

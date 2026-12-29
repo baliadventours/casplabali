@@ -40,7 +40,7 @@ import RfidBookingDetailModal from "./RfidBookingDetailModal";
 import RfidHardwareWriterModal from "./RfidHardwareWriterModal";
 import NfcWriteView from "./NfcWriteView";
 import NfcReadView from "./NfcReadView";
-import { buildGuestWristbandSlots, getBookingNfcSummary, GuestWristbandSlot, StoredWristbandDoc } from "./nfcHubHelpers";
+import { buildGuestWristbandSlots, getBandWriteEligibility, getBookingNfcSummary, GuestWristbandSlot, StoredWristbandDoc } from "./nfcHubHelpers";
 import QRCode from "react-qr-code";
 import BandRefillModal from "./BandRefillModal";
 import BandReturnCleanModal from "./BandReturnCleanModal";
@@ -265,7 +265,7 @@ export default function BookingManager({
     if (!initialWriteBookingId) return;
     const target = bookings.find((b) => b.id === initialWriteBookingId);
     if (target) {
-      setWriterModalBooking(target);
+      handleDirectNfcWrite(target);
       onClearInitialWrite?.();
     }
   }, [initialWriteBookingId, bookings, onClearInitialWrite]);
@@ -852,6 +852,15 @@ export default function BookingManager({
   };
 
   const handleDirectNfcWrite = async (booking: Booking) => {
+    const writeWindow = getBandWriteEligibility(booking.date);
+    if (!writeWindow.allowed) {
+      setNfcBannerState({
+        status: 'error',
+        title: `Write Locked (${writeWindow.writableFromYmd ? `From ${writeWindow.writableFromYmd}` : 'Future Date'})`,
+        message: writeWindow.reason || 'Only Today and Tomorrow bookings can be written today.',
+      });
+      return;
+    }
     nfcAbortRef.current?.abort();
     nfcAbortRef.current = null;
     setNfcBannerState(null);
@@ -859,6 +868,15 @@ export default function BookingManager({
   };
 
   const handleDirectUidReadAndBind = async (booking: Booking) => {
+    const writeWindow = getBandWriteEligibility(booking.date);
+    if (!writeWindow.allowed) {
+      setNfcBannerState({
+        status: 'error',
+        title: `Write Locked (${writeWindow.writableFromYmd ? `From ${writeWindow.writableFromYmd}` : 'Future Date'})`,
+        message: writeWindow.reason || 'Only Today and Tomorrow bookings can be written today.',
+      });
+      return;
+    }
     nfcAbortRef.current?.abort();
     const hasWebNfc =
       typeof window !== 'undefined' && 'NDEFReader' in window && window.isSecureContext;
@@ -2250,16 +2268,33 @@ export default function BookingManager({
                             <span>Return</span>
                           </button>
                         )}
-                        {canWriteBandsHere && !isCancelled && needsBand && (
-                          <button
-                            type="button"
-                            onClick={() => setWriterModalBooking(booking)}
-                            className="h-8 px-3 rounded-[6px] bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5"
-                          >
-                            <Icons.Radio className="h-3.5 w-3.5" />
-                            <span>Write Band</span>
-                          </button>
-                        )}
+                        {canWriteBandsHere && !isCancelled && needsBand && (() => {
+                          const writeWindow = getBandWriteEligibility(booking.date);
+                          return (
+                            <button
+                              type="button"
+                              disabled={!writeWindow.allowed}
+                              title={writeWindow.reason || 'Write wristband'}
+                              onClick={() => handleDirectNfcWrite(booking)}
+                              className={`h-8 px-3 rounded-[6px] text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+                                writeWindow.allowed
+                                  ? 'bg-[#0F766E] hover:bg-[#115E59] text-white cursor-pointer'
+                                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                              }`}
+                            >
+                              {writeWindow.allowed ? (
+                                <Icons.Radio className="h-3.5 w-3.5" />
+                              ) : (
+                                <Icons.Lock className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {writeWindow.allowed
+                                  ? 'Write Band'
+                                  : `Locked (${writeWindow.writableFromYmd || 'Future'})`}
+                              </span>
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -2520,15 +2555,29 @@ export default function BookingManager({
                             Edit
                           </button>
                         )}
-                        {canWriteBandsHere && canWrite && (
-                          <button
-                            type="button"
-                            onClick={() => handleDirectNfcWrite(booking)}
-                            className="h-8 px-3 rounded-[6px] bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                          >
-                            Write Band
-                          </button>
-                        )}
+                        {canWriteBandsHere && canWrite && (() => {
+                          const writeWindow = getBandWriteEligibility(booking.date);
+                          return (
+                            <button
+                              type="button"
+                              disabled={!writeWindow.allowed}
+                              title={writeWindow.reason || 'Write wristband'}
+                              onClick={() => handleDirectNfcWrite(booking)}
+                              className={`h-8 px-3 rounded-[6px] text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                                writeWindow.allowed
+                                  ? 'bg-[#0F766E] hover:bg-[#115E59] text-white cursor-pointer'
+                                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                              }`}
+                            >
+                              {!writeWindow.allowed && <Icons.Lock className="h-3.5 w-3.5" />}
+                              <span>
+                                {writeWindow.allowed
+                                  ? 'Write Band'
+                                  : `Locked (${writeWindow.writableFromYmd || 'Future'})`}
+                              </span>
+                            </button>
+                          );
+                        })()}
                         {canRedeemHere && canRedeem && (
                           <button
                             type="button"
@@ -2853,19 +2902,35 @@ export default function BookingManager({
                                   openMenuUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
                                 )}
                               >
-                                {canWriteBandsHere && canWrite && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenActionMenuId(null);
-                                      handleDirectNfcWrite(booking);
-                                    }}
-                                    className="w-full px-3 py-2 text-xs font-semibold text-[#0F766E] hover:bg-[#F0FDFA] flex items-center gap-2 cursor-pointer transition-colors"
-                                  >
-                                    <Icons.Radio className="h-3.5 w-3.5 shrink-0" />
-                                    <span>Write Band</span>
-                                  </button>
-                                )}
+                                {canWriteBandsHere && canWrite && (() => {
+                                  const writeWindow = getBandWriteEligibility(booking.date);
+                                  if (!writeWindow.allowed) {
+                                    return (
+                                      <button
+                                        type="button"
+                                        disabled
+                                        title={writeWindow.reason}
+                                        className="w-full px-3 py-2 text-xs font-semibold text-slate-400 flex items-center gap-2 cursor-not-allowed"
+                                      >
+                                        <Icons.Lock className="h-3.5 w-3.5 shrink-0" />
+                                        <span>Locked ({writeWindow.writableFromYmd})</span>
+                                      </button>
+                                    );
+                                  }
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenActionMenuId(null);
+                                        handleDirectNfcWrite(booking);
+                                      }}
+                                      className="w-full px-3 py-2 text-xs font-semibold text-[#0F766E] hover:bg-[#F0FDFA] flex items-center gap-2 cursor-pointer transition-colors"
+                                    >
+                                      <Icons.Radio className="h-3.5 w-3.5 shrink-0" />
+                                      <span>Write Band</span>
+                                    </button>
+                                  );
+                                })()}
 
                                 {!canWrite && !isCancelled && firstWrittenSlot && canRedeemHere && (
                                   <button
@@ -3432,7 +3497,7 @@ export default function BookingManager({
                   ? (bookingId) => {
                       const target = bookings.find((b) => b.id === bookingId) || readerModalState.booking;
                       setReaderModalState(null);
-                      setWriterModalBooking(target);
+                      handleDirectNfcWrite(target);
                     }
                   : undefined
               }
@@ -3573,20 +3638,37 @@ export default function BookingManager({
                 >
                   Close
                 </button>
-                {canWriteBandsHere && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = qrPassBooking;
-                      setQrPassBooking(null);
-                      setWriterModalBooking(target);
-                    }}
-                    className="flex-1 min-h-[46px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Icons.Radio className="h-4 w-4" />
-                    <span>Verify &amp; Pair Band</span>
-                  </button>
-                )}
+                {canWriteBandsHere && (() => {
+                  const writeWindow = getBandWriteEligibility(qrPassBooking.date);
+                  return (
+                    <button
+                      type="button"
+                      disabled={!writeWindow.allowed}
+                      title={writeWindow.reason || 'Verify & pair wristband'}
+                      onClick={() => {
+                        const target = qrPassBooking;
+                        setQrPassBooking(null);
+                        handleDirectNfcWrite(target);
+                      }}
+                      className={`flex-1 min-h-[46px] rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 ${
+                        writeWindow.allowed
+                          ? 'bg-[#0F766E] hover:bg-[#115E59] text-white cursor-pointer'
+                          : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                      }`}
+                    >
+                      {writeWindow.allowed ? (
+                        <Icons.Radio className="h-4 w-4" />
+                      ) : (
+                        <Icons.Lock className="h-4 w-4" />
+                      )}
+                      <span>
+                        {writeWindow.allowed
+                          ? 'Verify & Pair Band'
+                          : `Locked (${writeWindow.writableFromYmd || 'Future'})`}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
             </div>
           </div>
