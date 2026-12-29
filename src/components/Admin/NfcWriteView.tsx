@@ -58,6 +58,7 @@ import {
   toWebNdefWritePayload,
 } from '../../lib/nfcEngine';
 import {
+  addYmdDays,
   BandActionHistoryEntry,
   clearPendingSanitationBands,
   getBandDocId,
@@ -74,6 +75,7 @@ import {
   useLiveNfcCatalog,
   useRegisteredBandInventory,
 } from './nfcHubHelpers';
+import { getBaliTodayYmd } from '../../lib/pricingEngine';
 import { logSystemEvent } from '../../lib/systemLogger';
 import { canRegisterPhysicalBand, NormalizedRole } from '../../lib/rbac';
 import {
@@ -319,6 +321,51 @@ export default function NfcWriteView({
       notWritten,
       partial,
       written,
+    };
+  }, [activeBookingsWithSummary]);
+
+  const dayBandStats = useMemo(() => {
+    const todayYmd = getBaliTodayYmd();
+    const tomorrowYmd = addYmdDays(todayYmd, 1);
+
+    const summarize = (ymd: string) => {
+      let bookingsCount = 0;
+      let totalBands = 0;
+      let writtenBands = 0;
+      let unwrittenBands = 0;
+      for (const { booking, summary } of activeBookingsWithSummary) {
+        if ((booking.date || '').slice(0, 10) !== ymd) continue;
+        bookingsCount += 1;
+        const req = Math.max(0, summary.required || 0);
+        const wr = Math.min(req, Math.max(0, summary.written || 0));
+        totalBands += req;
+        writtenBands += wr;
+        unwrittenBands += Math.max(0, req - wr);
+      }
+      return {
+        ymd,
+        bookingsCount,
+        totalBands,
+        writtenBands,
+        unwrittenBands,
+        pct: totalBands > 0 ? Math.round((writtenBands / totalBands) * 100) : 0,
+      };
+    };
+
+    const formatShortDate = (ymd: string) => {
+      const [y, m, d] = ymd.split('-').map(Number);
+      if (!y || !m || !d) return ymd;
+      return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-GB', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        timeZone: 'UTC',
+      });
+    };
+
+    return {
+      today: { ...summarize(todayYmd), dateLabel: formatShortDate(todayYmd) },
+      tomorrow: { ...summarize(tomorrowYmd), dateLabel: formatShortDate(tomorrowYmd) },
     };
   }, [activeBookingsWithSummary]);
 
@@ -1903,7 +1950,125 @@ export default function NfcWriteView({
 
       {/* ==================== VIEW 1: WRITE BAND BOOKING TABLE ==================== */}
       {!selectedBooking ? (
-        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
+        <div className="space-y-3">
+          {/* Today & Tomorrow Two-Column Band Counters */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {[
+              {
+                key: 'today' as const,
+                title: "Today's Bands",
+                badge: 'Priority 1',
+                stats: dayBandStats.today,
+                isToday: true,
+              },
+              {
+                key: 'tomorrow' as const,
+                title: "Tomorrow's Bands",
+                badge: 'Priority 2',
+                stats: dayBandStats.tomorrow,
+                isToday: false,
+              },
+            ].map(({ key, title, badge, stats, isToday }) => {
+              const isActive = dayFilter === stats.ymd;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setDayFilter((prev) => (prev === stats.ymd ? 'all' : stats.ymd))}
+                  className={cn(
+                    'w-full text-left rounded-xl border bg-white p-5 transition-all cursor-pointer shadow-2xs',
+                    isActive
+                      ? 'border-[#0F766E] ring-2 ring-[#0F766E]/15'
+                      : isToday
+                        ? 'border-[#0F766E]/35 hover:border-[#0F766E]/70'
+                        : 'border-slate-200 hover:border-slate-300'
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'text-xs font-bold uppercase tracking-wider',
+                            isToday ? 'text-[#0F766E]' : 'text-slate-600'
+                          )}
+                        >
+                          {title}
+                        </span>
+                        <span className="text-[11px] font-medium text-slate-400">
+                          · {badge}
+                        </span>
+                      </div>
+                      <p className="text-xs font-medium text-slate-500 mt-0.5">
+                        {stats.dateLabel} · {stats.bookingsCount} booking{stats.bookingsCount === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    <span
+                      className={cn(
+                        'text-[11px] font-semibold whitespace-nowrap',
+                        isActive ? 'text-[#0F766E]' : 'text-slate-400'
+                      )}
+                    >
+                      {isActive ? 'Filtered · Clear' : 'Filter list'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4 mt-4 pt-4 border-t border-slate-100">
+                    <div>
+                      <p
+                        className={cn(
+                          'text-4xl sm:text-5xl font-bold leading-none tracking-tight tabular-nums',
+                          stats.unwrittenBands > 0
+                            ? isToday
+                              ? 'text-slate-950'
+                              : 'text-slate-800'
+                            : 'text-slate-300'
+                        )}
+                      >
+                        {stats.unwrittenBands}
+                      </p>
+                      <p className="text-xs font-semibold text-slate-600 mt-2">
+                        Unwritten
+                      </p>
+                    </div>
+                    <div className="pl-4 border-l border-slate-100">
+                      <p
+                        className={cn(
+                          'text-4xl sm:text-5xl font-bold leading-none tracking-tight tabular-nums',
+                          stats.writtenBands > 0 ? 'text-[#0F766E]' : 'text-slate-300'
+                        )}
+                      >
+                        {stats.writtenBands}
+                      </p>
+                      <p className="text-xs font-semibold text-slate-600 mt-2">
+                        Written
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 space-y-1.5">
+                    <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={cn(
+                          'h-full rounded-full transition-all duration-300',
+                          isToday ? 'bg-[#0F766E]' : 'bg-slate-600'
+                        )}
+                        style={{ width: `${stats.pct}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 tabular-nums">
+                      <span>
+                        {stats.writtenBands} of {stats.totalBands} band{stats.totalBands === 1 ? '' : 's'} ready
+                      </span>
+                      <span className="font-semibold text-slate-700">{stats.pct}%</span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <section className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
           {/* Header & Mass Write Action */}
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1992,11 +2157,15 @@ export default function NfcWriteView({
                   className="w-full bg-transparent text-xs font-semibold text-slate-800 outline-none cursor-pointer"
                 >
                   <option value="all">All Days</option>
-                  {availableDays.map((day) => (
-                    <option key={day} value={day}>
-                      {day}
-                    </option>
-                  ))}
+                  <option value={dayBandStats.today.ymd}>Today ({dayBandStats.today.ymd})</option>
+                  <option value={dayBandStats.tomorrow.ymd}>Tomorrow ({dayBandStats.tomorrow.ymd})</option>
+                  {availableDays
+                    .filter((day) => day !== dayBandStats.today.ymd && day !== dayBandStats.tomorrow.ymd)
+                    .map((day) => (
+                      <option key={day} value={day}>
+                        {day}
+                      </option>
+                    ))}
                 </select>
               </div>
 
@@ -2327,7 +2496,8 @@ export default function NfcWriteView({
               </div>
             </>
           )}
-        </section>
+          </section>
+        </div>
       ) : (
         /* ==================== VIEW 2: SIMPLE AUTO-ADVANCE WRISTBAND WRITER ==================== */
         <div className={cn('space-y-3', !focusedBookingOnly && 'max-w-2xl mx-auto')}>
