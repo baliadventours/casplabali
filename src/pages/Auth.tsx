@@ -53,30 +53,30 @@ interface AuthProps {
 
 const ADMIN_SLIDESHOW_IMAGES = [
   {
-    src: '/assets/aistudio/Gemini_Generated_Image_ce5adce62ba7ae5b_3bf3a968.jpeg',
+    src: '/images/brand/login-beach-club.jpeg',
     alt: 'Caspla Beach Club Pier and Fastboat Fleet',
   },
   {
-    src: '/assets/aistudio/Gemini_Generated_Image_9a367ee0d3ce7a94_91729eff.jpeg',
+    src: '/images/brand/login-fastboat.jpeg',
     alt: 'Caspla Bali Yellow Fastboat Crossing',
   },
   {
-    src: '/assets/aistudio/Gemini_Generated_Image_1b0611c5.jpeg',
+    src: '/images/brand/login-jetski.jpeg',
     alt: 'Caspla Bali Jet Ski Adventure',
   },
 ];
 
 const AGENT_SLIDESHOW_IMAGES = [
   {
-    src: '/assets/aistudio/Gemini_Generated_Image_9a367ee0d3ce7a94_91729eff.jpeg',
+    src: '/images/brand/login-fastboat.jpeg',
     alt: 'Caspla Bali Fastboat Partner Routes',
   },
   {
-    src: '/assets/aistudio/Gemini_Generated_Image_ce5adce62ba7ae5b_3bf3a968.jpeg',
+    src: '/images/brand/login-beach-club.jpeg',
     alt: 'Caspla Beach Club Partner Experiences',
   },
   {
-    src: '/assets/aistudio/Gemini_Generated_Image_1b0611c5.jpeg',
+    src: '/images/brand/login-jetski.jpeg',
     alt: 'Caspla Bali Jet Ski Experiences',
   },
 ];
