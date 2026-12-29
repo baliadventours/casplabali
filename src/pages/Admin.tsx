@@ -199,7 +199,17 @@ import InventoryManager from '../components/Admin/InventoryManager';
 import NfcWriteView from '../components/Admin/NfcWriteView';
 import NfcReadView from '../components/Admin/NfcReadView';
 import NfcBandInventoryView from '../components/Admin/NfcBandInventoryView';
-import { StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
+import { getBookingNfcSummary, StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
+import { getBaliTodayYmd } from '../lib/pricingEngine';
+import {
+  LiveAlertToast,
+  LiveBookingToastStack,
+  TicketingBandAlertBanner,
+  isAlertSoundMuted,
+  playNotificationChime,
+  setAlertSoundMuted,
+  useUnlockAudioOnFirstGesture,
+} from '../components/Admin/AdminLiveAlerts';
 import AdminSidebar from '../components/Admin/AdminSidebar';
 import {
   ALL_ASSIGNABLE_ROLES,
@@ -5943,8 +5953,27 @@ export default function Admin() {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isInstallable, setIsInstallable] = useState(false);
 
+  const [liveToasts, setLiveToasts] = useState<LiveAlertToast[]>([]);
+  const [alertSoundMuted, setAlertSoundMutedState] = useState<boolean>(() => isAlertSoundMuted());
+  const [dismissedBandAlertCount, setDismissedBandAlertCount] = useState<number | null>(null);
+  const knownBookingIdsRef = useRef<Set<string>>(new Set());
+  const knownInquiryIdsRef = useRef<Set<string>>(new Set());
+
   const isInitialBookingsLoaded = useRef(false);
   const isInitialInquiriesLoaded = useRef(false);
+
+  useUnlockAudioOnFirstGesture();
+
+  const handleToggleAlertSound = () => {
+    setAlertSoundMutedState((prev) => {
+      const next = !prev;
+      setAlertSoundMuted(next);
+      if (!next) {
+        playNotificationChime('booking', true);
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     const handleBeforeInstall = (e: Event) => {
@@ -5984,21 +6013,16 @@ export default function Admin() {
     }
   };
 
-  const triggerPWSNotification = (title: string, body: string, url: string = '/admin') => {
-    // 1. Play alert chime
-    try {
-      const audio = new Audio('https://assets.mixkit.co/active_storage/sfx/2869/2869-600.wav');
-      const playPromise = audio.play();
-      if (playPromise !== undefined) {
-        playPromise.catch((err) => {
-          console.warn("Audio chime autoplay postponed until click gesture:", err);
-        });
-      }
-    } catch (err) {
-      console.warn("Audio chime autoplay postponed until click gesture:", err);
-    }
+  const triggerPWSNotification = (
+    title: string,
+    body: string,
+    url: string = '/admin',
+    toastMeta?: Omit<LiveAlertToast, 'id' | 'createdAt' | 'title'>
+  ) => {
+    // 1. Play crisp local Web Audio chime (respects mute setting)
+    playNotificationChime(toastMeta?.kind === 'inquiry' ? 'inquiry' : 'booking');
 
-    // 2. Dispatch a system notification
+    // 2. Dispatch a system notification when permitted
     if ('Notification' in window && Notification.permission === 'granted') {
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.ready.then((reg) => {
@@ -6017,11 +6041,26 @@ export default function Admin() {
       }
     }
 
-    // 3. Keep in-app feed updated
+    // 3. Keep in-app bell feed updated
+    const now = Date.now();
     setInAppNotifications(prev => [
-      { id: Date.now(), title, body, url, read: false, createdAt: new Date() },
+      { id: now, title, body, url, read: false, createdAt: new Date(now) },
       ...prev
     ]);
+
+    // 4. Show visible live pop-up toast card
+    if (toastMeta) {
+      const toastId = `${toastMeta.kind}_${toastMeta.bookingId || now}_${Math.random().toString(36).slice(2, 6)}`;
+      setLiveToasts((prev) => [
+        {
+          id: toastId,
+          title,
+          createdAt: now,
+          ...toastMeta,
+        },
+        ...prev.slice(0, 4),
+      ]);
+    }
   };
 
   const [isUploading, setIsUploading] = useState(false);
@@ -6457,18 +6496,54 @@ export default function Admin() {
 
         if (isInitialBookingsLoaded.current) {
           snapshot.docChanges().forEach((change) => {
-            if (change.type === 'added') {
-              const booking = change.doc.data() as Booking;
+            if (change.type === 'added' && !knownBookingIdsRef.current.has(change.doc.id)) {
+              knownBookingIdsRef.current.add(change.doc.id);
+              const booking = { id: change.doc.id, ...(change.doc.data() as Omit<Booking, 'id'>) } as Booking;
+              if (booking.status === 'cancelled') return;
+
               const tourTitle = booking.tourTitle || "Selected Tour Activity";
-              const customerName = booking.customerData?.fullName || "A Customer";
+              const customerName = booking.customerData?.fullName || "Guest";
+              const paxCount =
+                Number(booking.participants?.adults || 0) +
+                Number(booking.participants?.children || 0);
+              const rawSource = String(booking.bookingSource || '');
+              const isAgentBooked = Boolean(
+                (booking.agentId || (booking.agentName && !booking.isWalkIn)) ||
+                  /agent/i.test(rawSource)
+              );
+              const isOtaBooked = /^ota/i.test(rawSource);
+              const isReservationBooked = Boolean(
+                (booking as any).bookedBy?.role &&
+                  ['reservation', 'admin', 'manager', 'boss', 'staff', 'counter'].includes(
+                    String((booking as any).bookedBy.role).toLowerCase()
+                  )
+              );
+              const sourceLabel = isAgentBooked
+                ? `Agent Booking${booking.agentName ? ` · ${booking.agentName}` : ''}`
+                : isOtaBooked
+                ? rawSource
+                : isReservationBooked || booking.isWalkIn
+                ? 'Reservation Booking'
+                : 'New Website Booking';
+
               triggerPWSNotification(
-                "New Booking Received!",
-                `${customerName} just booked "${tourTitle}". Click to view details.`,
-                '/admin'
+                "New Booking Created",
+                `${customerName} booked "${tourTitle}" (${booking.date || 'Date TBD'}).`,
+                '/admin',
+                {
+                  bookingId: booking.id,
+                  sourceLabel,
+                  guestName: customerName,
+                  tourTitle,
+                  date: booking.date,
+                  pax: paxCount,
+                  kind: 'booking',
+                }
               );
             }
           });
         } else {
+          snapshot.docs.forEach((d) => knownBookingIdsRef.current.add(d.id));
           isInitialBookingsLoaded.current = true;
         }
       }, (error) => {
@@ -6489,18 +6564,26 @@ export default function Admin() {
 
       if (isInitialInquiriesLoaded.current) {
         snapshot.docChanges().forEach((change) => {
-          if (change.type === 'added') {
+          if (change.type === 'added' && !knownInquiryIdsRef.current.has(change.doc.id)) {
+            knownInquiryIdsRef.current.add(change.doc.id);
             const inquiry = change.doc.data() as Inquiry;
             const tourTitle = inquiry.planTitle || inquiry.summary || "Selected Tour Package";
             const customerName = inquiry.userName || "Interested traveler";
             triggerPWSNotification(
-              "💬 New Trip Inquiry!",
-              `${customerName} registered interest for "${tourTitle}". Click to open inquiries.`,
-              '/admin'
+              "New Trip Inquiry",
+              `${customerName} registered interest for "${tourTitle}".`,
+              '/admin?menu=inquiries',
+              {
+                sourceLabel: 'Trip Inquiry',
+                guestName: customerName,
+                tourTitle,
+                kind: 'inquiry',
+              }
             );
           }
         });
       } else {
+        snapshot.docs.forEach((d) => knownInquiryIdsRef.current.add(d.id));
         isInitialInquiriesLoaded.current = true;
       }
     }, (error) => handleFirestoreError(error, OperationType.LIST, 'inquiries'));
@@ -6611,6 +6694,31 @@ export default function Admin() {
   const { isPluginEnabled, pluginSettings } = usePlugins();
   const canReadSystemLogs = isManagerOrBoss(currentUserProfile?.role, currentUserProfile?.email);
   const pendingDeleteRequests = usePendingDeleteRequests(canReadSystemLogs);
+
+  const ticketingBandStats = useMemo(() => {
+    const todayYmd = getBaliTodayYmd();
+    let todayBandsToWrite = 0;
+    let todayBookingsNeedingBands = 0;
+    let upcomingBandsPending = 0;
+
+    bookings.forEach((b) => {
+      if (b.status === 'cancelled' || b.status === 'no_show') return;
+      const bDate = String(b.date || '').slice(0, 10);
+      if (!bDate) return;
+      const summary = getBookingNfcSummary(b, wristbands);
+      const remaining = Math.max(0, summary.required - summary.written);
+      if (remaining <= 0) return;
+
+      if (bDate === todayYmd) {
+        todayBandsToWrite += remaining;
+        todayBookingsNeedingBands += 1;
+      } else if (bDate > todayYmd) {
+        upcomingBandsPending += remaining;
+      }
+    });
+
+    return { todayBandsToWrite, todayBookingsNeedingBands, upcomingBandsPending };
+  }, [bookings, wristbands]);
 
   const menuItems = useMemo(() => {
     const isAgent = effectiveRole === 'agent';
@@ -9665,7 +9773,20 @@ export default function Admin() {
                         <Icons.Bell className="h-4 w-4 text-slate-900" />
                         <h4 className="text-xs font-semibold text-slate-900 uppercase tracking-wider">Notifications</h4>
                       </div>
-                      <div className="flex gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleToggleAlertSound}
+                          title={alertSoundMuted ? 'Turn alert sound on' : 'Mute alert sound'}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-950 cursor-pointer"
+                        >
+                          {alertSoundMuted ? (
+                            <Icons.VolumeX className="h-3.5 w-3.5 text-slate-400" />
+                          ) : (
+                            <Icons.Volume2 className="h-3.5 w-3.5 text-[#0F766E]" />
+                          )}
+                          <span>{alertSoundMuted ? 'Muted' : 'Sound'}</span>
+                        </button>
                         {inAppNotifications.length > 0 && (
                           <button
                             onClick={() => setInAppNotifications((prev) => prev.map((n) => ({ ...n, read: true })))}
@@ -9757,6 +9878,21 @@ export default function Admin() {
         </header>
 
         <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
+          {effectiveRole === 'ticketing_staff' &&
+            ticketingBandStats.todayBandsToWrite > 0 &&
+            dismissedBandAlertCount !== ticketingBandStats.todayBandsToWrite && (
+              <TicketingBandAlertBanner
+                bandsToWriteToday={ticketingBandStats.todayBandsToWrite}
+                bookingsNeedingBandsToday={ticketingBandStats.todayBookingsNeedingBands}
+                upcomingBandsPending={ticketingBandStats.upcomingBandsPending}
+                onWriteNow={() => {
+                  setNfcTargetBookingId('');
+                  setNfcTargetSlotIndex(undefined);
+                  setActiveMenu('nfc-write');
+                }}
+                onDismiss={() => setDismissedBandAlertCount(ticketingBandStats.todayBandsToWrite)}
+              />
+            )}
           {/* Sleek Sub-Tab Navigation for Consolidated Menu Sections (Zero Duplicated Sidebar Menus) */}
           {(() => {
             const subTabGroups: Array<{
@@ -11945,6 +12081,30 @@ export default function Admin() {
           />
         );
       })()}
+      <LiveBookingToastStack
+        toasts={liveToasts}
+        soundMuted={alertSoundMuted}
+        onToggleSound={handleToggleAlertSound}
+        onDismiss={(id) => setLiveToasts((prev) => prev.filter((t) => t.id !== id))}
+        onOpen={(toast) => {
+          setLiveToasts((prev) => prev.filter((t) => t.id !== toast.id));
+          if (toast.kind === 'inquiry') {
+            setActiveMenu('inquiries');
+            return;
+          }
+          if (toast.bookingId) {
+            const matched = bookings.find((b) => b.id === toast.bookingId);
+            if (matched) {
+              setGlobalSelectedBooking(matched);
+              setOriginalBooking(matched);
+              setIsEditingTrip(false);
+              setIsBookingDetailOpen(true);
+              return;
+            }
+          }
+          setActiveMenu('bookings');
+        }}
+      />
     </div>
   );
 }
