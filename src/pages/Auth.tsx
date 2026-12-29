@@ -522,13 +522,15 @@ export default function Auth({ portal }: AuthProps) {
                   transition={{ duration: 0.16 }}
                 >
                   <div className="mb-6">
-                    {(mode === 'reset' || mode === 'forgot' || mode === 'signup') && (
+                    {(mode === 'reset' || mode === 'forgot' || mode === 'signup' || !isAgentPortal) && (
                       <h1 className="text-[25px] font-extrabold text-[#181816] mb-1 tracking-tight leading-tight">
                         {mode === 'reset'
                           ? 'Set a New Password'
                           : mode === 'forgot'
                           ? 'Reset Password'
-                          : 'Create Account'}
+                          : mode === 'signup'
+                          ? 'Create Account'
+                          : 'Log In'}
                       </h1>
                     )}
                     <p className="text-[#6E6C64] text-[13.5px] font-medium">
