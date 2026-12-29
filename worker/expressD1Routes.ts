@@ -29,8 +29,9 @@ const SESSION_COOKIE_NAME = 'caspla_session';
 const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 
 function isSecureRequest(req: Request): boolean {
-  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-  return req.secure || xfProto === 'https';
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const origin = String(req.headers.origin || '').trim().toLowerCase();
+  return req.secure || xfProto === 'https' || origin.startsWith('https://');
 }
 
 function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
@@ -67,14 +68,14 @@ function checkLocalRateLimit(key: string, maxRequests: number, windowMs: number)
 function setSessionCookie(res: Response, token: string, secure: boolean) {
   const encoded = encodeURIComponent(token);
   const cookie = secure
-    ? `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`
+    ? `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_MAX_AGE_SEC}`
     : `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`;
   res.setHeader('Set-Cookie', cookie);
 }
 
 function clearSessionCookie(res: Response, secure: boolean) {
   const cookie = secure
-    ? `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
+    ? `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
     : `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
   res.setHeader('Set-Cookie', cookie);
 }
