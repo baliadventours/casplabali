@@ -49,6 +49,7 @@ import { Booking, DeletePermissionRequest, Tour, UserProfile } from '../../types
 import { cn } from '../../lib/utils';
 import { NormalizedRole, requiresPhysicalScanToRedeem } from '../../lib/rbac';
 import { logSystemEvent } from '../../lib/systemLogger';
+import { getBaliTodayYmd } from '../../lib/pricingEngine';
 import {
   BandActionHistoryEntry,
   buildGuestWristbandSlots,
@@ -566,7 +567,7 @@ export default function RoleHomeWorkspaces({
   onNavigate,
   onOpenClassicSummary,
 }: RoleHomeWorkspacesProps) {
-  const todayYmd = toLocalYmd();
+  const todayYmd = getBaliTodayYmd();
   const [currency, setCurrency] = useState(getDefaultAccountingCurrency());
   const staffName =
     currentUserProfile?.displayName ||

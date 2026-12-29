@@ -41,7 +41,8 @@ import RfidBookingDetailModal from "./RfidBookingDetailModal";
 import RfidHardwareWriterModal from "./RfidHardwareWriterModal";
 import NfcWriteView from "./NfcWriteView";
 import NfcReadView from "./NfcReadView";
-import { buildGuestWristbandSlots, getBandWriteEligibility, getBookingNfcSummary, GuestWristbandSlot, StoredWristbandDoc } from "./nfcHubHelpers";
+import { addYmdDays, buildGuestWristbandSlots, getBandWriteEligibility, getBookingNfcSummary, GuestWristbandSlot, StoredWristbandDoc } from "./nfcHubHelpers";
+import { getBaliTodayYmd } from "../../lib/pricingEngine";
 import QRCode from "react-qr-code";
 import BandRefillModal from "./BandRefillModal";
 import BandReturnCleanModal from "./BandReturnCleanModal";
@@ -721,8 +722,8 @@ export default function BookingManager({
 
   // Booking Dashboard Summary Card Metrics (role-scoped active bookings across all dates/channels)
   const summaryCardStats = useMemo(() => {
-    const todayStr = format(new Date(), 'yyyy-MM-dd');
-    const tomorrowStr = format(addDays(new Date(), 1), 'yyyy-MM-dd');
+    const todayStr = getBaliTodayYmd();
+    const tomorrowStr = addYmdDays(todayStr, 1);
 
     const activeScoped = bookings.filter((b) => {
       if (b.status === 'cancelled') return false;
@@ -798,7 +799,7 @@ export default function BookingManager({
   ) => {
     setIsCommittingNfc(true);
     try {
-      const summary = getBookingNfcSummary(booking);
+      const summary = getBookingNfcSummary(booking, wristbands);
       const slot =
         slotOverride || summary.slots.find((s) => !s.written) || summary.slots[0];
       const res = await issueRfidAndSyncBookingToLedger(booking, {
@@ -883,7 +884,7 @@ export default function BookingManager({
       typeof window !== 'undefined' && 'NDEFReader' in window && window.isSecureContext;
     if (!hasWebNfc) return;
 
-    const summary = getBookingNfcSummary(booking);
+    const summary = getBookingNfcSummary(booking, wristbands);
     const slot = nfcBannerSlot || summary.slots.find((s) => !s.written) || summary.slots[0];
 
     try {

@@ -21,7 +21,7 @@ import {
 } from '../../lib/rbac';
 import NfcWriteView from './NfcWriteView';
 import NfcReadView from './NfcReadView';
-import { getBookingNfcSummary, StoredWristbandDoc, useLiveNfcCatalog } from './nfcHubHelpers';
+import { getBandWriteEligibility, getBookingNfcSummary, StoredWristbandDoc, useLiveNfcCatalog } from './nfcHubHelpers';
 import { ItemDomainIcon } from './CategoryModuleHub';
 import {
   buildBookingInvoiceSummary,
@@ -349,7 +349,9 @@ const BookingDetailModal = ({
   const customerId = booking.customerId || resolveCustomerIdFromBooking(booking);
   const nfcSummary = getBookingNfcSummary(booking, wristbands);
   const isCancelled = booking.status === 'cancelled';
-  const canWriteBooking = canWriteBands && !isCancelled && !nfcSummary.allWritten;
+  const writeWindow = getBandWriteEligibility(booking.date);
+  const canWriteBooking =
+    canWriteBands && !isCancelled && !nfcSummary.allWritten && writeWindow.allowed;
   const canRedeemBooking =
     canRedeemBands && !isCancelled && nfcSummary.slots.some((s) => s.written && !s.redeemed);
   const firstUnwrittenSlot = nfcSummary.slots.find((s) => !s.written) || nfcSummary.slots[0];
@@ -1438,9 +1440,19 @@ const BookingDetailModal = ({
                     </div>
                   )}
 
+                  {canWriteBands && !isCancelled && !nfcSummary.allWritten && !writeWindow.allowed && (
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center gap-2 text-xs text-slate-600">
+                      <LucideIcons.Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span>
+                        {writeWindow.reason || 'Only Today and Tomorrow bookings can be written today.'}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden tabular-nums">
                     {nfcSummary.slots.map((slot) => {
-                      const slotCanWrite = canWriteBands && !isCancelled && !slot.written;
+                      const slotCanWrite =
+                        canWriteBands && !isCancelled && !slot.written && writeWindow.allowed;
                       const slotCanRedeem =
                         canRedeemBands && !isCancelled && slot.written && !slot.redeemed;
                       return (
@@ -1995,7 +2007,7 @@ const BookingDetailModal = ({
           </motion.div>
 
           {/* Clean NFC Write Modal triggered directly from Booking Details */}
-          {canWriteBands && nfcWriteSlot !== null && (
+          {canWriteBands && writeWindow.allowed && nfcWriteSlot !== null && (
             <div
               className="fixed inset-0 z-[220] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
               onClick={() => setNfcWriteSlot(null)}

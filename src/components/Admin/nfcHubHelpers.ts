@@ -631,9 +631,9 @@ export function getBookingNfcSummary(
   return { required, written, redeemed, redeemedAnyCount, allWritten, allRedeemed, state, slots };
 }
 
-export function isBookingNfcWritten(booking: Booking): boolean {
-  const summary = getBookingNfcSummary(booking);
-  return summary.written > 0;
+export function isBookingNfcWritten(booking: Booking, wristbands?: StoredWristbandDoc[]): boolean {
+  const summary = getBookingNfcSummary(booking, wristbands);
+  return summary.state === 'complete';
 }
 
 export function playNfcBeep(kind: 'ok' | 'err' = 'ok', enabled = true) {

@@ -1880,6 +1880,43 @@ export async function d1UpsertDocument(
     );
   }
 
+  // Server-side Bali WITA Today/Tomorrow wristband write lock (blocks writing new bands for day after tomorrow+)
+  if (args.collection === 'rfid_wristbands' && !existingData) {
+    const incomingData = args.data || {};
+    const incomingStatus = String(incomingData.status || incomingData.wristbandStatus || '').toLowerCase();
+    const targetBookingId = String(incomingData.bookingId || incomingData.parentBookingId || '').trim();
+    const isNonWriteLifecycle =
+      incomingStatus === 'ready_unassigned' ||
+      incomingStatus === 'returned' ||
+      incomingStatus === 'pending_sanitation' ||
+      incomingStatus === 'damaged' ||
+      incomingStatus === 'lost';
+    if (targetBookingId && !isNonWriteLifecycle) {
+      const targetBooking = await rawGetDocument(db, 'bookings', targetBookingId);
+      const bookingDate = String(targetBooking?.date || '').trim().slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Makassar',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).formatToParts(new Date());
+        const todayYmd = `${parts.find((p) => p.type === 'year')?.value}-${parts.find((p) => p.type === 'month')?.value}-${parts.find((p) => p.type === 'day')?.value}`;
+        const [ty, tm, td] = todayYmd.split('-').map(Number);
+        const tomorrowYmd = new Date(Date.UTC(ty, tm - 1, td + 1)).toISOString().slice(0, 10);
+        if (bookingDate > tomorrowYmd) {
+          const [by, bm, bd] = bookingDate.split('-').map(Number);
+          const writableFromYmd = new Date(Date.UTC(by, bm - 1, bd - 1)).toISOString().slice(0, 10);
+          throw new D1AppError(
+            400,
+            'band-date-locked',
+            `Only Today (${todayYmd}) and Tomorrow (${tomorrowYmd}) can be written today. Available from ${writableFromYmd}.`
+          );
+        }
+      }
+    }
+  }
+
   let nextData: Record<string, any> =
     args.merge !== false && existingData
       ? { ...existingData, ...(args.data || {}) }
@@ -3198,26 +3235,50 @@ export async function d1CreatePublicBooking(
     null;
 
   let unitAdultPrice = toIntIdr(tour.regularPrice ?? tour.price ?? 0);
+  let unitChildPrice = toIntIdr(tour.childPrice ?? unitAdultPrice);
   let applicableTier: any = null;
   if (selectedPkg) {
-    const tiers: any[] = Array.isArray(selectedPkg.pricingTiers) ? selectedPkg.pricingTiers : [];
-    applicableTier =
-      tiers.find((t: any) => {
+    const tiers: any[] =
+      Array.isArray(selectedPkg.tiers) && selectedPkg.tiers.length > 0
+        ? selectedPkg.tiers
+        : Array.isArray(selectedPkg.pricingTiers)
+        ? selectedPkg.pricingTiers
+        : [];
+
+    const findTierForCount = (count: number) => {
+      if (tiers.length === 0) return null;
+      const match = tiers.find((t: any) => {
         const min = Number(t?.minParticipants ?? t?.minPax ?? 1);
         const max = Number(t?.maxParticipants ?? t?.maxPax ?? 999);
-        return totalPax >= min && totalPax <= max;
-      }) ||
-      tiers[0] ||
-      null;
-    if (applicableTier) {
-      unitAdultPrice = toIntIdr(applicableTier.adultPrice ?? applicableTier.price ?? unitAdultPrice);
-    } else if (selectedPkg.price) {
-      unitAdultPrice = toIntIdr(selectedPkg.price);
+        return count >= min && count <= max;
+      });
+      if (match) return match;
+      const firstMin = Number(tiers[0]?.minParticipants ?? tiers[0]?.minPax ?? 0);
+      return count < firstMin ? tiers[0] : tiers[tiers.length - 1];
+    };
+
+    const adultTier = findTierForCount(adults);
+    const childTier = children > 0 ? findTierForCount(children) : adultTier;
+    applicableTier = adultTier;
+
+    if (adultTier) {
+      unitAdultPrice = toIntIdr(adultTier.adultPrice ?? adultTier.price ?? unitAdultPrice);
+      const rawChildPrice =
+        childTier?.childPrice ??
+        adultTier.childPrice ??
+        childTier?.adultPrice ??
+        childTier?.price;
+      unitChildPrice = rawChildPrice !== undefined ? toIntIdr(rawChildPrice) : unitAdultPrice;
+    } else if (selectedPkg.flatAdultPrice || selectedPkg.price) {
+      unitAdultPrice = toIntIdr(selectedPkg.flatAdultPrice ?? selectedPkg.price);
+      unitChildPrice = toIntIdr(
+        selectedPkg.flatChildPrice ?? selectedPkg.childPrice ?? unitAdultPrice
+      );
     }
   }
 
-  // Canonical single-IDR base pricing per participant
-  const packageTotal = Math.round(unitAdultPrice * totalPax);
+  // Canonical single-IDR base pricing matching Checkout.tsx (separate adult & child rates)
+  const packageTotal = Math.round(unitAdultPrice * adults + unitChildPrice * children);
 
   // Authoritative transport lookup
   let selectedTransport: Record<string, any> | null = null;
@@ -3230,15 +3291,16 @@ export async function d1CreatePublicBooking(
       tDoc = await rawGetDocument(db, 'globalTransports', transportId);
     }
     if (tDoc) {
-      const tPrice = toIntIdr(tDoc.price ?? tDoc.priceIdr ?? 0);
-      const tType = String(tDoc.priceType || 'flat');
-      transportTotal = tType === 'per_person' ? tPrice * totalPax : tPrice;
+      const tType = String(tDoc.type || 'pickup');
+      const tPriceType = String(tDoc.priceType || 'flat');
+      const tPrice = tType === 'meet' ? 0 : toIntIdr(tDoc.price ?? tDoc.priceIdr ?? 0);
+      transportTotal = tType === 'meet' ? 0 : tPriceType === 'per_person' ? tPrice * totalPax : tPrice;
       selectedTransport = {
         id: String(tDoc.id || transportId),
         name: String(tDoc.name || '').slice(0, 120),
-        type: String(tDoc.type || 'pickup'),
+        type: tType,
         price: tPrice,
-        priceType: tType,
+        priceType: tPriceType,
         carType: String(tDoc.carType || '').slice(0, 80),
       };
     }
@@ -3272,43 +3334,11 @@ export async function d1CreatePublicBooking(
 
   const grossBeforeDiscount = packageTotal + transportTotal + addOnsTotal;
 
-  // Authoritative coupon lookup
+  // Authoritative agent discount vs coupon (matches Checkout.tsx: apply to packageTotal, do not stack)
+  let agentDiscount = 0;
   let appliedCouponCode = '';
   let couponDiscount = 0;
-  const rawCoupon = String(args.couponCode || '').trim().toUpperCase();
-  if (rawCoupon) {
-    const coupons = await rawListCollection(db, { collection: 'coupons', limit: 300 });
-    const match = coupons.find(
-      (c: any) =>
-        String(c?.code || '').trim().toUpperCase() === rawCoupon &&
-        c?.isActive !== false &&
-        String(c?.status || 'active').toLowerCase() !== 'inactive'
-    );
-    if (match) {
-      const expiresAt = match.expiryDate || match.expiresAt;
-      const notExpired = !expiresAt || new Date(String(expiresAt)).getTime() >= Date.now() - 86400000;
-      const minSpend = toIntIdr(match.minBookingValue || match.minSpend || match.minAmount || 0);
-      if (notExpired && grossBeforeDiscount >= minSpend) {
-        const dType = String(match.discountType || match.type || 'percentage').toLowerCase();
-        const dVal = Number(match.discountValue ?? match.value ?? match.discount ?? 0);
-        if (dVal > 0) {
-          let computed =
-            dType === 'fixed' || dType === 'amount'
-              ? Math.min(grossBeforeDiscount, Math.round(dVal))
-              : Math.min(grossBeforeDiscount, Math.round((grossBeforeDiscount * Math.min(dVal, 100)) / 100));
-          const maxCap = toIntIdr(match.maxDiscount ?? match.maxDiscountIDR ?? 0);
-          if (maxCap > 0) {
-            computed = Math.min(computed, maxCap);
-          }
-          couponDiscount = computed;
-          appliedCouponCode = rawCoupon;
-        }
-      }
-    }
-  }
 
-  // Authoritative agent discount (only for authenticated agent actors)
-  let agentDiscount = 0;
   if (isAgentActor(actor)) {
     const scope = await resolveAgentScope(db, actor);
     const agentDocs = await rawListCollection(db, { collection: 'agents', limit: 300 });
@@ -3323,7 +3353,39 @@ export async function d1CreatePublicBooking(
       Math.min(100, Number(matchedAgent?.commissionRatePct ?? matchedAgent?.discountRate ?? 0))
     );
     if (ratePct > 0) {
-      agentDiscount = Math.round(((grossBeforeDiscount - couponDiscount) * ratePct) / 100);
+      agentDiscount = Math.round((packageTotal * ratePct) / 100);
+    }
+  }
+
+  const rawCoupon = String(args.couponCode || '').trim().toUpperCase();
+  if (agentDiscount === 0 && rawCoupon) {
+    const coupons = await rawListCollection(db, { collection: 'coupons', limit: 300 });
+    const match = coupons.find(
+      (c: any) =>
+        String(c?.code || '').trim().toUpperCase() === rawCoupon &&
+        c?.isActive !== false &&
+        String(c?.status || 'active').toLowerCase() !== 'inactive'
+    );
+    if (match) {
+      const expiresAt = match.expiryDate || match.expiresAt;
+      const notExpired = !expiresAt || new Date(String(expiresAt)).getTime() >= Date.now() - 86400000;
+      const minSpend = toIntIdr(match.minBookingValue || match.minSpend || match.minAmount || 0);
+      if (notExpired && packageTotal >= minSpend) {
+        const dType = String(match.discountType || match.type || 'percentage').toLowerCase();
+        const dVal = Number(match.discountValue ?? match.value ?? match.discount ?? 0);
+        if (dVal > 0) {
+          let computed =
+            dType === 'fixed' || dType === 'amount'
+              ? Math.min(packageTotal, Math.round(dVal))
+              : Math.min(packageTotal, Math.round((packageTotal * Math.min(dVal, 100)) / 100));
+          const maxCap = toIntIdr(match.maxDiscount ?? match.maxDiscountIDR ?? 0);
+          if (maxCap > 0) {
+            computed = Math.min(computed, maxCap);
+          }
+          couponDiscount = computed;
+          appliedCouponCode = rawCoupon;
+        }
+      }
     }
   }
 
@@ -3421,7 +3483,7 @@ export async function d1CreatePublicBooking(
     serverPriced: true,
     pricingBreakdown: {
       adultRate: unitAdultPrice,
-      childRate: 0,
+      childRate: unitChildPrice,
       packageTotal,
       transportTotal,
       addOnsTotal,

@@ -15,6 +15,7 @@ import {
   computeCommissionAmountIDR,
   computeBlendedCommissionPct,
   findAgentProductContractStrict,
+  getBaliTodayYmd,
 } from '../src/lib/pricingEngine';
 import { validateDoubleEntryLines } from '../src/lib/erpBlueprintEngine';
 import {
@@ -376,7 +377,7 @@ describe('D1 engine security, RBAC, pricing & POS guarantees', () => {
       packages: [
         {
           name: 'Standard Return',
-          pricingTiers: [{ minParticipants: 1, maxParticipants: 10, price: 250000 }],
+          tiers: [{ minParticipants: 1, maxParticipants: 10, adultPrice: 250000, childPrice: 175000 }],
         },
       ],
     });
@@ -408,10 +409,11 @@ describe('D1 engine security, RBAC, pricing & POS guarantees', () => {
       ...({ totalPrice: 1, paymentStatus: 'paid', status: 'confirmed' } as any),
     });
 
-    // 2 * 250,000 + 150,000 + 2 * 50,000 = 750,000; 10% off = 75,000 => 675,000
-    expect(created.totalAmount).toBe(675000);
-    expect(created.netAmount).toBe(675000);
-    expect(created.booking.discountAmount).toBe(75000);
+    // Package = 2 * 250,000 = 500,000; 10% coupon off packageTotal = 50,000
+    // Transport = 150,000; Add-ons = 2 * 50,000 = 100,000 => 750,000 - 50,000 = 700,000
+    expect(created.totalAmount).toBe(700000);
+    expect(created.netAmount).toBe(700000);
+    expect(created.booking.discountAmount).toBe(50000);
     expect(created.booking.paymentStatus).toBe('pending');
     expect(created.booking.status).toBe('pending');
     expect(created.booking.serverPriced).toBe(true);
@@ -838,5 +840,117 @@ describe('D1 engine security, RBAC, pricing & POS guarantees', () => {
         verifiedCurrency: 'USD',
       })
     ).rejects.toMatchObject({ status: 400, code: 'unsupported-currency' });
+  });
+
+  it('syncs separate adult/child tier pricing, meet transport, and non-stacking agent discount with Checkout', async () => {
+    await rawUpsertDocument(db, 'tours', 'tour_tiers', {
+      title: 'Island Hop',
+      regularPrice: 999000,
+      packages: [
+        {
+          name: 'Family Pack',
+          tiers: [
+            { minParticipants: 1, maxParticipants: 1, adultPrice: 500000, childPrice: 300000 },
+            { minParticipants: 2, maxParticipants: 5, adultPrice: 400000, childPrice: 250000 },
+          ],
+        },
+      ],
+    });
+    await rawUpsertDocument(db, 'globalTransports', 'tr_meet', {
+      name: 'Meet at Harbor',
+      type: 'meet',
+      price: 200000,
+    });
+    await rawUpsertDocument(db, 'coupons', 'cpn_stack', {
+      code: 'STACK20',
+      isActive: true,
+      discountType: 'percentage',
+      discountValue: 20,
+    });
+    await rawUpsertDocument(db, 'agents', 'agent_sync_1', {
+      id: 'agent_sync_1',
+      email: 'partner@sync.test',
+      discountRate: 15,
+    });
+
+    const agentActor: D1ActorContext = {
+      authenticated: true,
+      uid: 'agent_sync_1',
+      email: 'partner@sync.test',
+      displayName: 'Sync Partner',
+      role: 'agent',
+      isStaff: false,
+      isManagerOrBoss: false,
+      isBoss: false,
+    };
+
+    // 2 adults -> adult tier 2-5 = 400k each (800k)
+    // 1 child  -> child tier 1-1 = 300k each (300k)
+    // packageTotal = 1,100,000; meet transport = 0
+    // Agent 15% applies to packageTotal = 165,000; coupon STACK20 must NOT stack
+    const res = await d1CreatePublicBooking(db, agentActor, {
+      tourId: 'tour_tiers',
+      packageName: 'Family Pack',
+      date: '2027-04-10',
+      adults: 2,
+      children: 1,
+      selectedTransportId: 'tr_meet',
+      couponCode: 'STACK20',
+      customerData: { fullName: 'Family Guest', email: 'family@example.com' },
+    });
+
+    expect(res.booking.pricingBreakdown.adultRate).toBe(400000);
+    expect(res.booking.pricingBreakdown.childRate).toBe(300000);
+    expect(res.booking.pricingBreakdown.packageTotal).toBe(1100000);
+    expect(res.booking.transportTotal).toBe(0);
+    expect(res.booking.agentDiscount).toBe(165000);
+    expect(res.booking.discountAmount).toBe(0);
+    expect(res.totalAmount).toBe(935000);
+  });
+
+  it('enforces Bali WITA Today/Tomorrow wristband write lock on the server', async () => {
+    const todayYmd = getBaliTodayYmd();
+    const [y, m, d] = todayYmd.split('-').map(Number);
+    const tomorrowYmd = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+    const dayAfterTomorrowYmd = new Date(Date.UTC(y, m - 1, d + 2)).toISOString().slice(0, 10);
+
+    await rawUpsertDocument(db, 'bookings', 'BK_BAND_TODAY', { id: 'BK_BAND_TODAY', date: todayYmd });
+    await rawUpsertDocument(db, 'bookings', 'BK_BAND_TMR', { id: 'BK_BAND_TMR', date: tomorrowYmd });
+    await rawUpsertDocument(db, 'bookings', 'BK_BAND_FUTURE', { id: 'BK_BAND_FUTURE', date: dayAfterTomorrowYmd });
+
+    // Today & Tomorrow writes allowed
+    await expect(
+      d1UpsertDocument(db, BOAT_STAFF_ACTOR, {
+        collection: 'rfid_wristbands',
+        docId: 'WB_TODAY_1',
+        data: { bookingId: 'BK_BAND_TODAY', status: 'issued', uid: '04AA11' },
+      })
+    ).resolves.toBeTruthy();
+
+    await expect(
+      d1UpsertDocument(db, BOAT_STAFF_ACTOR, {
+        collection: 'rfid_wristbands',
+        docId: 'WB_TMR_1',
+        data: { bookingId: 'BK_BAND_TMR', status: 'issued', uid: '04AA22' },
+      })
+    ).resolves.toBeTruthy();
+
+    // Day after tomorrow rejected server-side
+    await expect(
+      d1UpsertDocument(db, BOAT_STAFF_ACTOR, {
+        collection: 'rfid_wristbands',
+        docId: 'WB_FUTURE_1',
+        data: { bookingId: 'BK_BAND_FUTURE', status: 'issued', uid: '04AA33' },
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'band-date-locked' });
+
+    // Non-write lifecycle record (unassigned stock) still allowed
+    await expect(
+      d1UpsertDocument(db, BOAT_STAFF_ACTOR, {
+        collection: 'rfid_wristbands',
+        docId: 'WB_STOCK_1',
+        data: { bookingId: 'BK_BAND_FUTURE', status: 'ready_unassigned', uid: '04AA44' },
+      })
+    ).resolves.toBeTruthy();
   });
 });
