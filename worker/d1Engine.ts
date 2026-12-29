@@ -671,14 +671,6 @@ export async function d1AuthSignIn(
     .first();
 
   if (!account) {
-    const anyAccount = await db.prepare('SELECT uid FROM auth_accounts LIMIT 1').first();
-    if (!anyAccount) {
-      throw new D1AppError(
-        401,
-        'auth/setup-required',
-        'No accounts exist in the database yet. Click "Sign up" below to create your Super Admin account.'
-      );
-    }
     const migratedUser = await db
       .prepare('SELECT doc_id FROM documents WHERE collection = ? AND email = ? LIMIT 1')
       .bind('users', email)
