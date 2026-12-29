@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useLocation, Link } from 'react-router-dom';
 import { db } from '../lib/firebase';
 import { doc, getDoc } from 'firebase/firestore';
+import { d1Request, isD1BackendEnabled } from '../lib/d1Client';
 import { Booking } from '../types';
 import * as Icons from 'lucide-react';
 import { CheckCircle, Clock, XCircle } from 'lucide-react';
@@ -10,44 +11,71 @@ import { motion } from 'motion/react';
 import { useSettings } from '../lib/SettingsContext';
 import QRCode from 'react-qr-code';
 import { getWhatsAppLink, generateBookingMessage } from '../lib/whatsappService';
-import { collection, onSnapshot, query, where, limit } from 'firebase/firestore';
 import { parseMeetingPoint } from '../lib/utils';
 
 export default function BookingSuccess() {
   const { settings } = useSettings();
   const { id } = useParams<{ id: string }>();
+  const location = useLocation();
+  const stateEmail = String((location.state as any)?.customerEmail || '').trim().toLowerCase();
   const [booking, setBooking] = useState<Booking | null>(null);
   const [loading, setLoading] = useState(true);
   const [paymentSettings, setPaymentSettings] = useState<any>(null);
   const [tour, setTour] = useState<any>(null);
   const [commSettings, setCommSettings] = useState<any>(null);
+  const [lookupEmail, setLookupEmail] = useState(stateEmail);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
 
   useEffect(() => {
     // Public booking success view never reads privileged communicationSettings
     setCommSettings(null);
   }, []);
 
+  const lookupBookingByEmail = async (bookingId: string, email: string): Promise<Booking | null> => {
+    if (!isD1BackendEnabled() || !email.trim()) return null;
+    try {
+      const res = await d1Request<Booking | { booking?: Booking }>('/api/bookings/lookup', {
+        method: 'POST',
+        body: { id: bookingId, email: email.trim().toLowerCase() },
+      });
+      const resolved = (res as any)?.booking || res;
+      if (resolved && resolved.id) return resolved as Booking;
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
   useEffect(() => {
     async function fetchData() {
-      if (!id) return;
+      if (!id) {
+        setLoading(false);
+        return;
+      }
       try {
         const [bookingSnap, settingsSnap] = await Promise.all([
-          getDoc(doc(db, 'bookings', id)),
-          getDoc(doc(db, 'settings', 'payment'))
+          getDoc(doc(db, 'bookings', id)).catch(() => null),
+          getDoc(doc(db, 'settings', 'payment')).catch(() => null)
         ]);
 
-        if (bookingSnap.exists()) {
-          const bookingData = { id: bookingSnap.id, ...bookingSnap.data() } as Booking;
+        let bookingData: Booking | null = null;
+        if (bookingSnap && bookingSnap.exists()) {
+          bookingData = { id: bookingSnap.id, ...bookingSnap.data() } as Booking;
+        } else if (stateEmail) {
+          bookingData = await lookupBookingByEmail(id, stateEmail);
+        }
+
+        if (bookingData) {
           setBooking(bookingData);
-          
           if (bookingData.tourId) {
-            const tourSnap = await getDoc(doc(db, 'tours', bookingData.tourId));
-            if (tourSnap.exists()) {
+            const tourSnap = await getDoc(doc(db, 'tours', bookingData.tourId)).catch(() => null);
+            if (tourSnap && tourSnap.exists()) {
               setTour(tourSnap.data());
             }
           }
         }
-        if (settingsSnap.exists()) {
+        if (settingsSnap && settingsSnap.exists()) {
           setPaymentSettings(settingsSnap.data());
         }
       } catch (err) {
@@ -57,7 +85,28 @@ export default function BookingSuccess() {
       }
     }
     fetchData();
-  }, [id]);
+  }, [id, stateEmail]);
+
+  const handleLookupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id || !lookupEmail.trim()) return;
+    setLookupBusy(true);
+    setLookupError(null);
+    try {
+      const found = await lookupBookingByEmail(id, lookupEmail);
+      if (found) {
+        setBooking(found);
+        if (found.tourId) {
+          const tourSnap = await getDoc(doc(db, 'tours', found.tourId)).catch(() => null);
+          if (tourSnap && tourSnap.exists()) setTour(tourSnap.data());
+        }
+      } else {
+        setLookupError('We could not verify a booking matching that ID and email address.');
+      }
+    } finally {
+      setLookupBusy(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -69,10 +118,34 @@ export default function BookingSuccess() {
 
   if (!booking) {
     return (
-      <div className="container mx-auto px-4 py-20 text-center bg-white text-gray-900">
-        <h1 className="text-4xl font-black text-gray-900 uppercase">Booking Not Found</h1>
-        <p className="mt-4 text-gray-500 font-medium">We couldn't find the booking you were looking for.</p>
-        <Link to="/" className="mt-8 inline-block rounded-lg bg-primary px-8 py-3 font-semibold text-white uppercase tracking-wider text-xs transition-colors hover:bg-primary-hover">
+      <div className="container mx-auto max-w-lg px-4 py-20 text-center bg-white text-gray-900">
+        <h1 className="text-3xl font-bold text-slate-900">View Your Booking</h1>
+        <p className="mt-3 text-sm text-slate-500 font-medium">
+          Enter the email address used for booking <span className="font-mono font-bold text-slate-800">#{id}</span> to confirm your summary.
+        </p>
+        {isD1BackendEnabled() && id && (
+          <form onSubmit={handleLookupSubmit} className="mt-6 space-y-3 text-left">
+            <input
+              type="email"
+              required
+              value={lookupEmail}
+              onChange={(e) => setLookupEmail(e.target.value)}
+              placeholder="guest@example.com"
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-medium text-slate-900 focus:border-primary focus:bg-white focus:outline-none"
+            />
+            {lookupError && (
+              <p className="text-xs font-semibold text-red-600">{lookupError}</p>
+            )}
+            <button
+              type="submit"
+              disabled={lookupBusy}
+              className="w-full rounded-lg bg-primary px-6 py-3 text-xs font-semibold uppercase tracking-wider text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
+            >
+              {lookupBusy ? 'Checking...' : 'Verify & View Booking'}
+            </button>
+          </form>
+        )}
+        <Link to="/" className="mt-6 inline-block rounded-lg border border-slate-200 px-8 py-3 font-semibold text-slate-700 uppercase tracking-wider text-xs transition-colors hover:bg-slate-50">
           Return Home
         </Link>
       </div>

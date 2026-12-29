@@ -81,7 +81,8 @@ export const injectCustomScript = (htmlSnippet: string) => {
 
 // Low level runner to inject and configure GTAG tags
 export const setupGATags = (measurementId: string) => {
-  if (!measurementId) return;
+  const cleanId = String(measurementId || '').trim().toUpperCase();
+  if (!/^G-[A-Z0-9]{4,20}$/.test(cleanId)) return;
 
   try {
     const existingScriptId = 'ga-gtag-script';
@@ -91,10 +92,10 @@ export const setupGATags = (measurementId: string) => {
       script = document.createElement('script');
       script.id = existingScriptId;
       script.async = true;
-      script.src = `https://www.googletagmanager.com/gtag/js?id=${measurementId}`;
+      script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(cleanId)}`;
       document.head.appendChild(script);
     } else {
-      script.src = `https://www.googletagmanager.com/gtag/js?id=${measurementId}`;
+      script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(cleanId)}`;
     }
 
     // Initialize dataLayer

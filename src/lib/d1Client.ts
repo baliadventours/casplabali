@@ -15,10 +15,7 @@ export function setD1SessionToken(token: string | null) {
 }
 
 export function isD1BackendEnabled(): boolean {
-  const backend = ((import.meta.env.VITE_DB_BACKEND as string | undefined) || 'd1')
-    .trim()
-    .toLowerCase();
-  return backend !== 'firestore';
+  return true;
 }
 
 export class D1ClientError extends Error {

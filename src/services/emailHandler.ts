@@ -1,5 +1,4 @@
-import admin from "firebase-admin";
-import { getAdminApp, getAdminDb, safeVerifyIdToken, getDocViaRest } from "./firebaseAdmin.js";
+import { getBackendDb, getDocViaD1, verifySessionToken } from "./d1Backend.js";
 import { emailBaseTemplate, bookingDetailsSection, EMAIL_TEMPLATES } from "./emailTemplates.js";
 import { escapeHtml } from "../lib/security.js";
 
@@ -17,11 +16,16 @@ import { logEmailAttempt } from "./email/dbLogger.js";
 /**
  * Main orchestration function called by server API endpoints to securely send booking, admin, or supplier notifications.
  */
-export async function handleSendEmail(reqBody: any, authHeader?: string) {
+export async function handleSendEmail(
+  reqBody: any,
+  authHeader?: string,
+  options?: { trustedInternal?: boolean }
+) {
     let { to: requestedTo, subject: requestedSubject, html: requestedHtml, type, booking, extraInfo } = reqBody;
     let to = requestedTo;
     let subject = requestedSubject;
     let html = requestedHtml;
+    const isTrustedInternal = options?.trustedInternal === true;
 
     console.log(`[Email Handler] START: Processing ${type || 'custom email'} to: ${to}`);
     if (booking) {
@@ -29,10 +33,9 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
     }
 
     // --- 1. SECURITY CONTROL ---
-    getAdminApp(); // Ensure Firebase app is ready
-    const db = getAdminDb();
+    const db = getBackendDb();
 
-    // Authenticate client user
+    // Authenticate client user via D1 session token
     const idToken = (authHeader && authHeader.startsWith('Bearer ') && authHeader !== 'Bearer undefined') 
       ? authHeader.split('Bearer ')[1] 
       : null;
@@ -40,7 +43,7 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
 
     if (idToken && idToken !== 'null') {
       try {
-        decodedToken = await safeVerifyIdToken(idToken);
+        decodedToken = await verifySessionToken(idToken);
       } catch (e: any) {
         console.warn("[Email Handler] Auth token verification failed:", e.message || e);
       }
@@ -48,34 +51,31 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
 
     const rawAdminEmail = (process.env.ADMIN_EMAIL || 'baliadventours@gmail.com').trim().toLowerCase();
     const userEmail = (decodedToken?.email || '').trim().toLowerCase();
-    const emailVerified = decodedToken?.email_verified !== false;
+    const emailVerified = decodedToken?.email_verified === true;
     const isRoleAdmin = decodedToken?.role === 'admin' || decodedToken?.admin === true;
 
-    let isAdmin = Boolean(decodedToken && ((emailVerified && userEmail === rawAdminEmail) || isRoleAdmin));
+    let isAdmin = isTrustedInternal || Boolean(decodedToken && ((emailVerified && userEmail === rawAdminEmail) || isRoleAdmin));
     let isSupplier = false;
 
     // Fallback lookups in database
     if (decodedToken) {
       try {
         let userData: any = null;
-        try {
-          const userDoc = await db.collection('users').doc(decodedToken.uid).get();
-          if (userDoc.exists) {
-            userData = userDoc.data();
-          }
-        } catch (dbErr: any) {
-          console.warn("[Email Handler] Admin SDK Firestore user lookup failed, falling back to REST:", dbErr.message || dbErr);
-          userData = await getDocViaRest('users', decodedToken.uid, idToken || undefined);
+        const userDoc = await db.collection('users').doc(decodedToken.uid).get();
+        if (userDoc.exists) {
+          userData = userDoc.data();
+        }
+        if (!userData) {
+          userData = await getDocViaD1('users', decodedToken.uid);
         }
 
         if (userData) {
           if (!isAdmin && (userData.role === 'admin' || userData.role === 'boss' || userData.role === 'superadmin')) {
             isAdmin = true;
-            console.log(`[Email Handler] Verified admin role from Firestore for UID: ${decodedToken.uid}`);
           }
         }
       } catch (err: any) {
-        console.warn("[Email Handler] Firestore user role lookup skipped or failed:", err.message || err);
+        console.warn("[Email Handler] D1 user role lookup skipped or failed:", err.message || err);
       }
     }
 
@@ -197,11 +197,14 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
             supplierInfo = "";
 
             const showSupplierContact = (!type.startsWith('admin_') && !type.startsWith('supplier_')) || booking.status === 'confirmed' || booking.status === 'pending';
+            const safeSupName = escapeHtml(supplierName || 'Operator');
+            const safeSupPhone = escapeHtml(supplierPhone || 'N/A');
+            const safeSupEmailAttr = encodeURIComponent(String(supplierEmail || '').trim());
             supplierRow = `
               <tr>
                 <td style="padding: 12px 0; color: #64748b; border-bottom: 1px solid #f1f5f9;">Supplier</td>
                 <td align="right" style="padding: 12px 0; font-weight: 700; color: #0f172a; border-bottom: 1px solid #f1f5f9;">
-                  ${supplierName}${showSupplierContact && supplierPhone !== 'N/A' ? `<br/><span style="font-size: 11px; color: #64748b; font-weight: 500;">${supplierPhone}</span>` : ""}
+                  ${safeSupName}${showSupplierContact && supplierPhone !== 'N/A' ? `<br/><span style="font-size: 11px; color: #64748b; font-weight: 500;">${safeSupPhone}</span>` : ""}
                 </td>
               </tr>
             `;
@@ -214,7 +217,7 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
                   <p style="font-size: 13px; color: #475569; margin-bottom: 15px; font-weight: 500;">Direct contact for your tour operator:</p>
                   <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                     ${waLink ? `<a href="${waLink}" style="display: inline-block; background-color: #0f172a; color: white; padding: 10px 18px; border-radius: 2px; text-decoration: none; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">WhatsApp Contact</a>` : ''}
-                    <a href="mailto:${supplierEmail}" style="display: inline-block; border: 1px solid #0f172a; color: #0f172a; padding: 10px 18px; border-radius: 2px; text-decoration: none; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">Email Operator</a>
+                    <a href="mailto:${safeSupEmailAttr}" style="display: inline-block; border: 1px solid #0f172a; color: #0f172a; padding: 10px 18px; border-radius: 2px; text-decoration: none; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">Email Operator</a>
                   </div>
                 </div>
               `;
@@ -329,19 +332,19 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
             priceBreakdownHtml = `
               <tr>
                 <td colspan="2" style="padding: 0 0 10px; font-weight: 700; color: #1a1a1a; border-bottom: 1px solid #f1f5f9;">
-                  Package: ${booking.packageName}
+                  Package: ${escapeHtml(booking.packageName || '')}
                 </td>
               </tr>
               ${participants.adults > 0 ? `
               <tr>
-                <td style="padding: 10px 0; color: #666;">Adults x${participants.adults} @${formatCurrency(pricing.adultRate)}</td>
-                <td align="right" style="padding: 10px 0; font-weight: 700; color: #1a1a1a;">${formatCurrency(participants.adults * pricing.adultRate)}</td>
+                <td style="padding: 10px 0; color: #666;">Adults x${escapeHtml(String(participants.adults))} @${escapeHtml(formatCurrency(pricing.adultRate))}</td>
+                <td align="right" style="padding: 10px 0; font-weight: 700; color: #1a1a1a;">${escapeHtml(formatCurrency(participants.adults * pricing.adultRate))}</td>
               </tr>
               `: ""}
               ${participants.children > 0 ? `
               <tr>
-                <td style="padding: 10px 0; color: #666;">Children x${participants.children} @${formatCurrency(pricing.childRate)}</td>
-                <td align="right" style="padding: 10px 0; font-weight: 700; color: #1a1a1a;">${formatCurrency(participants.children * pricing.childRate)}</td>
+                <td style="padding: 10px 0; color: #666;">Children x${escapeHtml(String(participants.children))} @${escapeHtml(formatCurrency(pricing.childRate))}</td>
+                <td align="right" style="padding: 10px 0; font-weight: 700; color: #1a1a1a;">${escapeHtml(formatCurrency(participants.children * pricing.childRate))}</td>
               </tr>
               `: ""}
             `;
@@ -356,10 +359,10 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
                 priceBreakdownHtml += `
                   <tr>
                     <td style="padding: 5px 0 10px;">
-                      <div style="color: #666;">${addon.name} x${addon.quantity || 1}</div>
+                      <div style="color: #666;">${escapeHtml(addon.name || '')} x${escapeHtml(String(addon.quantity || 1))}</div>
                     </td>
                     <td align="right" style="padding: 5px 0 10px; font-weight: 700; color: #1a1a1a;">
-                      ${formatCurrency(addon.price * (addon.quantity || 1))}
+                      ${escapeHtml(formatCurrency(addon.price * (addon.quantity || 1)))}
                     </td>
                   </tr>
                 `;
@@ -371,10 +374,10 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
                 <tr style="border-top: 1px solid #f1f5f9;">
                   <td style="padding: 10px 0;">
                     <div style="font-weight: 700; color: #ef4444;">Discount</div>
-                    <div style="font-size: 11px; color: #ef4444;">${booking.couponCode || 'Promo Code'}</div>
+                    <div style="font-size: 11px; color: #ef4444;">${escapeHtml(booking.couponCode || 'Promo Code')}</div>
                   </td>
                   <td align="right" style="padding: 10px 0; font-weight: 700; color: #ef4444;">
-                    -${formatCurrency(booking.discountAmount)}
+                    -${escapeHtml(formatCurrency(booking.discountAmount))}
                   </td>
                 </tr>
               `;
@@ -588,7 +591,7 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
               subtitle = 'A tour guide has been assigned.';
             } else if (type === 'admin_new_booking') {
               title = 'New Booking Alert';
-              subtitle = `New booking from ${booking?.customerData?.fullName || 'Guest'}`;
+              subtitle = `New booking from ${escapeHtml(booking?.customerData?.fullName || 'Guest')}`;
             } else if (type === 'supplier_new_booking') {
               title = 'New Tour Booking';
               subtitle = `New booking from platform`;
@@ -647,10 +650,13 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
         }
       }
 
-      // Sanitize recipient list
-      const recipientsArray = typeof to === 'string'
-        ? to.split(',').map(e => e.trim()).filter(Boolean)
-        : Array.isArray(to) ? to.map((e: any) => e?.toString()?.trim()).filter(Boolean) : [];
+      // Sanitize recipient list and strip CRLF header injection characters
+      const stripCrlf = (val: string) => String(val || '').replace(/[\r\n]+/g, ' ').trim();
+      const recipientsArray = (typeof to === 'string'
+        ? to.split(',').map(e => stripCrlf(e)).filter(Boolean)
+        : Array.isArray(to) ? to.map((e: any) => stripCrlf(e?.toString() || '')).filter(Boolean) : [])
+        .filter((e) => !/[<>]/.test(e) && e.includes('@'));
+      subject = stripCrlf(subject || '');
 
       if (recipientsArray.length === 0) {
          console.warn(`[Email Handler] FAILED: No valid recipients found for ${type || 'custom email'}`);

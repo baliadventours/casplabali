@@ -706,9 +706,12 @@ export async function executeAtomicNfcTap(
       } else if (req.tapMode === 'TOPUP_POINT') {
         const addCoins = Math.round(totalChargedIDR / coinValueIDR);
         const nextCoins = currentCoins + addCoins;
+        const nextIDR = nextCoins * coinValueIDR;
         tx.update(bandRef, {
           coinBalance: nextCoins,
           pointsBalance: nextCoins,
+          walletBalance: nextIDR,
+          balance: nextIDR,
           lastActionAt: new Date().toISOString(),
         });
       } else if (req.tapMode === 'REFUND_POINT') {
@@ -718,9 +721,12 @@ export async function executeAtomicNfcTap(
         }
         const refundCoins = Math.round(totalChargedIDR / coinValueIDR);
         const nextCoins = Math.max(0, currentCoins - refundCoins);
+        const nextIDR = nextCoins * coinValueIDR;
         tx.update(bandRef, {
           coinBalance: nextCoins,
           pointsBalance: nextCoins,
+          walletBalance: nextIDR,
+          balance: nextIDR,
           lastActionAt: new Date().toISOString(),
         });
       }

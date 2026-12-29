@@ -1,15 +1,11 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { getAdminDb, getDocViaRest, resolveGeminiApiKey } from "./firebaseAdmin.js";
+import { getBackendDb, getDocViaD1, resolveGeminiApiKey } from "./d1Backend.js";
 
 let genAI: any = null;
 let lastKey = "";
-let db: any = null;
 
 function getChatbotDb() {
-  if (!db) {
-    db = getAdminDb();
-  }
-  return db;
+  return getBackendDb();
 }
 
 // Tool Definitions for Google SDK
@@ -182,7 +178,7 @@ export async function handleChatbotRequest(messages: any[], origin: string) {
 
   let whatsappLink = 'https://wa.me/6281246502939'; // fallback
   try {
-    const s = await getDocViaRest('communicationSettings', 'global');
+    const s = await getDocViaD1('communicationSettings', 'global');
     if (s) {
       const num = (s.whatsappNumber || s.supportPhone || '6281246502939').replace(/\D/g, '');
       whatsappLink = `https://wa.me/${num}`;
@@ -216,9 +212,20 @@ CONVENTIONS:
 
   const ai = genAI; // alias for clarity with skill docs
   
+  const normalizePartText = (parts: any): string => {
+    if (typeof parts === 'string') return parts.slice(0, 4000);
+    if (Array.isArray(parts)) {
+      return parts
+        .map((p) => (typeof p === 'string' ? p : p && typeof p.text === 'string' ? p.text : ''))
+        .join(' ')
+        .slice(0, 4000);
+    }
+    return '';
+  };
+
   const history = messages.slice(0, -1).map((m: any) => ({
-    role: m.role,
-    parts: [{ text: m.parts }]
+    role: m.role === 'assistant' || m.role === 'model' ? 'model' : 'user',
+    parts: [{ text: normalizePartText(m.parts ?? m.content ?? m.text) }]
   }));
 
   const chat = ai.chats.create({
@@ -231,26 +238,37 @@ CONVENTIONS:
   });
 
   const lastMessage = messages[messages.length - 1];
-  let result = await chat.sendMessage({ message: lastMessage.parts });
+  let result = await chat.sendMessage({ message: normalizePartText(lastMessage.parts ?? lastMessage.content ?? lastMessage.text) });
   
-  const handleFunctionCalls = async (response: any): Promise<any> => {
+  const MAX_TOOL_CALL_DEPTH = 4;
+  const handleFunctionCalls = async (response: any, depth = 0): Promise<any> => {
     const functionCalls = response.functionCalls;
     const toolImplementations = getToolImplementations();
 
-    if (functionCalls && functionCalls.length > 0) {
+    if (depth < MAX_TOOL_CALL_DEPTH && functionCalls && functionCalls.length > 0) {
       const functionResponses = await Promise.all(
-        functionCalls.map(async (call: any) => {
+        functionCalls.slice(0, 5).map(async (call: any) => {
           const name = call.name as keyof typeof toolImplementations;
-          const args = call.args;
+          const impl = Object.prototype.hasOwnProperty.call(toolImplementations, name)
+            ? toolImplementations[name]
+            : null;
+          if (!impl) {
+            return {
+              functionResponse: {
+                name,
+                response: { error: "Unknown tool." }
+              }
+            };
+          }
           try {
-            const toolResult = await toolImplementations[name](args as any);
+            const toolResult = await impl(call.args as any);
             return {
               functionResponse: {
                 name,
                 response: { result: toolResult }
               }
             };
-          } catch (error) {
+          } catch {
             return {
               functionResponse: {
                 name,
@@ -262,11 +280,11 @@ CONVENTIONS:
       );
       
       const nextResult = await chat.sendMessage({ message: functionResponses });
-      return handleFunctionCalls(nextResult);
+      return handleFunctionCalls(nextResult, depth + 1);
     }
     return response;
   };
 
-  const finalResponse = await handleFunctionCalls(result);
+  const finalResponse = await handleFunctionCalls(result, 0);
   return { text: finalResponse.text || "I'm sorry, I couldn't quite get that." };
 }

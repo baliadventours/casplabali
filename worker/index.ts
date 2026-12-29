@@ -227,7 +227,12 @@ function parseCookieValue(cookieHeader: string | null, name: string): string | n
     const key = part.slice(0, eqIdx).trim();
     if (key === name) {
       const val = part.slice(eqIdx + 1).trim();
-      return val ? decodeURIComponent(val) : null;
+      if (!val) return null;
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -482,7 +487,7 @@ async function resolveCommSettings(env: Env): Promise<Record<string, any>> {
     whapiToken: settings.whapiToken || env.WHAPI_TOKEN || '',
     wabaAccessToken: settings.wabaAccessToken || env.WABA_ACCESS_TOKEN || '',
     wabaPhoneNumberId: settings.wabaPhoneNumberId || env.WABA_PHONE_NUMBER_ID || '',
-    wabaVerifyToken: settings.wabaVerifyToken || env.WABA_VERIFY_TOKEN || 'baliadventours',
+    wabaVerifyToken: settings.wabaVerifyToken || env.WABA_VERIFY_TOKEN || '',
     whatsappTemplates: settings.whatsappTemplates || {},
     adminNotificationPhone: settings.adminNotificationPhone || '',
   };
@@ -1255,117 +1260,11 @@ export default {
       }
 
       if (pathname === '/api/payments/paypal/verify' && request.method === 'POST') {
-        if (!checkRateLimit(`pay:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
-          return json({ error: 'Too many payment verification attempts.' }, 429, cors);
-        }
-        const db = requireD1(env);
-        const { actor } = await resolveCaller(request, url, env);
-        const body = (await request.json().catch(() => ({}))) as {
-          bookingId?: string;
-          orderId?: string;
-        };
-        const bookingId = String(body.bookingId || '').trim();
-        const orderId = String(body.orderId || '').trim();
-        if (!bookingId || !orderId || !/^[A-Za-z0-9_-]{4,80}$/.test(orderId)) {
-          return json({ error: 'Valid bookingId and PayPal orderId are required.' }, 400, cors);
-        }
-
-        const paySettings = (await rawGetDocument(db as any, 'settings', 'payment')) || {};
-        const mode = String(env.PAYPAL_MODE || paySettings.paypalMode || 'sandbox').toLowerCase();
-        const isLive = mode === 'live';
-        const clientId = String(
-          isLive
-            ? env.PAYPAL_CLIENT_ID || paySettings.paypalClientId || ''
-            : env.PAYPAL_SANDBOX_CLIENT_ID || paySettings.paypalSandboxClientId || env.PAYPAL_CLIENT_ID || paySettings.paypalClientId || ''
-        ).trim();
-        const clientSecret = String(
-          isLive
-            ? env.PAYPAL_CLIENT_SECRET || paySettings.paypalSecret || ''
-            : env.PAYPAL_SANDBOX_SECRET || paySettings.paypalSandboxSecret || env.PAYPAL_CLIENT_SECRET || paySettings.paypalSecret || ''
-        ).trim();
-
-        if (!clientId || !clientSecret) {
-          logSecurityEvent('paypal_secret_missing', { bookingId });
-          return json(
-            { error: 'PayPal server verification is not configured. Booking remains pending manual verification.' },
-            503,
-            cors
-          );
-        }
-
-        const ppBase = isLive ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
-        const tokenRes = await fetch(`${ppBase}/v1/oauth2/token`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}`,
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: 'grant_type=client_credentials',
-        });
-        if (!tokenRes.ok) {
-          logSecurityEvent('paypal_oauth_failed', { bookingId, status: tokenRes.status });
-          return json({ error: 'Could not authenticate with PayPal verification API.' }, 502, cors);
-        }
-        const tokenData = (await tokenRes.json()) as { access_token?: string };
-        const accessToken = tokenData.access_token;
-        if (!accessToken) {
-          return json({ error: 'Invalid PayPal token response.' }, 502, cors);
-        }
-
-        const orderRes = await fetch(`${ppBase}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
-        if (!orderRes.ok) {
-          logSecurityEvent('paypal_order_lookup_failed', { bookingId, orderId, status: orderRes.status });
-          return json({ error: 'PayPal order verification failed.' }, 400, cors);
-        }
-        const order = (await orderRes.json()) as any;
-        if (String(order?.status || '').toUpperCase() !== 'COMPLETED') {
-          return json(
-            { error: `PayPal order status is ${String(order?.status || 'UNKNOWN')}, not COMPLETED.` },
-            400,
-            cors
-          );
-        }
-
-        const purchaseUnit = Array.isArray(order?.purchase_units) ? order.purchase_units[0] : null;
-        const expectedMerchantId = String(paySettings.paypalMerchantId || '').trim();
-        const actualMerchantId = String(purchaseUnit?.payee?.merchant_id || '').trim();
-        if (expectedMerchantId && actualMerchantId && expectedMerchantId !== actualMerchantId) {
-          logSecurityEvent('paypal_payee_mismatch', { bookingId, orderId });
-          return json({ error: 'PayPal payee does not match merchant account.' }, 400, cors);
-        }
-
-        const verifiedAmount = Number(purchaseUnit?.amount?.value ?? 0);
-        const verifiedCurrency = String(purchaseUnit?.amount?.currency_code || '');
-        const customId = purchaseUnit?.custom_id ? String(purchaseUnit.custom_id).trim() : undefined;
-        if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
-          return json({ error: 'Verified PayPal payment amount is invalid.' }, 400, cors);
-        }
-
-        const updatedBooking = await d1MarkBookingPaidFromVerifiedPayment(db as any, bookingId, {
-          paymentId: orderId,
-          paymentMethod: 'paypal',
-          verifiedAmount,
-          verifiedCurrency,
-          customId,
-        });
-        const isOwnerOrStaff =
-          actor.isStaff ||
-          (actor.authenticated && actor.uid && updatedBooking.userId && actor.uid === updatedBooking.userId);
-        if (!isOwnerOrStaff) {
-          return json(
-            {
-              verified: true,
-              bookingId: updatedBooking.id,
-              status: updatedBooking.status,
-              paymentStatus: updatedBooking.paymentStatus,
-            },
-            200,
-            cors
-          );
-        }
-        return json({ verified: true, booking: updatedBooking }, 200, cors);
+        return json(
+          { error: 'PayPal payment gateway is retired. Please settle bookings via bank transfer, pay on arrival, or agent invoice.' },
+          410,
+          cors
+        );
       }
 
       if (pathname === '/api/d1/reserve-inventory' && request.method === 'POST') {
@@ -1512,7 +1411,12 @@ export default {
       if (pathname.startsWith('/api/uploads/') && request.method === 'GET') {
         const db = requireD1(env);
         await ensureD1Schema(db as any);
-        const docId = decodeURIComponent(pathname.slice('/api/uploads/'.length));
+        let docId = '';
+        try {
+          docId = decodeURIComponent(pathname.slice('/api/uploads/'.length));
+        } catch {
+          return new Response('Invalid file identifier', { status: 400 });
+        }
         const row: any = await db
           .prepare('SELECT mimetype, r2_key, blob_data FROM uploads WHERE doc_id = ? LIMIT 1')
           .bind(docId)
@@ -1682,7 +1586,11 @@ export default {
           }
           recipients = [caller.email];
           finalSubject = String(subject || 'Your Caspla Bali Trip Plan').slice(0, 160);
-          finalHtml = `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0F172A"><h2>Your Bali Trip Plan</h2><p>${escapeHtml(String(finalSubject))}</p></div>`;
+          const safePlanNote =
+            typeof body?.extraInfo === 'string' && body.extraInfo.trim()
+              ? `<p style="white-space:pre-line;line-height:1.6">${escapeHtml(body.extraInfo.slice(0, 12000))}</p>`
+              : '';
+          finalHtml = `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0F172A"><h2>Your Bali Trip Plan</h2><p>${escapeHtml(String(finalSubject))}</p>${safePlanNote}</div>`;
         } else {
           const bookingId = String(booking?.id || '').trim();
           const persistedBooking = bookingId
@@ -1691,7 +1599,11 @@ export default {
           if (!persistedBooking) {
             return json({ error: 'Unauthorized: Valid booking reference required.' }, 403, cors);
           }
-          if (caller.authenticated && persistedBooking.userId && persistedBooking.userId !== caller.uid && persistedBooking.userId !== 'anonymous') {
+          if (
+            persistedBooking.userId &&
+            persistedBooking.userId !== 'anonymous' &&
+            (!caller.authenticated || persistedBooking.userId !== caller.uid)
+          ) {
             return json({ error: 'Forbidden: You do not own this booking.' }, 403, cors);
           }
           const guestTypes = new Set([
@@ -2138,10 +2050,9 @@ export default {
             return json({ error: 'Forbidden: Valid booking reference required.' }, 403, cors);
           }
           if (
-            caller.authenticated &&
             persistedBooking.userId &&
             persistedBooking.userId !== 'anonymous' &&
-            persistedBooking.userId !== caller.uid
+            (!caller.authenticated || persistedBooking.userId !== caller.uid)
           ) {
             return json({ error: 'Forbidden: You do not own this booking.' }, 403, cors);
           }
@@ -2192,7 +2103,15 @@ export default {
             headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           });
         }
-        if (mode === 'subscribe' && token && token === expected) {
+        const tokenMatches = (() => {
+          if (!token || token.length !== expected.length) return false;
+          let diff = 0;
+          for (let i = 0; i < token.length; i++) {
+            diff |= token.charCodeAt(i) ^ expected.charCodeAt(i);
+          }
+          return diff === 0;
+        })();
+        if (mode === 'subscribe' && tokenMatches) {
           return new Response(challenge || '', {
             status: 200,
             headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -2407,7 +2326,6 @@ export default {
         const html = await assetResponse.text();
         const runtimePayload = JSON.stringify({
           database: 'd1',
-          adminEmail: env.ADMIN_EMAIL || '',
         }).replace(/</g, '\\u003c');
         const injectedHtml = html.replace(
           '</head>',
@@ -2435,7 +2353,7 @@ export default {
         return json({ error: error.message, code: error.code }, error.status, cors);
       }
       console.error('[Cloudflare Worker D1 Error]:', error?.message || error);
-      return json({ error: error?.message || 'Internal Worker Error' }, 500, cors);
+      return json({ error: 'Internal Worker Error' }, 500, cors);
     }
   },
 };

@@ -97,8 +97,8 @@ export default function GeneralSettings() {
     language: 'en',
     companyLegalName: 'PT Caspla Bali Group',
     taxId: '',
-    defaultPaymentMethod: 'paypal',
-    enabledPaymentMethods: ['paypal', 'stripe', 'bank_transfer', 'cash_on_arrival'],
+    defaultPaymentMethod: 'bank_transfer',
+    enabledPaymentMethods: ['bank_transfer', 'agent_invoice', 'cash_on_arrival'],
     otaChannels: DEFAULT_OTA_CHANNELS,
   };
 
@@ -625,12 +625,12 @@ export default function GeneralSettings() {
                 Default Checkout Payment Method
               </label>
               <select
-                value={settings?.defaultPaymentMethod || 'paypal'}
+                value={settings?.defaultPaymentMethod || 'bank_transfer'}
                 onChange={(e) => setSettings(s => s ? {...s, defaultPaymentMethod: e.target.value} : null)}
                 className="w-full bg-gray-50 border-none rounded-[12px] px-4 py-3 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-primary"
               >
-                <option value="paypal">PayPal / Credit & Debit Card</option>
                 <option value="bank_transfer">Direct Bank Transfer (BCA / Mandiri / Wise)</option>
+                <option value="agent_invoice">Agent Invoice / Partner Credit</option>
                 <option value="qris">QRIS / Indonesian E-Wallet</option>
                 <option value="cash_on_arrival">Pay on Arrival / POS Counter</option>
               </select>

@@ -1,36 +1,10 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-function loadPublicFirebaseWebConfig(): Record<string, string> {
-  try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-      return {
-        apiKey: String(parsed.apiKey || ''),
-        authDomain: String(parsed.authDomain || ''),
-        projectId: String(parsed.projectId || ''),
-        storageBucket: String(parsed.storageBucket || ''),
-        messagingSenderId: String(parsed.messagingSenderId || ''),
-        appId: String(parsed.appId || ''),
-        firestoreDatabaseId: String(parsed.firestoreDatabaseId || ''),
-      };
-    }
-  } catch {
-    // ignore missing config when env vars are provided
-  }
-  return {};
-}
-
-export default defineConfig(({ mode }) => {
-  const publicFirebaseWebConfig = loadPublicFirebaseWebConfig();
-  const env = loadEnv(mode, __dirname, '');
-  const dbBackend = (process.env.VITE_DB_BACKEND || env.VITE_DB_BACKEND || 'd1').trim().toLowerCase();
-  const useD1Db = dbBackend !== 'firestore';
+export default defineConfig(() => {
   return {
     plugins: [
       react(),
@@ -198,18 +172,11 @@ export default defineConfig(({ mode }) => {
     build: {
       sourcemap: false,
     },
-    define: {
-      __FIREBASE_WEB_CONFIG__: JSON.stringify(publicFirebaseWebConfig),
-    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
-        ...(useD1Db
-          ? {
-              'firebase/firestore': path.resolve(__dirname, 'src/lib/firestoreD1Adapter.ts'),
-              'firebase/auth': path.resolve(__dirname, 'src/lib/d1AuthAdapter.ts'),
-            }
-          : {}),
+        'firebase/firestore': path.resolve(__dirname, 'src/lib/firestoreD1Adapter.ts'),
+        'firebase/auth': path.resolve(__dirname, 'src/lib/d1AuthAdapter.ts'),
       },
     },
     server: {

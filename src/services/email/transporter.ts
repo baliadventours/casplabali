@@ -154,6 +154,7 @@ export async function sendEmailViaProvider(config: EmailConfig, payload: SendMai
         host: 'smtp.gmail.com',
         port: 587,
         secure: false, // Use STARTTLS
+        requireTLS: true,
         auth: {
           user: config.gmailUser,
           pass: config.gmailAppPassword,
@@ -187,6 +188,7 @@ export async function sendEmailViaProvider(config: EmailConfig, payload: SendMai
         host: 'smtp.enginemailer.com',
         port: 2525,
         secure: false,
+        requireTLS: true,
         auth: {
           user: config.senderEmail,
           pass: config.emailApiKey,
@@ -238,6 +240,7 @@ export async function sendEmailViaProvider(config: EmailConfig, payload: SendMai
         host: 'smtp.enginemailer.com',
         port: 2525,
         secure: false,
+        requireTLS: true,
         auth: {
           user: config.senderEmail,
           pass: config.emailApiKey,

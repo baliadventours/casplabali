@@ -247,6 +247,7 @@ export async function signOut(_auth?: any): Promise<void> {
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
         window.localStorage.removeItem('caspla_offline_wristbands_v1');
+        window.localStorage.removeItem('caspla_offline_ops_queue_v1');
         window.localStorage.removeItem('caspla_nfc_history_v1');
       } catch {
         // ignore storage errors
@@ -324,10 +325,17 @@ export async function updateEmail(user: User, newEmail: string): Promise<void> {
   }
 }
 
-export async function updatePassword(_user: User, newPassword: string): Promise<void> {
+export async function updatePassword(
+  _user: User,
+  newPassword: string,
+  currentPassword?: string
+): Promise<void> {
   await d1Request('/api/auth/profile', {
     method: 'POST',
-    body: { newPassword },
+    body: {
+      newPassword,
+      ...(currentPassword !== undefined ? { currentPassword } : {}),
+    },
   });
 }
 

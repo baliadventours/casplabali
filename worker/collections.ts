@@ -128,6 +128,70 @@ export const PUBLIC_SETTINGS_DOC_ALLOWLIST: ReadonlySet<string> = new Set([
   'caspla_band_menu',
   'branding',
   'seo',
+  'analytics',
+]);
+
+/**
+ * Explicit public field allowlist per settings doc for non-manager/non-boss callers.
+ */
+export const PUBLIC_SETTINGS_ALLOWED_FIELDS: Record<string, ReadonlySet<string>> = {
+  general: new Set([
+    'id', 'siteName', 'siteTitle', 'tagline', 'description', 'logoURL', 'logoUrl',
+    'faviconURL', 'faviconUrl', 'primaryColor', 'secondaryColor', 'accentColor',
+    'currency', 'defaultCurrency', 'enabledCurrencies', 'supportEmail', 'contactEmail',
+    'supportPhone', 'whatsappNumber', 'address', 'socialLinks', 'businessHours',
+    'footerText', 'copyright', 'companyName', 'updatedAt',
+  ]),
+  siteConfig: new Set([
+    'id', 'siteName', 'siteTitle', 'tagline', 'description', 'logoURL', 'logoUrl',
+    'faviconURL', 'faviconUrl', 'primaryColor', 'secondaryColor', 'accentColor',
+    'currency', 'defaultCurrency', 'enabledCurrencies', 'supportEmail', 'contactEmail',
+    'supportPhone', 'whatsappNumber', 'address', 'socialLinks', 'businessHours',
+    'footerText', 'copyright', 'companyName', 'updatedAt',
+  ]),
+  payment: new Set([
+    'id', 'defaultPaymentMethod', 'enabledPaymentMethods', 'bankTransferEnabled',
+    'bankName', 'bankAccountName', 'bankAccountNumber', 'bankInstructions',
+    'payOnArrivalEnabled', 'cashOnArrivalEnabled', 'currency', 'taxRate',
+    'serviceFeePct', 'exchangeRates', 'usdToIdrRate', 'updatedAt',
+  ]),
+  plugins: new Set(['id', 'plugins', 'enabledPlugins', 'updatedAt']),
+  caspla_band_menu: new Set(['id', 'items', 'categories', 'menu', 'updatedAt']),
+  branding: new Set([
+    'id', 'siteName', 'logoURL', 'logoUrl', 'faviconURL', 'faviconUrl',
+    'primaryColor', 'secondaryColor', 'accentColor', 'updatedAt',
+  ]),
+  seo: new Set([
+    'id', 'title', 'metaTitle', 'description', 'metaDescription', 'keywords',
+    'ogImage', 'twitterHandle', 'canonicalUrl', 'robots', 'updatedAt',
+  ]),
+  analytics: new Set([
+    'id', 'gaMeasurementId', 'measurementId', 'enabled', 'updatedAt',
+  ]),
+};
+
+export const ACCOUNTING_OR_ABOVE_READ_COLLECTIONS: ReadonlySet<string> = new Set([
+  'accounting_accounts',
+  'accounting_bills',
+  'accounting_budgets',
+  'accounting_coa',
+  'accounting_currencies',
+  'accounting_docs',
+  'accounting_entries',
+  'accounting_inventory_items',
+  'accounting_inventory_moves',
+  'accounting_items',
+  'accounting_journals',
+  'accounting_settings',
+  'accounting_tax_records',
+  'accounting_transactions',
+  'accounting_vouchers',
+  'budgets',
+  'erp_accounts',
+  'erp_depreciation',
+  'erp_journals',
+  'fixed_assets',
+  'payouts',
 ]);
 
 export const PUBLIC_CREATE_COLLECTIONS: ReadonlySet<string> = new Set([
@@ -303,12 +367,15 @@ export const ACCOUNTING_STRICT_WRITE_COLLECTIONS: ReadonlySet<string> = new Set(
   'accounting_budgets',
   'accounting_coa',
   'accounting_currencies',
+  'accounting_entries',
   'accounting_inventory_items',
   'accounting_inventory_moves',
   'accounting_items',
+  'accounting_journals',
   'accounting_settings',
   'accounting_tax_records',
   'accounting_vouchers',
   'erp_accounts',
+  'erp_journals',
   'fixed_assets',
 ]);

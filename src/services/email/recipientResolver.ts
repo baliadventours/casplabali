@@ -1,34 +1,23 @@
-import admin from "firebase-admin";
-import { getAdminDb, getDocViaRest } from "../firebaseAdmin.js";
+import { getBackendDb } from "../d1Backend.js";
 import { EmailConfig } from "./types.js";
 
 /**
  * Loads Email Configuration from Settings document and parses standard fallbacks.
  */
 export async function resolveEmailConfig(): Promise<EmailConfig> {
-  const db = getAdminDb();
+  const db = getBackendDb();
   let globalSettings: any = null;
 
   try {
-    try {
-      const settingsDoc = await db.collection('communicationSettings').doc('global').get();
-      if (settingsDoc.exists) {
-        globalSettings = settingsDoc.data();
-      }
-    } catch (e: any) {
-      console.warn("[Email Resolver] Fetching communicationSettings/global via Admin SDK failed, falling back to REST:", e.message || e);
-      globalSettings = await getDocViaRest('communicationSettings', 'global');
+    const settingsDoc = await db.collection('communicationSettings').doc('global').get();
+    if (settingsDoc.exists) {
+      globalSettings = settingsDoc.data();
     }
     
     let siteData: any = null;
-    try {
-      const siteSettingsDoc = await db.collection('settings').doc('general').get();
-      if (siteSettingsDoc.exists) {
-        siteData = siteSettingsDoc.data();
-      }
-    } catch (e: any) {
-      console.warn("[Email Resolver] Fetching settings/general via Admin SDK failed, falling back to REST:", e.message || e);
-      siteData = await getDocViaRest('settings', 'general');
+    const siteSettingsDoc = await db.collection('settings').doc('general').get();
+    if (siteSettingsDoc.exists) {
+      siteData = siteSettingsDoc.data();
     }
 
     if (siteData) {
@@ -45,14 +34,9 @@ export async function resolveEmailConfig(): Promise<EmailConfig> {
     }
 
     let paymentData: any = null;
-    try {
-      const paymentSettingsDoc = await db.collection('settings').doc('payment').get();
-      if (paymentSettingsDoc.exists) {
-        paymentData = paymentSettingsDoc.data();
-      }
-    } catch (e: any) {
-      console.warn("[Email Resolver] Fetching settings/payment via Admin SDK failed, falling back to REST:", e.message || e);
-      paymentData = await getDocViaRest('settings', 'payment');
+    const paymentSettingsDoc = await db.collection('settings').doc('payment').get();
+    if (paymentSettingsDoc.exists) {
+      paymentData = paymentSettingsDoc.data();
     }
 
     if (paymentData) {
@@ -66,7 +50,7 @@ export async function resolveEmailConfig(): Promise<EmailConfig> {
       };
     }
   } catch (dbError: any) {
-    console.error("[Email Resolver] Firestore fetch FAILED:", dbError.message);
+    console.error("[Email Resolver] D1 fetch FAILED:", dbError?.message || dbError);
   }
 
   let resolvedApiKey = (globalSettings?.emailApiKey || '').trim();
@@ -137,7 +121,7 @@ export function formatCurrency(amount: any): string {
  * Extracts and compiles complete supplier details for a booking
  */
 export async function resolveSupplierForBooking(booking: any, config: EmailConfig) {
-  const db = getAdminDb();
+  const db = getBackendDb();
   let supplierName = booking?.supplierName || ""; 
   let supplierPhone = "N/A";
   let supplierEmail = booking?.supplierEmail || "N/A";

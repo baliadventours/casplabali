@@ -1,4 +1,5 @@
 import {
+  ACCOUNTING_OR_ABOVE_READ_COLLECTIONS,
   ACCOUNTING_OR_ABOVE_ROLES,
   ACCOUNTING_STRICT_WRITE_COLLECTIONS,
   APP_COLLECTIONS,
@@ -12,6 +13,7 @@ import {
   MANAGER_OR_BOSS_ROLES,
   PUBLIC_CREATE_COLLECTIONS,
   PUBLIC_READ_COLLECTIONS,
+  PUBLIC_SETTINGS_ALLOWED_FIELDS,
   PUBLIC_SETTINGS_DOC_ALLOWLIST,
   RESERVATION_OR_ABOVE_ROLES,
   SENSITIVE_SETTINGS_COLLECTIONS,
@@ -40,6 +42,20 @@ function redactForActor(
   doc: Record<string, any>,
   actor: D1ActorContext
 ): Record<string, any> {
+  if (collection === 'settings' && !actor.isManagerOrBoss) {
+    const docId = String(doc.id || '');
+    const allowed = PUBLIC_SETTINGS_ALLOWED_FIELDS[docId];
+    if (!allowed) {
+      return { id: docId };
+    }
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(doc)) {
+      if (allowed.has(k) && !SENSITIVE_SETTINGS_KEYS.has(k)) {
+        out[k] = stripSensitiveKeys(v);
+      }
+    }
+    return out;
+  }
   if (SENSITIVE_SETTINGS_COLLECTIONS.has(collection) && !actor.isManagerOrBoss) {
     return stripSensitiveKeys(doc);
   }
@@ -354,11 +370,8 @@ async function resolveUserDocRole(
   uid: string,
   email: string,
   fallbackRole = 'customer',
-  adminEmail?: string
+  _adminEmail?: string
 ): Promise<string> {
-  if (isBossEmail(email, adminEmail)) {
-    return 'boss';
-  }
   let userRow: any = await db
     .prepare('SELECT data FROM documents WHERE collection = ? AND doc_id = ? LIMIT 1')
     .bind('users', uid)
@@ -407,9 +420,10 @@ async function ensureUsersProfileDoc(
   const existingData = parseDocRow(existingRow);
   const preAssignedData = parseDocRow(preAssignedRow);
 
-  const resolvedRole = isBossEmail(params.email, params.adminEmail)
-    ? 'boss'
-    : String(existingData?.role || preAssignedData?.role || params.role || 'customer').toLowerCase();
+  // Never auto-promote based on email alone; respect persisted DB role or explicit caller role.
+  const resolvedRole = String(
+    existingData?.role || preAssignedData?.role || params.role || 'customer'
+  ).toLowerCase();
 
   const mergedData: Record<string, any> = {
     ...(preAssignedData || {}),
@@ -541,8 +555,7 @@ export async function resolveActorFromToken(
     String(session.role || 'customer'),
     adminEmail
   );
-  const bossByEmail = isBossEmail(email, adminEmail);
-  const isBoss = bossByEmail || BOSS_ROLES.has(role);
+  const isBoss = BOSS_ROLES.has(role);
   const isManagerOrBoss = isBoss || MANAGER_OR_BOSS_ROLES.has(role);
   const isStaff = isManagerOrBoss || STAFF_ROLES.has(role);
 
@@ -1070,7 +1083,7 @@ export async function d1AuthConfirmPasswordReset(
         displayName,
         passwordHash,
         salt,
-        isBossEmail(resetRow.email, adminEmail) ? 'boss' : 'customer',
+        'customer',
         now,
         now
       )
@@ -1085,7 +1098,7 @@ export async function d1AuthConfirmPasswordReset(
     email: resetRow.email,
     displayName,
     photoURL,
-    role: isBossEmail(resetRow.email, adminEmail) ? 'boss' : 'customer',
+    role: 'customer',
     adminEmail,
   });
 
@@ -1163,7 +1176,7 @@ export async function d1AuthSignInWithGoogle(
     email,
     displayName,
     photoURL,
-    role: isBossEmail(email, adminEmail) ? 'boss' : String(existing?.role || 'customer'),
+    role: String(existing?.role || 'customer'),
     adminEmail,
   });
 
@@ -1484,6 +1497,31 @@ export async function d1ListCollection(
     }
   }
 
+  if (
+    ACCOUNTING_OR_ABOVE_READ_COLLECTIONS.has(args.collection) &&
+    !actor.isManagerOrBoss &&
+    !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+    !(agentMode && (args.collection === 'payouts' || args.collection === 'accounting_docs'))
+  ) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Unauthorized: Accounting, Manager, or Boss privileges required to list ${args.collection}.`
+    );
+  }
+  if (
+    args.collection === 'users' &&
+    actor.isStaff &&
+    !actor.isManagerOrBoss &&
+    !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role)
+  ) {
+    // Low-privilege staff can only list their own user profile record
+    const selfRows = await rawListCollection(db, { ...args, limit: 200 });
+    return selfRows
+      .filter((d) => d.id === actor.uid || d.uid === actor.uid)
+      .map((d) => redactForActor('users', d, actor));
+  }
+
   let rows = await rawListCollection(db, {
     ...args,
     limit: Math.min(Math.max(Number(args.limit) || 500, 1), 2000),
@@ -1558,11 +1596,61 @@ export async function d1GetDocument(
     );
   }
 
+  const agentMode = isAgentActor(actor);
+  if (
+    ACCOUNTING_OR_ABOVE_READ_COLLECTIONS.has(collection) &&
+    !actor.isManagerOrBoss &&
+    !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+    !(agentMode && (collection === 'payouts' || collection === 'accounting_docs'))
+  ) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Unauthorized: Accounting, Manager, or Boss privileges required to read ${collection}.`
+    );
+  }
+
+  if (
+    collection === 'users' &&
+    actor.isStaff &&
+    !actor.isManagerOrBoss &&
+    !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+    docId !== actor.uid
+  ) {
+    throw new D1AppError(403, 'permission-denied', 'Unauthorized: Cannot read other user profiles.');
+  }
+
   const docData = await rawGetDocument(db, collection, docId);
   if (!docData) return null;
 
   if (!PUBLIC_READ_COLLECTIONS.has(collection) && !actor.isStaff) {
-    if (isAgentActor(actor)) {
+    const customerScoped = new Set([
+      'bookings',
+      'waivers',
+      'supportTickets',
+      'saved_itineraries',
+      'users',
+    ]);
+    const agentScoped = new Set([
+      'agents',
+      'bookings',
+      'payouts',
+      'accounting_docs',
+      'nfc_transactions',
+      'rfid_wristbands',
+      'agent_payment_submissions',
+      'users',
+      'supportTickets',
+    ]);
+    const allowedSet = agentMode ? agentScoped : customerScoped;
+    if (!actor.authenticated || !allowedSet.has(collection)) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        `Unauthorized: Staff authentication required to read ${collection}/${docId}.`
+      );
+    }
+    if (agentMode) {
       const scope = await resolveAgentScope(db, actor);
       const isAgentAllowedDoc =
         collection === 'users'
@@ -1851,17 +1939,22 @@ export async function d1UpsertDocument(
     const existingPay = String(existingData?.paymentStatus || 'pending').toLowerCase();
     const nextPay = String(nextData.paymentStatus || existingPay).toLowerCase();
     if (
-      existingData &&
       !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
       (
-        (args.data?.paidAmount !== undefined && Number(args.data.paidAmount) !== Number(existingData.paidAmount ?? 0)) ||
-        (args.data?.paymentStatus !== undefined && nextPay !== existingPay && (nextPay === 'paid' || nextPay === 'partially_paid' || existingPay === 'paid'))
+        (!existingData && (nextPay === 'paid' || nextPay === 'partially_paid' || Number(nextData.paidAmount || 0) > 0 || String(nextData.payoutStatus || '').toLowerCase() === 'paid')) ||
+        (existingData && args.merge === false) ||
+        (existingData && (
+          (args.data?.paidAmount !== undefined && Number(args.data.paidAmount) !== Number(existingData.paidAmount ?? 0)) ||
+          (args.data?.payoutStatus !== undefined && String(args.data.payoutStatus).toLowerCase() !== String(existingData.payoutStatus || 'pending').toLowerCase()) ||
+          (args.data?.totalAmount !== undefined && Number(args.data.totalAmount) !== Number(existingData.totalAmount ?? 0)) ||
+          (args.data?.paymentStatus !== undefined && nextPay !== existingPay && (nextPay === 'paid' || nextPay === 'partially_paid' || existingPay === 'paid'))
+        ))
       )
     ) {
       throw new D1AppError(
         403,
         'permission-denied',
-        'Forbidden: Only Accounting, Manager, or Super Admin can modify payment status or paid amounts.'
+        'Forbidden: Only Accounting, Manager, or Super Admin can modify payment status, paid amounts, totals, or payout status.'
       );
     }
     if (
@@ -2027,8 +2120,8 @@ export async function d1DeleteDocument(
   await ensureD1Schema(db);
   assertValidCollection(collection);
 
-  if (collection === 'system_logs') {
-    throw new D1AppError(403, 'permission-denied', 'Forbidden: system_logs records are immutable.');
+  if (collection === 'system_logs' || collection === 'rfid_logs') {
+    throw new D1AppError(403, 'permission-denied', `Forbidden: ${collection} records are immutable.`);
   }
 
   if (collection === 'rfid_band_inventory') {
@@ -2094,6 +2187,13 @@ export async function d1DeleteDocument(
   if (collection === 'users') {
     await db.prepare('DELETE FROM auth_sessions WHERE uid = ?').bind(docId).run();
     await db.prepare('DELETE FROM auth_accounts WHERE uid = ?').bind(docId).run();
+    if (existing.email) {
+      await db
+        .prepare('DELETE FROM auth_reset_tokens WHERE LOWER(email) = ?')
+        .bind(String(existing.email).trim().toLowerCase())
+        .run()
+        .catch(() => {});
+    }
   }
 
   return { deleted: true, id: docId };
@@ -2182,12 +2282,19 @@ export async function d1DeductWristbandCoins(
     };
   }
 
-  const band = await rawGetDocument(db, 'rfid_wristbands', args.bandDocId);
+  const bandSqlRow: any = await db
+    .prepare('SELECT data, updated_at FROM documents WHERE collection = ? AND doc_id = ? LIMIT 1')
+    .bind('rfid_wristbands', args.bandDocId)
+    .first();
+  if (!bandSqlRow) {
+    throw new D1AppError(404, 'not-found', `Wristband ${args.bandDocId} not found.`);
+  }
+  const band = parseDocRow(bandSqlRow);
   if (!band) {
     throw new D1AppError(404, 'not-found', `Wristband ${args.bandDocId} not found.`);
   }
 
-  const prevUpdatedAt = String(band.updatedAt || '');
+  const prevUpdatedAt = String(bandSqlRow.updated_at ?? '');
   const currentCoins = Number(band.balance ?? band.coins ?? 0);
   if (!Number.isFinite(args.amount) || currentCoins < args.amount) {
     return {
@@ -2437,10 +2544,10 @@ export async function d1PosAtomicCommit(
       }
       return e;
     });
-    if (!patched && Array.isArray(args.bandPatch?.entitlements)) {
+    if (!patched && actor.isManagerOrBoss && Array.isArray(args.bandPatch?.entitlements)) {
       nextEntitlements = args.bandPatch!.entitlements;
     }
-  } else if (Array.isArray(args.bandPatch?.entitlements)) {
+  } else if (actor.isManagerOrBoss && Array.isArray(args.bandPatch?.entitlements)) {
     nextEntitlements = args.bandPatch!.entitlements;
   } else if (Array.isArray(args.appendEntitlements) && args.appendEntitlements.length > 0) {
     nextEntitlements = [...existingEnts, ...args.appendEntitlements];
@@ -2489,6 +2596,7 @@ export async function d1PosAtomicCommit(
     delete safeBandPatch.bookingId;
     delete safeBandPatch.bookingCode;
     delete safeBandPatch.createdAt;
+    delete safeBandPatch.entitlements;
   }
 
   const nextBand: Record<string, any> = {
@@ -2662,7 +2770,6 @@ export async function d1PosAtomicCommit(
       if (
         col === 'bookings' &&
         !RESERVATION_OR_ABOVE_ROLES.has(actor.role) &&
-        !TICKETING_OR_ABOVE_ROLES.has(actor.role) &&
         !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
         !actor.isBoss
       ) {
@@ -2678,14 +2785,13 @@ export async function d1PosAtomicCommit(
     }
   }
 
-  // Optimistic concurrency guard on rfid_wristbands using updated_at captured BEFORE computation
-  const nowLockIso = new Date().toISOString();
+  // Optimistic concurrency guard using the exact same nowIso for JSON updatedAt and SQL updated_at
   const lockRes = await db
     .prepare(
       `UPDATE documents SET data = ?, updated_at = ?
        WHERE collection = 'rfid_wristbands' AND doc_id = ? AND COALESCE(updated_at, '') = ?`
     )
-    .bind(JSON.stringify(nextBand), nowLockIso, bandDocId, prevUpdatedAt)
+    .bind(JSON.stringify(nextBand), nowIso, bandDocId, prevUpdatedAt)
     .run();
   if ((lockRes as any)?.meta?.changes === 0 || (lockRes as any)?.changes === 0) {
     throw new D1AppError(409, 'conflict', 'Wristband balance changed concurrently. Please tap again.');
@@ -3189,15 +3295,20 @@ export async function d1CreatePublicBooking(
     if (match) {
       const expiresAt = match.expiryDate || match.expiresAt;
       const notExpired = !expiresAt || new Date(String(expiresAt)).getTime() >= Date.now() - 86400000;
-      const minSpend = toIntIdr(match.minSpend || match.minAmount || 0);
+      const minSpend = toIntIdr(match.minBookingValue || match.minSpend || match.minAmount || 0);
       if (notExpired && grossBeforeDiscount >= minSpend) {
         const dType = String(match.discountType || match.type || 'percentage').toLowerCase();
         const dVal = Number(match.discountValue ?? match.value ?? match.discount ?? 0);
         if (dVal > 0) {
-          couponDiscount =
+          let computed =
             dType === 'fixed' || dType === 'amount'
               ? Math.min(grossBeforeDiscount, Math.round(dVal))
               : Math.min(grossBeforeDiscount, Math.round((grossBeforeDiscount * Math.min(dVal, 100)) / 100));
+          const maxCap = toIntIdr(match.maxDiscount ?? match.maxDiscountIDR ?? 0);
+          if (maxCap > 0) {
+            computed = Math.min(computed, maxCap);
+          }
+          couponDiscount = computed;
           appliedCouponCode = rawCoupon;
         }
       }
@@ -3227,7 +3338,7 @@ export async function d1CreatePublicBooking(
   const grandTotal = Math.max(0, grossBeforeDiscount - couponDiscount - agentDiscount);
   const nowIso = new Date().toISOString();
   const bookingId = generateSecureBookingId();
-  const allowedMethods = new Set(['paypal', 'bank_transfer', 'pay_on_arrival', 'card', 'qris']);
+  const allowedMethods = new Set(['bank_transfer', 'pay_on_arrival', 'agent_invoice', 'card', 'qris']);
   const paymentMethod = allowedMethods.has(String(args.paymentMethod || ''))
     ? String(args.paymentMethod)
     : 'bank_transfer';
@@ -3327,6 +3438,24 @@ export async function d1CreatePublicBooking(
     updatedAt: nowIso,
   };
 
+  // Reserve slot capacity server-side so public guest checkout succeeds without client inventory writes (R-1)
+  const tourMaxCap = Math.max(0, Math.floor(Number(tour.maxCapacity ?? tour.slotCapacity ?? 0)));
+  if (tourMaxCap > 0) {
+    const reserveRes = await d1ReserveInventory(db, {
+      tourId,
+      date,
+      quantity: totalPax,
+      defaultMaxCapacity: tourMaxCap,
+    });
+    if (!reserveRes.success) {
+      throw new D1AppError(
+        409,
+        'insufficient-capacity',
+        reserveRes.error || `Only ${reserveRes.remainingSlots ?? 0} spots remaining for this date.`
+      );
+    }
+  }
+
   await rawUpsertDocument(db, 'bookings', bookingId, bookingDoc, false);
 
   return {
@@ -3361,20 +3490,20 @@ export async function d1MarkBookingPaidFromVerifiedPayment(
   if (String(existing.paymentStatus || '').toLowerCase() === 'paid') {
     throw new D1AppError(409, 'conflict', 'This booking is already marked as paid.');
   }
-  if (paymentMeta.customId && String(paymentMeta.customId).trim() !== bookingId) {
-    throw new D1AppError(400, 'payment-mismatch', 'Payment reference does not match this booking.');
+  if (!paymentMeta.customId || String(paymentMeta.customId).trim() !== bookingId) {
+    throw new D1AppError(400, 'payment-mismatch', 'Payment reference must match this booking.');
   }
 
   const expectedAmount = Number(existing.totalAmount || 0);
-  if (paymentMeta.verifiedAmount !== undefined && Number.isFinite(paymentMeta.verifiedAmount)) {
-    const currency = String(paymentMeta.verifiedCurrency || 'IDR').toUpperCase();
-    // If paid in same currency (IDR), require exact match (allowing Rp 1 rounding tolerance).
-    if (currency === 'IDR' && Math.abs(paymentMeta.verifiedAmount - expectedAmount) > 1) {
-      throw new D1AppError(400, 'amount-mismatch', 'Verified payment amount does not match booking total.');
-    }
-    if (paymentMeta.verifiedAmount <= 0) {
-      throw new D1AppError(400, 'amount-mismatch', 'Verified payment amount must be positive.');
-    }
+  if (paymentMeta.verifiedAmount === undefined || !Number.isFinite(paymentMeta.verifiedAmount) || paymentMeta.verifiedAmount <= 0) {
+    throw new D1AppError(400, 'amount-mismatch', 'Verified payment amount must be positive.');
+  }
+  const currency = String(paymentMeta.verifiedCurrency || 'IDR').toUpperCase();
+  if (currency !== 'IDR') {
+    throw new D1AppError(400, 'unsupported-currency', 'Only IDR-denominated payments can settle bookings automatically.');
+  }
+  if (Math.abs(paymentMeta.verifiedAmount - expectedAmount) > 1) {
+    throw new D1AppError(400, 'amount-mismatch', 'Verified payment amount does not match booking total.');
   }
 
   const nowIso = new Date().toISOString();

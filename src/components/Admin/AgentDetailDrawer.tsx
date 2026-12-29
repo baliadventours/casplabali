@@ -1871,7 +1871,7 @@ export default function AgentDetailDrawer({
                             {sub.notes && (
                               <p className="text-[11px] text-slate-600 italic">{sub.notes}</p>
                             )}
-                            {proofLink && (isSafeHttpUrl(proofLink) || proofLink.startsWith('/')) && (
+                            {proofLink && (isSafeHttpUrl(proofLink) || (proofLink.startsWith('/') && !proofLink.startsWith('//'))) && (
                               <a
                                 href={proofLink}
                                 target="_blank"

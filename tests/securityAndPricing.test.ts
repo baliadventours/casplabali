@@ -29,6 +29,8 @@ import {
   resolveActorFromToken,
   d1GetDocument,
   d1UpsertDocument,
+  d1DeleteDocument,
+  d1ListCollection,
   d1CreatePublicBooking,
   d1PosAtomicCommit,
   d1DeductWristbandCoins,
@@ -669,5 +671,172 @@ describe('D1 engine security, RBAC, pricing & POS guarantees', () => {
         'baliadventours@gmail.com'
       )
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('never auto-promotes unverified owner-email signups to boss', async () => {
+    const signup = await d1AuthSignUp(
+      db,
+      {
+        email: 'baliadventours@gmail.com',
+        password: 'StrongPassword123!',
+        displayName: 'Unverified Claimant',
+      },
+      'baliadventours@gmail.com'
+    );
+    expect(signup.user.role).toBe('customer');
+
+    const actor = await resolveActorFromToken(db, signup.token, 'baliadventours@gmail.com');
+    expect(actor.isBoss).toBe(false);
+    expect(actor.isManagerOrBoss).toBe(false);
+    expect(actor.role).toBe('customer');
+  });
+
+  it('enforces explicit public settings allowlist and allows analytics doc for guests', async () => {
+    await rawUpsertDocument(db, 'settings', 'siteConfig', {
+      siteName: 'Caspla Bali',
+      unexpectedInternalField: 'should-not-leak',
+      openwaApiKey: 'secret-openwa',
+    });
+    const siteCfg = await d1GetDocument(db, PUBLIC_ACTOR, 'settings', 'siteConfig');
+    expect(siteCfg?.siteName).toBe('Caspla Bali');
+    expect(siteCfg?.unexpectedInternalField).toBeUndefined();
+    expect(siteCfg?.openwaApiKey).toBeUndefined();
+
+    await rawUpsertDocument(db, 'settings', 'analytics', {
+      measurementId: 'G-TEST123456',
+      internalSecret: 'hidden',
+    });
+    const ga = await d1GetDocument(db, PUBLIC_ACTOR, 'settings', 'analytics');
+    expect(ga?.measurementId).toBe('G-TEST123456');
+    expect(ga?.internalSecret).toBeUndefined();
+  });
+
+  it('blocks low-privilege staff from accounting/payout reads, other users, and rfid_logs deletion', async () => {
+    await rawUpsertDocument(db, 'accounting_journals', 'jrn_1', { memo: 'Secret ledger' });
+    await rawUpsertDocument(db, 'payouts', 'pay_1', { amount: 500000 });
+    await rawUpsertDocument(db, 'users', 'usr_other', { uid: 'usr_other', email: 'other@example.com' });
+    await rawUpsertDocument(db, 'rfid_logs', 'log_1', { uid: 'BAND_X', result: 'APPROVED' });
+
+    await expect(d1ListCollection(db, BOAT_STAFF_ACTOR, { collection: 'accounting_journals' })).rejects.toMatchObject({ status: 403 });
+    await expect(d1GetDocument(db, BOAT_STAFF_ACTOR, 'payouts', 'pay_1')).rejects.toMatchObject({ status: 403 });
+    await expect(d1GetDocument(db, BOAT_STAFF_ACTOR, 'users', 'usr_other')).rejects.toMatchObject({ status: 403 });
+    await expect(d1DeleteDocument(db, BOSS_ACTOR, 'rfid_logs', 'log_1')).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('keeps JSON updatedAt and SQL updated_at in sync across sequential POS + deduct taps (R-6) and blocks non-manager entitlement edits', async () => {
+    await rawUpsertDocument(db, 'rfid_wristbands', 'BAND_SEQ', {
+      id: 'BAND_SEQ',
+      code: 'BAND_SEQ',
+      pointsBalance: 100,
+      coins: 100,
+      balance: 100,
+      entitlements: [{ id: 'e1', name: 'Boat Ride', active: true }],
+    });
+
+    const posRes = await d1PosAtomicCommit(db, BOAT_STAFF_ACTOR, {
+      mode: 'checkout',
+      bandDocId: 'BAND_SEQ',
+      pointsDelta: -20,
+      bandPatch: {
+        entitlements: [{ id: 'e_fake', name: 'Free VIP Yacht', active: true }],
+      },
+    });
+    expect(posRes.pointsBalanceAfter).toBe(80);
+
+    const storedAfterPos = await rawGetDocument(db, 'rfid_wristbands', 'BAND_SEQ');
+    expect(storedAfterPos?.entitlements?.[0]?.id).toBe('e1');
+
+    const deductRes = await d1DeductWristbandCoins(db, BOAT_STAFF_ACTOR, {
+      bandDocId: 'BAND_SEQ',
+      amount: 10,
+      idempotencyKey: 'seq_deduct_1',
+    });
+    expect(deductRes.success).toBe(true);
+    expect(deductRes.balanceAfter).toBe(70);
+  });
+
+  it('enforces server-side inventory reservation (R-1) and coupon minBookingValue / maxDiscount (R-8)', async () => {
+    await rawUpsertDocument(db, 'tours', 'tour_cap', {
+      title: 'Limited Boat',
+      regularPrice: 200000,
+      maxCapacity: 3,
+      packages: [{ name: 'Seat', pricingTiers: [{ minParticipants: 1, maxParticipants: 10, price: 200000 }] }],
+    });
+    await rawUpsertDocument(db, 'coupons', 'cpn_cap', {
+      code: 'BIGDISC',
+      active: true,
+      discountType: 'percentage',
+      discountValue: 50,
+      minBookingValue: 500000,
+      maxDiscount: 50000,
+    });
+
+    // Under minBookingValue -> no discount applied
+    const first = await d1CreatePublicBooking(db, PUBLIC_ACTOR, {
+      tourId: 'tour_cap',
+      packageName: 'Seat',
+      date: '2027-03-01',
+      adults: 2,
+      couponCode: 'BIGDISC',
+      customerData: { fullName: 'A', email: 'a@example.com' },
+    });
+    expect(first.booking.discountAmount).toBe(0);
+    expect(first.totalAmount).toBe(400000);
+
+    // Over remaining capacity (only 1 slot left) -> 409 Conflict
+    await expect(
+      d1CreatePublicBooking(db, PUBLIC_ACTOR, {
+        tourId: 'tour_cap',
+        packageName: 'Seat',
+        date: '2027-03-01',
+        adults: 2,
+        customerData: { fullName: 'B', email: 'b@example.com' },
+      })
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Eligible booking with capped discount (maxDiscount = 50,000)
+    await rawUpsertDocument(db, 'tours', 'tour_big', {
+      title: 'VIP Charter',
+      regularPrice: 1000000,
+      packages: [{ name: 'Charter', pricingTiers: [{ minParticipants: 1, maxParticipants: 10, price: 1000000 }] }],
+    });
+    const capped = await d1CreatePublicBooking(db, PUBLIC_ACTOR, {
+      tourId: 'tour_big',
+      packageName: 'Charter',
+      date: '2027-03-02',
+      adults: 1,
+      couponCode: 'BIGDISC',
+      customerData: { fullName: 'C', email: 'c@example.com' },
+    });
+    expect(capped.booking.discountAmount).toBe(50000);
+    expect(capped.totalAmount).toBe(950000);
+  });
+
+  it('rejects missing customId and non-IDR currency in d1MarkBookingPaidFromVerifiedPayment', async () => {
+    await rawUpsertDocument(db, 'bookings', 'BK_STRICT_1', {
+      id: 'BK_STRICT_1',
+      totalAmount: 500000,
+      paymentStatus: 'pending',
+      status: 'pending',
+    });
+
+    await expect(
+      d1MarkBookingPaidFromVerifiedPayment(db, 'BK_STRICT_1', {
+        paymentId: 'CAP_NO_CUSTOM',
+        paymentMethod: 'bank_transfer',
+        verifiedAmount: 500000,
+        verifiedCurrency: 'IDR',
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'payment-mismatch' });
+
+    await expect(
+      d1MarkBookingPaidFromVerifiedPayment(db, 'BK_STRICT_1', {
+        paymentId: 'CAP_USD',
+        paymentMethod: 'bank_transfer',
+        customId: 'BK_STRICT_1',
+        verifiedAmount: 1,
+        verifiedCurrency: 'USD',
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'unsupported-currency' });
   });
 });

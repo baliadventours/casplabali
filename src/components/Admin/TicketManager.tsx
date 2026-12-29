@@ -140,10 +140,7 @@ export default function TicketManager() {
     setRefreshing(true);
     setWaError(null);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) {
-        throw new Error('Not authenticated.');
-      }
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
 
       let chatsList: WhatsAppChat[] = [];
       let successWithChats = false;
@@ -151,7 +148,8 @@ export default function TicketManager() {
       try {
         // Tries to fetch live chats list from backend proxy
         const resChats = await fetch('/api/whatsapp-chats', {
-          headers: { 'Authorization': `Bearer ${token}` }
+          credentials: 'include',
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {}
         });
         const jsonChats = await resChats.json();
 
@@ -418,11 +416,11 @@ export default function TicketManager() {
   // Fetch detailed messages for selected chat
   const fetchChatMessages = async (chatId: string) => {
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) return;
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
 
-      const res = await fetch(`/api/whatsapp-messages?chatId=${chatId}&limit=100`, {
-        headers: { 'Authorization': `Bearer ${token}` }
+      const res = await fetch(`/api/whatsapp-messages?chatId=${encodeURIComponent(chatId)}&limit=100`, {
+        credentials: 'include',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
       });
 
       const json = await res.json();

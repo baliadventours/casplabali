@@ -43,7 +43,6 @@ import {
   Car,
   Bus,
 } from "lucide-react";
-import { PayPalScriptProvider, PayPalButtons } from "@paypal/react-paypal-js";
 import { cn, parseMeetingPoint } from "../lib/utils";
 import FormattedPrice from "../components/FormattedPrice";
 import { useCurrency } from "../lib/CurrencyContext";
@@ -58,7 +57,7 @@ import {
 } from "../plugins/PluginContext";
 
 type CheckoutStep = "selection" | "customer" | "payment";
-type PaymentMethod = "card" | "paypal" | "bank_transfer" | "pay_on_arrival";
+type PaymentMethod = "bank_transfer" | "pay_on_arrival" | "agent_invoice";
 
 interface CountryWithPhoneCode {
   name: string;
@@ -387,7 +386,7 @@ export default function Checkout() {
     });
   };
 
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("card");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("bank_transfer");
   const [expandedPackage, setExpandedPackage] = useState<string | null>(null);
   const [pricingTiersExpanded, setPricingTiersExpanded] = useState<string | null>(null);
   const [expandedAddOn, setExpandedAddOn] = useState<string | null>(null);
@@ -435,11 +434,6 @@ export default function Checkout() {
   const [couponError, setCouponError] = useState<React.ReactNode>(null);
   const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
   const [paymentSettings, setPaymentSettings] = useState<{
-    paypalClientId: string;
-    paypalSandboxClientId?: string;
-    paypalMode?: 'live' | 'sandbox';
-    isPaypalEnabled: boolean;
-    creditCardEnabled: boolean;
     isBankTransferEnabled?: boolean;
     isPayOnArrivalEnabled?: boolean;
     bankName?: string;
@@ -953,16 +947,6 @@ const toggleAddOn = (addon: AddOn) => {
     }));
   };
 
-  const handlePayPalApprove = async (data: any, actions: any) => {
-    try {
-      const details = await actions.order.capture();
-      await handleFinalBooking(details.id);
-    } catch (err) {
-      console.error("PayPal capture error:", err);
-      alert("Payment captured but booking failed to finalize. Our team will contact you.");
-    }
-  };
-
   const handleFinalBooking = async (paymentId?: string) => {
     if (!selectedPackage || !date) return;
     setIsBooking(true);
@@ -999,11 +983,11 @@ const toggleAddOn = (addon: AddOn) => {
 
       const customerEmailNormalized = customerData.email.trim().toLowerCase();
       
-      // --- START: AUTOMATED CAPACITY CHECK ---
+      // --- START: AUTOMATED CAPACITY CHECK (D1 reserves atomically server-side in /api/bookings/create) ---
       const totalParticipants = adults + children;
       const effectiveMaxCapacity = (tour?.slotCapacity && selectedTime) ? tour.slotCapacity : (tour?.maxCapacity || 999);
       
-      if (tour?.maxCapacity || tour?.slotCapacity) {
+      if (!isD1BackendEnabled() && (tour?.maxCapacity || tour?.slotCapacity)) {
         try {
           const inventoryId = `${tour.id}_${date}_${selectedTime || 'daily'}`;
           const inventoryRef = doc(db, "inventory", inventoryId);
@@ -1181,26 +1165,34 @@ const toggleAddOn = (addon: AddOn) => {
       let finalBookingId = "";
 
       if (isUpgrade && existingBooking) {
+        const upgradePayload: Partial<Booking> = {
+          ...bookingData,
+          status: "review_required" as any,
+          paymentStatus: "pending",
+          payoutStatus: "pending",
+        };
         try {
-          await updateDoc(doc(db, "bookings", existingBooking.id), bookingData);
+          await updateDoc(doc(db, "bookings", existingBooking.id), upgradePayload);
           finalBookingId = existingBooking.id;
         } catch (err) {
           handleFirestoreError(err, 'update' as any, `bookings/${existingBooking.id}`);
         }
         
-        const finalBooking = { id: finalBookingId, ...bookingData } as Booking;
+        const finalBooking = { id: finalBookingId, ...upgradePayload } as Booking;
         upsertCrmContactFromBooking(finalBooking).catch(() => {});
         
         // Dispatch notifications in the background so they do not block instant checkout completion UX
         Promise.all([
-          sendBookingEmail('booking_changed', finalBooking, { upgraded: true, upgradePaid: true }),
-          sendBookingEmail('admin_new_booking', finalBooking, { note: "UPGRADE PAID via " + paymentMethod }),
+          sendBookingEmail('booking_change_request', finalBooking, { upgraded: true, upgradePaid: false }),
+          sendBookingEmail('admin_new_booking', finalBooking, { note: "Upgrade requested (pending verification) via " + paymentMethod }),
           sendWhatsAppNotification('booking_status_updated', finalBooking)
         ]).catch((err) => {
           console.error("Upgrade notification error:", err);
         });
         
-        navigate(`/booking-success/${finalBookingId}`);
+        navigate(`/booking-success/${finalBookingId}`, {
+          state: { customerEmail: customerEmailNormalized },
+        });
         return;
       }
 
@@ -1231,28 +1223,6 @@ const toggleAddOn = (addon: AddOn) => {
         });
         finalBookingId = created.id;
         serverCreatedBooking = { ...created.booking, id: created.id } as Booking;
-
-        if (paymentId && paymentMethod === 'paypal') {
-          try {
-            const verifyRes = await d1Request<{ verified: boolean; booking?: Booking; status?: string; paymentStatus?: string }>('/api/payments/paypal/verify', {
-              method: 'POST',
-              body: { bookingId: finalBookingId, orderId: paymentId },
-            });
-            if (verifyRes?.verified) {
-              if (verifyRes.booking) {
-                serverCreatedBooking = { ...verifyRes.booking, id: finalBookingId } as Booking;
-              } else if (serverCreatedBooking) {
-                serverCreatedBooking = {
-                  ...serverCreatedBooking,
-                  status: (verifyRes.status as any) || serverCreatedBooking.status,
-                  paymentStatus: (verifyRes.paymentStatus as any) || 'pending',
-                };
-              }
-            }
-          } catch (verifyErr) {
-            console.warn('[Checkout] PayPal server verification pending:', verifyErr);
-          }
-        }
       } else {
         // Generate a clean, shortened 8-character capitalized booking ID with CSPRNG
         const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -1299,7 +1269,9 @@ const toggleAddOn = (addon: AddOn) => {
         console.error("Booking notification error:", err);
       });
       
-      navigate(`/booking-success/${finalBookingId}`);
+      navigate(`/booking-success/${finalBookingId}`, {
+        state: { customerEmail: customerEmailNormalized },
+      });
     } catch (error: any) {
       console.error("Booking failed", error);
       let errorMessage = error?.message || (typeof error === 'string' ? error : "Unknown error");
@@ -2517,25 +2489,18 @@ const toggleAddOn = (addon: AddOn) => {
                 <div className="grid gap-4">
                   {[
                     {
-                      id: "paypal",
-                      label: "PayPal",
-                      icon: Wallet,
-                      des: "Fast and secure payment with your PayPal account",
-                      enabled: paymentSettings?.isPaypalEnabled ?? true,
-                    },
-                    {
-                      id: "card",
-                      label: "Credit Card (by PayPal)",
-                      icon: CreditCard,
-                      des: "All major cards accepted. Handled securely by PayPal",
-                      enabled: paymentSettings?.creditCardEnabled ?? true,
-                    },
-                    {
                       id: "bank_transfer",
                       label: "Manual Bank Transfer",
                       icon: Banknote,
-                      des: "Direct deposit to our merchant account",
+                      des: "Direct deposit to our merchant bank account",
                       enabled: paymentSettings?.isBankTransferEnabled ?? true,
+                    },
+                    {
+                      id: "agent_invoice",
+                      label: "Agent Invoice / Partner Credit",
+                      icon: Wallet,
+                      des: "Settle through your authorized partner or agent account",
+                      enabled: userProfile?.role === "agent" || userProfile?.role === "admin" || userProfile?.role === "boss" || userProfile?.role === "superadmin",
                     },
                     {
                       id: "pay_on_arrival",
@@ -2731,83 +2696,21 @@ const toggleAddOn = (addon: AddOn) => {
                     </button>
                   </div>
 
-                  {paymentMethod === "bank_transfer" ||
-                  paymentMethod === "pay_on_arrival" ||
-                  summary.grandTotal <= 0 ? (
-                    <div className="hidden md:flex justify-end">
-                      <button
-                        onClick={() => handleFinalBooking()}
-                        disabled={isBooking || !agreedToTerms}
-                        className="w-full sm:w-auto bg-primary text-white px-16 py-6 rounded-full font-black tracking-[0.2em] text-sm shadow-2xl shadow-primary/20 hover:opacity-90 transition-all flex items-center justify-center gap-3 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {isBooking ? (
-                          <Loader2 className="h-5 w-5 animate-spin" />
-                        ) : (
-                          <>
-                            Complete Booking <Check className="h-5 w-5" />
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className={cn("w-full relative z-0 min-h-[150px] flex flex-col transition-opacity", !agreedToTerms && "opacity-50 pointer-events-none")}>
-                      {!agreedToTerms && (
-                        <p className="text-xs font-bold text-amber-600 tracking-tight mb-4 animate-bounce">
-                          Please agree to Terms & Conditions above
-                        </p>
+                  <div className="hidden md:flex justify-end">
+                    <button
+                      onClick={() => handleFinalBooking()}
+                      disabled={isBooking || !agreedToTerms}
+                      className="w-full sm:w-auto bg-primary text-white px-16 py-6 rounded-full font-black tracking-[0.2em] text-sm shadow-2xl shadow-primary/20 hover:opacity-90 transition-all flex items-center justify-center gap-3 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isBooking ? (
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                      ) : (
+                        <>
+                          Complete Booking <Check className="h-5 w-5" />
+                        </>
                       )}
-                      {paymentSettings && paymentSettings.isPaypalEnabled && (paymentSettings.paypalMode === 'live' ? paymentSettings.paypalClientId : (paymentSettings.paypalSandboxClientId || paymentSettings.paypalClientId)) && (
-                        <div className="w-full">
-                          <PayPalScriptProvider
-                            options={{
-                              clientId: (paymentSettings.paypalMode === 'live' 
-                                ? paymentSettings.paypalClientId.trim() 
-                                : (paymentSettings.paypalSandboxClientId?.trim() || paymentSettings.paypalClientId.trim())),
-                              currency: "USD",
-                              intent: "capture",
-                              components: "buttons"
-                            }}
-                            key={(paymentSettings.paypalMode === 'live' ? paymentSettings.paypalClientId : (paymentSettings.paypalSandboxClientId || paymentSettings.paypalClientId)) + summary.grandTotal}
-                          >
-                            <PayPalButtons
-                              style={{ 
-                                layout: "vertical",
-                                shape: "rect",
-                                color: "blue",
-                                label: "paypal",
-                                height: 55
-                              }}
-                              forceReRender={[summary.amountToPay, paymentSettings.paypalClientId, paymentSettings.paypalSandboxClientId, paymentSettings.paypalMode, agreedToTerms]}
-                              createOrder={(data, actions) => {
-                                return actions.order.create({
-                                  intent: 'CAPTURE',
-                                  purchase_units: [
-                                    {
-                                      amount: {
-                                        value: summary.amountToPay.toFixed(2),
-                                        currency_code: "USD",
-                                      },
-                                      description: `${tour?.title} - ${selectedPackage?.name}`,
-                                    },
-                                  ],
-                                });
-                              }}
-                              onApprove={handlePayPalApprove}
-                              onError={(err) => {
-                                console.error("PayPal Error:", err);
-                                alert("Payment failed. Please ensure your Client ID is correct in Admin settings.");
-                              }}
-                            />
-                          </PayPalScriptProvider>
-                        </div>
-                      )}
-                      {(!paymentSettings || !(paymentSettings.paypalMode === 'live' ? paymentSettings.paypalClientId : (paymentSettings.paypalSandboxClientId || paymentSettings.paypalClientId))) && (
-                        <div className="text-gray-400 text-xs font-bold">
-                          PayPal is being configured...
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -3300,11 +3203,10 @@ const toggleAddOn = (addon: AddOn) => {
           ) : (
             <button
               onClick={() => handleFinalBooking()}
-              disabled={isBooking || !agreedToTerms || (paymentMethod === "paypal" && !!paymentSettings?.paypalClientId)}
+              disabled={isBooking || !agreedToTerms}
               className="bg-primary text-white px-8 py-4 rounded-full font-black uppercase tracking-widest text-[10px] shadow-lg shadow-primary/20 hover:opacity-90 disabled:opacity-50"
             >
-              {isBooking ? <Loader2 className="h-4 w-4 animate-spin" /> : 
-               (paymentMethod === "paypal" && (paymentSettings?.paypalClientId || paymentSettings?.paypalSandboxClientId) ? "Pay with PayPal" : "Confirm Booking")}
+              {isBooking ? <Loader2 className="h-4 w-4 animate-spin" /> : "Confirm Booking"}
             </button>
           )}
         </div>

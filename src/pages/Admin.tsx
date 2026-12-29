@@ -2810,13 +2810,7 @@ const BookingTimeManager = () => {
 
   const PaymentManager = () => {
   const [settings, setSettings] = useState({
-    paypalClientId: '',
-    paypalSecret: '',
-    paypalSandboxClientId: '',
-    paypalSandboxSecret: '',
-    paypalMode: 'sandbox' as 'live' | 'sandbox',
-    isPaypalEnabled: false,
-    creditCardEnabled: false,
+    isBankTransferEnabled: true,
     bankName: '',
     accountNumber: '',
     accountHolder: '',
@@ -2872,157 +2866,24 @@ const BookingTimeManager = () => {
         <div className="lg:col-span-2">
           <form onSubmit={handleSave} className="bg-white p-10 rounded-[10px] border border-gray-100 shadow-sm space-y-10">
             <div className="space-y-8">
-              {/* PayPal Header Toggle */}
-              <div className="flex items-center justify-between p-6 bg-orange-50/30 rounded-2xl border border-orange-100">
+              <div className="flex items-center justify-between p-6 bg-slate-50 rounded-2xl border border-slate-200">
                 <div className="flex items-center gap-4">
-                  <div className="h-12 w-12 rounded-xl bg-primary text-white flex items-center justify-center shadow-lg shadow-orange-100">
+                  <div className="h-12 w-12 rounded-xl bg-primary text-white flex items-center justify-center shadow-xs">
                     <Wallet className="h-6 w-6" />
                   </div>
                   <div>
-                    <h4 className="font-extrabold text-gray-900">PayPal Express Checkout</h4>
-                    <p className="text-xs text-primary font-bold mt-0.5">Primary Gateway</p>
+                    <h4 className="font-bold text-gray-900">Agent Invoice &amp; Bank Transfer</h4>
+                    <p className="text-xs text-slate-600 font-medium mt-0.5">Primary settlement channels for partner and direct bookings</p>
                   </div>
                 </div>
-                <div className="flex flex-col items-end gap-2">
-                  <div className="flex bg-gray-100 p-1 rounded-lg border border-gray-200">
-                    <button
-                      type="button"
-                      onClick={() => setSettings({...settings, paypalMode: 'sandbox'})}
-                      className={cn(
-                        "px-3 py-1.5 rounded-md text-[10px] font-black uppercase tracking-widest transition-all",
-                        settings.paypalMode === 'sandbox' 
-                          ? "bg-white text-orange-600 shadow-sm" 
-                          : "text-gray-400 hover:text-gray-600"
-                      )}
-                    >
-                      Sandbox
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSettings({...settings, paypalMode: 'live'})}
-                      className={cn(
-                        "px-3 py-1.5 rounded-md text-[10px] font-black uppercase tracking-widest transition-all",
-                        settings.paypalMode === 'live' 
-                          ? "bg-white text-primary shadow-sm" 
-                          : "text-gray-400 hover:text-gray-600"
-                      )}
-                    >
-                      Live
-                    </button>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer group">
-                    <input 
-                      type="checkbox" 
-                      checked={settings.isPaypalEnabled}
-                      onChange={e => setSettings({...settings, isPaypalEnabled: e.target.checked})}
-                      className="sr-only peer" 
-                    />
-                    <div className="w-14 h-7 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[4px] after:left-[4px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
-                  </label>
-                </div>
-              </div>
-
-              {/* Client ID Section */}
-              <div className={cn("space-y-6 transition-all duration-500", !settings.isPaypalEnabled && "opacity-40 grayscale pointer-events-none")}>
-                {settings.paypalMode === 'live' ? (
-                  <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-primary tracking-widest uppercase flex items-center gap-1.5">
-                        <div className="h-1.5 w-1.5 rounded-full bg-orange-500 animate-pulse" />
-                        Live PayPal Client ID
-                      </label>
-                      <div className="relative group">
-                        <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                          <CreditCard className="h-4 w-4 text-gray-300 group-focus-within:text-orange-500 transition-colors" />
-                        </div>
-                        <input 
-                          type="text"
-                          placeholder="Enter your Production Client ID"
-                          value={settings.paypalClientId}
-                          onChange={e => setSettings({...settings, paypalClientId: e.target.value})}
-                          className="w-full rounded-xl border-2 border-gray-50 bg-gray-50/50 p-4 pl-12 focus:border-orange-500 focus:bg-white focus:outline-none transition-all font-mono text-sm tracking-tight"
-                        />
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-gray-400 tracking-widest uppercase">Live Client Secret (Optional)</label>
-                      <input 
-                        type="password"
-                        placeholder="Required for some advanced features"
-                        value={settings.paypalSecret || ''}
-                        onChange={e => setSettings({...settings, paypalSecret: e.target.value})}
-                        className="w-full rounded-xl border-2 border-gray-50 bg-gray-50/50 p-4 focus:border-orange-500 focus:bg-white focus:outline-none transition-all font-mono text-sm tracking-tight"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-orange-600 tracking-widest uppercase flex items-center gap-1.5">
-                        <div className="h-1.5 w-1.5 rounded-full bg-orange-500" />
-                        Sandbox PayPal Client ID
-                      </label>
-                      <div className="relative group">
-                        <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                          <Icons.Terminal className="h-4 w-4 text-gray-300 group-focus-within:text-orange-500 transition-colors" />
-                        </div>
-                        <input 
-                          type="text"
-                          placeholder="Enter your Sandbox Client ID"
-                          value={settings.paypalSandboxClientId || ''}
-                          onChange={e => setSettings({...settings, paypalSandboxClientId: e.target.value})}
-                          className="w-full rounded-xl border-2 border-gray-50 bg-gray-50/50 p-4 pl-12 focus:border-orange-500 focus:bg-white focus:outline-none transition-all font-mono text-sm tracking-tight"
-                        />
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-gray-400 tracking-widest uppercase">Sandbox Client Secret (Optional)</label>
-                      <input 
-                        type="password"
-                        placeholder="Enter your Sandbox Client Secret"
-                        value={settings.paypalSandboxSecret || ''}
-                        onChange={e => setSettings({...settings, paypalSandboxSecret: e.target.value})}
-                        className="w-full rounded-xl border-2 border-gray-50 bg-gray-50/50 p-4 focus:border-orange-500 focus:bg-white focus:outline-none transition-all font-mono text-sm tracking-tight"
-                      />
-                    </div>
-                  </div>
-                )}
-                
-                <div className="bg-gray-50 p-4 rounded-xl flex gap-3 text-gray-400">
-                  <Info className="h-4 w-4 shrink-0 text-primary mt-0.5" />
-                  <p className="text-[10px] leading-relaxed font-medium capitalize">
-                    {settings.paypalMode === 'live' ? (
-                      <>Retrieve your <span className="text-gray-900 font-bold">Live Credentials</span> from the <a href="https://developer.paypal.com/dashboard/applications/live" target="_blank" className="text-primary underline font-black">Production Dashboard</a>.</>
-                    ) : (
-                      <>
-                        Test transactions using your <span className="text-gray-900 font-bold">Sandbox Credentials</span>. 
-                        <br />
-                        <span className="text-orange-600 font-black mt-1 block">Important: Log in with a "Personal" buyer account from <a href="https://developer.paypal.com/dashboard/accounts" target="_blank" className="underline">PayPal Accounts</a>. You cannot pay using your Business/Merchant account.</span>
-                      </>
-                    )}
-                  </p>
-                </div>
-              </div>
-
-              {/* Advanced CC Toggle */}
-              <div className={cn("pt-6 border-t border-gray-50 transition-all duration-500", !settings.isPaypalEnabled && "opacity-0 invisible h-0 overflow-hidden")}>
-                <label className="flex items-center gap-4 cursor-pointer group p-4 hover:bg-gray-50 rounded-xl transition-all">
-                  <div className={cn(
-                    "h-6 w-6 rounded border-2 flex items-center justify-center transition-all",
-                    settings.creditCardEnabled ? "bg-primary border-primary text-white" : "border-gray-200"
-                  )}>
-                    {settings.creditCardEnabled && <Check className="h-4 w-4" />}
-                  </div>
+                <label className="relative inline-flex items-center cursor-pointer group">
                   <input 
-                    type="checkbox"
-                    checked={settings.creditCardEnabled}
-                    onChange={e => setSettings({...settings, creditCardEnabled: e.target.checked})}
-                    className="hidden"
+                    type="checkbox" 
+                    checked={settings.isBankTransferEnabled ?? true}
+                    onChange={e => setSettings({...settings, isBankTransferEnabled: e.target.checked})}
+                    className="sr-only peer" 
                   />
-                  <div>
-                    <span className="text-sm font-black text-gray-900 group-hover:text-primary transition-colors">Direct Card Entry</span>
-                    <p className="text-[10px] text-gray-400 font-bold uppercase tracking-tighter">Allow customers to pay via card without leaving checkout</p>
-                  </div>
+                  <div className="w-14 h-7 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[4px] after:left-[4px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
                 </label>
               </div>
 
@@ -3137,18 +2998,10 @@ const BookingTimeManager = () => {
           </div>
 
           <div className="rounded-[10px] border border-gray-100 p-8 space-y-4">
-            <h4 className="text-xs font-black text-gray-900 tracking-widest uppercase">Transaction Preview</h4>
-            <div className="p-4 rounded-xl bg-gray-50 space-y-2">
-              <div className="flex justify-between text-[10px] font-bold text-gray-400">
-                <span>Fee (2.9% + $0.30)</span>
-                <span>-$3.20</span>
-              </div>
-              <div className="flex justify-between text-xs font-black text-primary border-t border-gray-100 pt-2">
-                <span>Next Payout Deposit</span>
-                <span>$96.80</span>
-              </div>
+            <h4 className="text-xs font-black text-gray-900 tracking-widest uppercase">Settlement Channels</h4>
+            <div className="p-4 rounded-xl bg-gray-50 space-y-2 text-xs text-slate-600 font-medium">
+              <p>Bookings are settled via partner agent invoicing, manual bank transfer, or cash on arrival.</p>
             </div>
-            <p className="text-[9px] text-gray-400">Estimated for a $100.00 booking through PayPal Express.</p>
           </div>
         </div>
       </div>
@@ -3832,18 +3685,24 @@ const CommunicationManager = () => {
       };
 
       if (currentProvider === 'waba') {
-        bodyData.wabaAccessToken = settings.wabaAccessToken;
-        bodyData.wabaPhoneNumberId = settings.wabaPhoneNumberId;
-        bodyData.wabaTemplateName = settings.wabaTemplateName;
+        if (settings.wabaAccessToken && !settings.wabaAccessToken.includes('••••')) {
+          bodyData.wabaAccessToken = settings.wabaAccessToken;
+        }
+        if (settings.wabaPhoneNumberId) bodyData.wabaPhoneNumberId = settings.wabaPhoneNumberId;
+        if (settings.wabaTemplateName) bodyData.wabaTemplateName = settings.wabaTemplateName;
         bodyData.wabaLanguageCode = settings.wabaLanguageCode || 'en';
       } else {
-        bodyData.token = settings.openwaApiKey;
-        bodyData.baseUrl = settings.openwaBaseUrl || 'https://openwa-dashboard-production-b24e.up.railway.app';
-        bodyData.sessionId = settings.openwaSessionId;
+        const hasExplicitKey = Boolean(settings.openwaApiKey && !settings.openwaApiKey.includes('••••'));
+        if (hasExplicitKey) {
+          bodyData.token = settings.openwaApiKey;
+          if (settings.openwaBaseUrl) bodyData.baseUrl = settings.openwaBaseUrl;
+        }
+        if (settings.openwaSessionId) bodyData.sessionId = settings.openwaSessionId;
       }
 
       const response = await fetch('/api/send-whatsapp', {
         method: 'POST',
+        credentials: 'include',
         headers: { 
           'Content-Type': 'application/json',
           ...(idToken ? { 'Authorization': `Bearer ${idToken}` } : {})

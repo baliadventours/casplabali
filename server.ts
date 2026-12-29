@@ -9,8 +9,7 @@ import dotenv from "dotenv";
 import compression from "compression";
 import axios from "axios";
 import multer from "multer";
-import admin from "firebase-admin";
-import { getAdminApp, getAdminDb, safeVerifyIdToken, verifyAdmin, verifyUser, getDocViaRest, createDocViaRest, resolveGeminiApiKey, resolveAllGeminiApiKeys } from "./src/services/firebaseAdmin.js";
+import { getBackendDb, verifyAdmin, verifyUser, getDocViaD1, createDocViaD1, resolveGeminiApiKey, resolveAllGeminiApiKeys } from "./src/services/d1Backend.js";
 import { handleSendEmail } from "./src/services/emailHandler.js";
 import { sendWhatsAppMessage, formatWhatsAppMessage, sendWhatsAppTemplateMessage } from "./src/services/whatsappHandler.js";
 import { generateVoucherPdf } from "./src/services/email/voucherGenerator.js";
@@ -64,36 +63,6 @@ async function resolveExpressActor(req: any) {
       );
       if (actor.authenticated) return actor;
     } catch {
-      // ignore and fall back to Firebase check
-    }
-  }
-  if (token) {
-    const adminCheck = await verifyAdmin(token).catch(() => null);
-    if (adminCheck?.isAdmin) {
-      return {
-        authenticated: true,
-        isStaff: true,
-        isManagerOrBoss: true,
-        isBoss: true,
-        uid: adminCheck.decodedToken?.uid || "admin",
-        email: adminCheck.decodedToken?.email || "",
-        role: "boss",
-      };
-    }
-    try {
-      const decoded = await safeVerifyIdToken(token);
-      if (decoded?.uid) {
-        return {
-          authenticated: true,
-          isStaff: false,
-          isManagerOrBoss: false,
-          isBoss: false,
-          uid: decoded.uid,
-          email: decoded.email || "",
-          role: "customer",
-        };
-      }
-    } catch {
       // unauthenticated
     }
   }
@@ -128,138 +97,13 @@ function checkExpressRateLimit(key: string, maxRequests: number, windowMs: numbe
 
 dotenv.config();
 
-// const db = getAdminDb();
-
 // Test environment variables
 console.log("[Server] Checking environment variables...");
+console.log(`[Server] DB_BACKEND: Cloudflare D1 (local SQLite in dev)`);
 console.log(`[Server] GEMINI_API_KEY: ${process.env.GEMINI_API_KEY ? "CONFIGURED" : "MISSING"}`);
-console.log(`[Server] FIREBASE_PROJECT_ID: ${process.env.VITE_FIREBASE_PROJECT_ID ? "CONFIGURED" : "MISSING"}`);
 console.log(`[Server] OPENWA_API_KEY: ${process.env.OPENWA_API_KEY || process.env.WHAPI_TOKEN ? "CONFIGURED" : "MISSING"}`);
 console.log(`[Server] RESEND_API_KEY: ${process.env.RESEND_API_KEY ? "CONFIGURED" : "MISSING"}`);
 console.log(`[Server] SENDER_EMAIL: ${process.env.SENDER_EMAIL || "NOT SET (will use fallback)"}`);
-
-// --- CONVERSANT FIRESTORE REST API HELPERS (BYPASS GCP ADC CONSTRAINTS FOR PREVIEWS) ---
-function parseRestValue(value: any): any {
-  if (!value) return null;
-  if ('stringValue' in value) return value.stringValue;
-  if ('booleanValue' in value) return value.booleanValue;
-  if ('integerValue' in value) return parseInt(value.integerValue, 10);
-  if ('doubleValue' in value) return parseFloat(value.doubleValue);
-  if ('timestampValue' in value) return value.timestampValue;
-  if ('arrayValue' in value) {
-    const values = value.arrayValue.values || [];
-    return values.map((v: any) => parseRestValue(v));
-  }
-  if ('mapValue' in value) {
-    const fields = value.mapValue.fields || {};
-    const res: any = {};
-    for (const [k, v] of Object.entries(fields)) {
-      res[k] = parseRestValue(v);
-    }
-    return res;
-  }
-  if ('nullValue' in value) return null;
-  return value;
-}
-
-function parseRestDocument(doc: any) {
-  if (!doc || !doc.fields) return null;
-  const idStr = doc.name ? doc.name.split('/').pop() : '';
-  const parsed: any = { id: idStr };
-  for (const [key, val] of Object.entries(doc.fields)) {
-    parsed[key] = parseRestValue(val);
-  }
-  return parsed;
-}
-
-async function fetchFromREST(
-  collectionName: string,
-  docId?: string,
-  queryOptions?: { 
-    whereFilters?: Array<{ field: string; op: 'EQUAL' | 'IN'; value: any }>;
-    orderByField?: string;
-    direction?: 'ASCENDING' | 'DESCENDING';
-    limit?: number;
-  }
-) {
-  let projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0785892115';
-  let databaseId = process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '(default)';
-  let apiKey = '';
-
-  try {
-    const configPath = path.resolve(process.cwd(), "firebase-applet-config.json");
-    if (fs.existsSync(configPath)) {
-      const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      projectId = config.projectId || projectId;
-      databaseId = config.firestoreDatabaseId || databaseId;
-      apiKey = config.apiKey || apiKey;
-    }
-  } catch (e) {}
-
-  if (docId) {
-    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/${collectionName}/${docId}${apiKey ? `?key=${apiKey}` : ''}`;
-    const res = await axios.get(url);
-    return parseRestDocument(res.data);
-  } else {
-    const structuredQuery: any = {
-      from: [{ collectionId: collectionName }]
-    };
-
-    if (queryOptions?.whereFilters && queryOptions.whereFilters.length > 0) {
-      if (queryOptions.whereFilters.length === 1) {
-        const filter = queryOptions.whereFilters[0];
-        structuredQuery.where = {
-          fieldFilter: {
-            field: { fieldPath: filter.field },
-            op: filter.op,
-            value: typeof filter.value === 'string' 
-              ? { stringValue: filter.value }
-              : (Array.isArray(filter.value) 
-                ? { arrayValue: { values: filter.value.map(v => ({ stringValue: v })) } }
-                : { booleanValue: filter.value })
-          }
-        };
-      } else {
-        structuredQuery.where = {
-          compositeFilter: {
-            op: 'AND',
-            filters: queryOptions.whereFilters.map(f => ({
-              fieldFilter: {
-                field: { fieldPath: f.field },
-                op: f.op,
-                value: typeof f.value === 'string'
-                  ? { stringValue: f.value }
-                  : (Array.isArray(f.value)
-                    ? { arrayValue: { values: f.value.map(v => ({ stringValue: v })) } }
-                    : { booleanValue: f.value })
-              }
-            }))
-          }
-        };
-      }
-    }
-
-    if (queryOptions?.orderByField) {
-      structuredQuery.orderBy = [{
-        field: { fieldPath: queryOptions.orderByField },
-        direction: queryOptions.direction || 'ASCENDING'
-      }];
-    }
-
-    if (queryOptions?.limit) {
-      structuredQuery.limit = queryOptions.limit;
-    }
-
-    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents:runQuery${apiKey ? `?key=${apiKey}` : ''}`;
-    const res = await axios.post(url, { structuredQuery });
-    
-    const documents = (res.data || [])
-      .map((item: any) => item.document ? parseRestDocument(item.document) : null)
-      .filter(Boolean);
-    
-    return documents;
-  }
-}
 
 // Robust Gemini API helper that uses verified active free-tier models with strict timeout & multi-key fallback protection.
 export async function generateContentWithFallback(ai: any, params: any) {
@@ -444,12 +288,7 @@ function resolveListenHost(): string {
 
 // Start of server logic
 export async function createServer() {
-  let db: any = null;
-  try {
-    db = getAdminDb();
-  } catch (err) {
-    console.warn("[Server] Firebase Admin initialization skipped on startup:", (err as any)?.message || err);
-  }
+  const db = getBackendDb();
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
@@ -597,9 +436,14 @@ export async function createServer() {
   });
 
   app.use(compression());
-  app.use(express.json({ limit: "10mb" }));
+  app.use(express.json({
+    limit: "10mb",
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }));
   registerLocalD1Routes(app, {
-    sendEmail: (payload) => handleSendEmail(payload as any),
+    sendEmail: (payload) => handleSendEmail(payload as any, undefined, { trustedInternal: true }),
   });
 
   // Configure multer for in-memory file uploads (max 10MB)
@@ -634,31 +478,28 @@ export async function createServer() {
       const sanitizedName = file.originalname.replace(/[^a-zA-Z0-9_.-]/g, "_");
       const base64Data = file.buffer.toString("base64");
 
-      // 1. Primary path: Store in Firestore `uploads` collection via REST (persists in Firebase database)
+      // 1. Primary path: Store in D1 `uploads` collection
       if (file.buffer.length < 750000) {
         try {
-          const restData = await createDocViaRest("uploads", {
+          const savedDoc = await createDocViaD1("uploads", {
             name: sanitizedName,
             mimetype: file.mimetype || "image/webp",
             base64: base64Data,
             createdAt: new Date().toISOString()
-          }, req);
+          });
 
-          if (restData && restData.name) {
-            const docId = restData.name.split("/").pop();
-            if (docId) {
-              setBoundedUploadCache(docId, {
-                buffer: file.buffer,
-                mimetype: file.mimetype || "image/webp",
-                name: sanitizedName
-              });
-              const downloadUrl = `/api/uploads/${docId}`;
-              console.log("[Server Upload] Firestore upload successful! URL:", downloadUrl);
-              return res.json({ success: true, url: downloadUrl });
-            }
+          if (savedDoc && savedDoc.id) {
+            setBoundedUploadCache(savedDoc.id, {
+              buffer: file.buffer,
+              mimetype: file.mimetype || "image/webp",
+              name: sanitizedName
+            });
+            const downloadUrl = `/api/uploads/${savedDoc.id}`;
+            console.log("[Server Upload] D1 upload successful! URL:", downloadUrl);
+            return res.json({ success: true, url: downloadUrl });
           }
-        } catch (restErr: any) {
-          console.warn("[Server Upload] Firestore REST upload warning:", restErr.message || restErr);
+        } catch (dbErr: any) {
+          console.warn("[Server Upload] D1 upload warning:", dbErr.message || dbErr);
         }
       }
 
@@ -740,17 +581,8 @@ export async function createServer() {
         return res.end(buffer);
       }
 
-      // 3. Fetch from Firestore `uploads` collection via REST (fast, no Admin SDK gRPC timeout)
-      let data: any = await getDocViaRest("uploads", id, undefined, req);
-      if (!data) {
-        try {
-          const adminDb = getAdminDb();
-          const docSnap = await adminDb.collection("uploads").doc(id).get();
-          if (docSnap.exists) {
-            data = docSnap.data();
-          }
-        } catch (e) {}
-      }
+      // 3. Fetch from D1 `uploads` collection
+      const data: any = await getDocViaD1("uploads", id);
 
       if (!data || !data.base64) {
         return res.status(404).send("File not found");
@@ -783,7 +615,7 @@ export async function createServer() {
     } catch (error: any) {
       console.error("[Email Proxy Error]:", error);
       res.status(500).json({ 
-        error: error.message || "Internal server error"
+        error: "Internal server error"
       });
     }
   });
@@ -897,14 +729,12 @@ export async function createServer() {
       // Use the safe resolver which handles Admin SDK and REST fallbacks
       const resolvedConfig = await resolveEmailConfig();
 
-      // Fetch email_logs via Admin SDK first
+      // Fetch email_logs from D1
       let logs: any[] = [];
-      let firestoreConfigFound = false;
+      let firestoreConfigFound = true;
 
       try {
-        const db = getAdminDb();
         const logsSnap = await db.collection("email_logs").orderBy("createdAt", "desc").limit(30).get();
-        firestoreConfigFound = true;
         if (!logsSnap.empty) {
           logs = logsSnap.docs.map((doc: any) => {
             const data = doc.data() || {};
@@ -915,45 +745,9 @@ export async function createServer() {
             };
           });
         }
-      } catch (sdkErr: any) {
-        console.warn("[Diagnostic Admin SDK logs fetch failed, trying REST fallback]:", sdkErr.message);
-        
-        // Fetch email_logs via REST API as fallback
-        const rootPath = process.cwd();
-        const configPath = path.resolve(rootPath, "firebase-applet-config.json");
-
-        if (fs.existsSync(configPath)) {
-          firestoreConfigFound = true;
-          const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-          const projectId = config.projectId;
-          const databaseId = config.firestoreDatabaseId || "(default)";
-          const apiKey = config.apiKey;
-          const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/email_logs?key=${apiKey}&pageSize=30`;
-          
-          try {
-            const restRes = await axios.get(url);
-            if (restRes.data && restRes.data.documents) {
-              logs = restRes.data.documents.map((doc: any) => {
-                const fields = doc.fields || {};
-                const mapped: Record<string, any> = {};
-                for (const [key, val] of Object.entries(fields)) {
-                  const v = val as any;
-                  if ('stringValue' in v) mapped[key] = v.stringValue;
-                  else if ('booleanValue' in v) mapped[key] = v.booleanValue;
-                  else if ('integerValue' in v) mapped[key] = parseInt(v.integerValue, 10);
-                  else if ('doubleValue' in v) mapped[key] = parseFloat(v.doubleValue);
-                }
-                return {
-                  id: doc.name.split("/").pop(),
-                  ...mapped,
-                  createdAt: doc.createTime
-                };
-              });
-            }
-          } catch (restErr: any) {
-            console.warn("[Diagnostic REST logs fetch failed]:", restErr.message);
-          }
-        }
+      } catch (dbErr: any) {
+        console.warn("[Diagnostic D1 logs fetch failed]:", dbErr.message);
+        firestoreConfigFound = false;
       }
 
       // Safely mask secret values
@@ -1091,7 +885,7 @@ export async function createServer() {
 
     } catch (error: any) {
       console.error("[AI Content Gen Error]:", error);
-      res.status(500).json({ error: error.message || "Failed to generate AI contents." });
+      res.status(500).json({ error: "Failed to generate AI contents." });
     }
   });
 
@@ -1200,7 +994,7 @@ export async function createServer() {
 
     } catch (error: any) {
       console.error("[Grounded Concierge Error]:", error);
-      res.status(500).json({ error: error.message || "Failed to process chat consultation." });
+      res.status(500).json({ error: "Failed to process chat consultation." });
     }
   });
 
@@ -1302,7 +1096,7 @@ The output MUST be in valid JSON format according to the schema provided.`,
       res.json(JSON.parse(text));
     } catch (error: any) {
       console.error("[Generate Tour Server Error]:", error);
-      res.status(500).json({ error: error.message || "Failed to generate tour" });
+      res.status(500).json({ error: "Failed to generate tour" });
     }
   });
 
@@ -1373,7 +1167,7 @@ Respond strictly in valid JSON matching the schema.`,
       res.json(JSON.parse(text));
     } catch (error: any) {
       console.error("[Generate Inventory Server Error]:", error);
-      res.status(500).json({ error: error.message || "Failed to generate inventory description" });
+      res.status(500).json({ error: "Failed to generate inventory description" });
     }
   });
 
@@ -1448,7 +1242,7 @@ The output MUST be in valid JSON format including title, excerpt, full HTML cont
       res.json(JSON.parse(text));
     } catch (error: any) {
       console.error("[Generate Blog Server Error]:", error);
-      res.status(500).json({ error: error.message || "Failed to generate blog post" });
+      res.status(500).json({ error: "Failed to generate blog post" });
     }
   });
 
@@ -1465,22 +1259,22 @@ The output MUST be in valid JSON format including title, excerpt, full HTML cont
         return res.status(400).json({ error: "Gemini API Key is not configured on the server." });
       }
 
-      // Fetch active tours context from REST (fast, avoids Admin SDK timeout)
+      // Fetch active tours context from D1
       let availableTours: any[] = [];
       try {
-        const toursRest = await fetchFromREST('tours', undefined, {
-          whereFilters: [{ field: 'status', op: 'EQUAL', value: 'active' }],
-          limit: 20
+        const toursSnap = await db.collection('tours').where('status', '==', 'active').limit(20).get();
+        availableTours = toursSnap.docs.map((doc: any) => {
+          const t = doc.data() || {};
+          return {
+            id: doc.id,
+            title: t.title,
+            slug: t.slug,
+            category: t.category,
+            highlights: Array.isArray(t.highlights) ? t.highlights.join(', ') : ''
+          };
         });
-        availableTours = (toursRest || []).map((t: any) => ({
-          id: t.id,
-          title: t.title,
-          slug: t.slug,
-          category: t.category,
-          highlights: Array.isArray(t.highlights) ? t.highlights.join(', ') : ''
-        }));
-      } catch (restErr: any) {
-        console.warn("[Itinerary Fetch REST warning]:", restErr.message);
+      } catch (dbErr: any) {
+        console.warn("[Itinerary Fetch D1 warning]:", dbErr.message);
       }
 
       const { GoogleGenAI, Type } = await import("@google/genai");
@@ -1608,7 +1402,7 @@ RULES:
       res.json(JSON.parse(text));
     } catch (error: any) {
       console.error("[Generate Itinerary Server Error]:", error);
-      res.status(500).json({ error: error.message || "Failed to generate itinerary" });
+      res.status(500).json({ error: "Failed to generate itinerary" });
     }
   });
 
@@ -1736,6 +1530,19 @@ RULES:
         role: m?.role === "assistant" || m?.role === "model" ? m.role : "user",
         ...(typeof m?.content === "string" ? { content: m.content.slice(0, 4000) } : {}),
         ...(typeof m?.text === "string" ? { text: m.text.slice(0, 4000) } : {}),
+        ...(typeof m?.parts === "string"
+          ? { parts: m.parts.slice(0, 4000) }
+          : Array.isArray(m?.parts)
+          ? {
+              parts: m.parts.slice(0, 10).map((p: any) =>
+                typeof p === "string"
+                  ? p.slice(0, 4000)
+                  : p && typeof p.text === "string"
+                  ? { ...p, text: p.text.slice(0, 4000) }
+                  : p
+              ),
+            }
+          : {}),
       }));
       const hostHeader = String(req.headers.host || "").trim();
       const origin = process.env.APP_URL || (hostHeader ? `https://${hostHeader}` : "");
@@ -1825,24 +1632,27 @@ RULES:
         return res.json({ success: false, error: 'WhatsApp is disabled in settings' });
       }
 
+      const effectiveBooking = dbBooking || (authResult.isAdmin ? booking : null);
       let message = '';
-      let targetNumber = receiver || booking?.customerData?.phone;
+      let targetNumber = authResult.isAdmin
+        ? (receiver || effectiveBooking?.customerData?.phone)
+        : effectiveBooking?.customerData?.phone;
 
       if (finalMessageContent) {
         message = finalMessageContent;
       } else if (type === 'booking_confirmation') {
         const template = settings.whatsappTemplates?.booking_confirmation?.message || 
           "Halo {{customerName}}, booking anda untuk {{tourTitle}} pada tanggal {{date}} telah dikonfirmasi. Booking ID: {{bookingId}}";
-        message = formatWhatsAppMessage(template, booking);
+        message = formatWhatsAppMessage(template, effectiveBooking);
       } else if (type === 'admin_notification') {
         const template = settings.whatsappTemplates?.admin_notification?.message || 
           "New Booking Alert! {{customerName}} booked {{tourTitle}} for {{date}}. Total: {{totalAmount}}";
-        message = formatWhatsAppMessage(template, booking);
+        message = formatWhatsAppMessage(template, effectiveBooking);
         targetNumber = settings.adminNotificationPhone;
       } else if (type === 'booking_status_updated') {
         const template = settings.whatsappTemplates?.booking_status_updated?.message || 
           "Halo {{customerName}}, status booking anda {{bookingId}} telah diperbarui menjadi: {{status}}";
-        message = formatWhatsAppMessage(template, booking);
+        message = formatWhatsAppMessage(template, effectiveBooking);
       }
 
       if (!targetNumber) {
@@ -1852,24 +1662,24 @@ RULES:
       let fileToSend = file;
       let filenameToSend = filename;
 
-      if (!fileToSend && booking) {
+      if (!fileToSend && effectiveBooking) {
         if (attachManifest) {
           try {
             const config = await resolveEmailConfig();
-            const pdfBuffer = await generateManifestPdf(booking, config);
+            const pdfBuffer = await generateManifestPdf(effectiveBooking, config);
             fileToSend = `data:application/pdf;base64,${pdfBuffer.toString('base64')}`;
-            filenameToSend = filename || `Tour-Manifest-${booking.id.substring(0, 8).toUpperCase()}.pdf`;
-            console.log(`[API /api/send-whatsapp] Automatically generated Manifest PDF for booking ${booking.id}`);
+            filenameToSend = filename || `Tour-Manifest-${String(effectiveBooking.id || '').substring(0, 8).toUpperCase()}.pdf`;
+            console.log(`[API /api/send-whatsapp] Automatically generated Manifest PDF for booking ${effectiveBooking.id}`);
           } catch (manifestErr: any) {
             console.error(`[API /api/send-whatsapp] Failed to auto-generate Manifest PDF:`, manifestErr);
           }
         } else if (attachVoucher) {
           try {
             const config = await resolveEmailConfig();
-            const pdfBuffer = await generateVoucherPdf(booking, config);
+            const pdfBuffer = await generateVoucherPdf(effectiveBooking, config);
             fileToSend = `data:application/pdf;base64,${pdfBuffer.toString('base64')}`;
-            filenameToSend = filename || `Tour-Voucher-${booking.id.substring(0, 8).toUpperCase()}.pdf`;
-            console.log(`[API /api/send-whatsapp] Automatically generated Tour Voucher PDF for booking ${booking.id}`);
+            filenameToSend = filename || `Tour-Voucher-${String(effectiveBooking.id || '').substring(0, 8).toUpperCase()}.pdf`;
+            console.log(`[API /api/send-whatsapp] Automatically generated Tour Voucher PDF for booking ${effectiveBooking.id}`);
           } catch (voucherErr: any) {
             console.error(`[API /api/send-whatsapp] Failed to auto-generate Tour Voucher PDF:`, voucherErr);
           }
@@ -1885,7 +1695,7 @@ RULES:
         phoneNumberId: (allowOverrides && wabaPhoneNumberId) || settings.wabaPhoneNumberId,
         templateName: (allowOverrides && wabaTemplateName) || settings.wabaTemplateName,
         languageCode: (allowOverrides && wabaLanguageCode) || settings.wabaLanguageCode || 'en',
-        booking: booking,
+        booking: effectiveBooking,
         type: type
       };
 
@@ -1920,7 +1730,7 @@ RULES:
       res.json(result);
     } catch (error: any) {
       console.error("[WhatsApp Proxy Error]:", error);
-      res.status(500).json({ error: error.message || "Internal server error" });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -2041,7 +1851,7 @@ RULES:
       const token = req.query['hub.verify_token'];
       const challenge = req.query['hub.challenge'];
 
-      console.log(`[WhatsApp Webhook GET] Verification handshake requested. Mode: ${mode}, Token: ${token}`);
+      console.log(`[WhatsApp Webhook GET] Verification handshake requested. Mode: ${mode}`);
 
       if (mode && token) {
         if (mode === 'subscribe') {
@@ -2060,7 +1870,13 @@ RULES:
             return res.status(503).type('text/plain').send("Webhook verify token not configured");
           }
 
-          if (token === expectedVerifyToken) {
+          const providedBuf = Buffer.from(String(token));
+          const expectedBuf = Buffer.from(expectedVerifyToken);
+          const tokenMatches =
+            providedBuf.length === expectedBuf.length &&
+            crypto.timingSafeEqual(providedBuf, expectedBuf);
+
+          if (tokenMatches) {
             console.log("[WhatsApp Webhook GET] Handshake SUCCESSFUL!");
             return res.status(200).type('text/plain').send(String(challenge || ''));
           } else {
@@ -2340,8 +2156,10 @@ RULES:
         console.log(`[WhatsApp Webhook Register] Session resolve warning during registration: ${err.message}`);
       }
 
+      const configuredOrigin = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
       const protocol = reqHost.includes('localhost') || reqHost.includes('127.0.0.1') ? 'http' : 'https';
-      const currentWebhookUrl = `${protocol}://${reqHost}/api/whatsapp/webhook`;
+      const baseOrigin = configuredOrigin || `${protocol}://${reqHost}`;
+      const currentWebhookUrl = `${baseOrigin}/api/whatsapp/webhook`;
       console.log(`[WhatsApp Webhook Register] Harmonizing gateway to push events to: "${currentWebhookUrl}" on session: "${uuid}"`);
 
       const methodPath = `${baseUrl.replace(/\/$/, '')}/api/sessions/${uuid}`;
@@ -3585,21 +3403,13 @@ RULES:
     // 3. Database Fetch (The "Gold Standard" Layer - with resilient permission-proof REST fallback)
     let settings: any = null;
     try {
-      // Fetch site-wide settings first
+      // Fetch site-wide settings from D1
       const settingsSnap = await db.collection('settings').doc('general').get();
       if (settingsSnap.exists) {
         settings = settingsSnap.data() || {};
-        console.log("[SEO Admin] Successfully fetched general settings via Admin SDK");
       }
-    } catch (e: any) {
-      try {
-        settings = await fetchFromREST('settings', 'general');
-        if (settings) {
-          console.log("[SEO Channel] Successfully matched general settings");
-        }
-      } catch (restErr: any) {
-        // Fallback silently to defaults
-      }
+    } catch {
+      // Fallback silently to defaults
     }
 
     if (settings) {
@@ -3668,27 +3478,8 @@ RULES:
           
           featured = featuredToursSnap.docs.map(doc => pruneTour({ id: doc.id, ...doc.data() })).filter(Boolean);
           categories = categoriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-          console.log("[SEO Admin] Successfully preloaded and pruned home content via Admin SDK");
-        } catch (adminHomeErr: any) {
-          try {
-            const [featuredRest, categoriesRest] = await Promise.all([
-              fetchFromREST('tours', undefined, {
-                whereFilters: [{ field: 'status', op: 'IN', value: ['published', 'active'] }],
-                orderByField: 'createdAt',
-                direction: 'DESCENDING',
-                limit: 12
-              }),
-              fetchFromREST('categories', undefined, {
-                orderByField: 'name',
-                direction: 'ASCENDING'
-              })
-            ]);
-            featured = (featuredRest || []).map(pruneTour).filter(Boolean);
-            categories = categoriesRest || [];
-            console.log("[SEO Channel] Successfully preloaded and pruned dynamic home content list");
-          } catch (restHomeErr: any) {
-            // Silently fallback to standard empty arrays
-          }
+        } catch {
+          // Silently fallback to standard empty arrays
         }
         
         seo.preloadedData = { 
@@ -3704,25 +3495,9 @@ RULES:
           const querySnap = await db.collection(collection).where('slug', '==', slug).limit(1).get();
           if (!querySnap.empty) {
             docData = { id: querySnap.docs[0].id, ...querySnap.docs[0].data() };
-            console.log(`[SEO Admin] Successfully fetched single doc (${collection}/${slug}) via Admin SDK`);
           }
-        } catch (adminDocErr: any) {
-          try {
-            // Retrieve the resource strictly by slug, matching the equivalent Admin SDK query.
-            // This prevents mismatching statuses where tours use 'active' and posts use 'published'.
-            const docsList = await fetchFromREST(collection, undefined, {
-              whereFilters: [
-                { field: 'slug', op: 'EQUAL', value: slug }
-              ],
-              limit: 1
-            });
-            if (docsList && docsList.length > 0) {
-              docData = docsList[0];
-              console.log(`[SEO Channel] Successfully matched single resource: ${collection}/${slug}`);
-            }
-          } catch (restDocErr: any) {
-            // Silently fallback
-          }
+        } catch {
+          // Silently fallback
         }
 
         if (docData) {

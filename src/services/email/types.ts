@@ -1,5 +1,3 @@
-import admin from "firebase-admin";
-
 export interface EmailConfig {
   emailProvider: string;
   emailApiKey?: string;
@@ -38,7 +36,7 @@ export interface EmailLogEntry {
   subject: string;
   status: "success" | "skipped" | "failed";
   reason?: string;
-  createdAt: admin.firestore.FieldValue;
+  createdAt: string;
   provider: string;
   errorDetails?: string;
 }

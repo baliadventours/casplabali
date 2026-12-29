@@ -40,23 +40,41 @@ function parseCookieValue(cookieHeader: string | undefined, name: string): strin
     if (eq === -1) continue;
     if (part.slice(0, eq).trim() === name) {
       const raw = part.slice(eq + 1).trim();
-      return raw ? decodeURIComponent(raw) : null;
+      if (!raw) return null;
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
 }
 
+const expressD1RateBuckets = new Map<string, { count: number; resetAt: number }>();
+function checkLocalRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const existing = expressD1RateBuckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    expressD1RateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (existing.count >= maxRequests) return false;
+  existing.count += 1;
+  return true;
+}
+
 function setSessionCookie(res: Response, token: string, secure: boolean) {
   const encoded = encodeURIComponent(token);
   const cookie = secure
-    ? `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_MAX_AGE_SEC}`
+    ? `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`
     : `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`;
   res.setHeader('Set-Cookie', cookie);
 }
 
 function clearSessionCookie(res: Response, secure: boolean) {
   const cookie = secure
-    ? `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+    ? `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
     : `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
   res.setHeader('Set-Cookie', cookie);
 }
@@ -98,7 +116,7 @@ function handleError(res: Response, err: any) {
     return res.status(err.status).json({ error: err.message, code: err.code });
   }
   console.error('[Local D1 Express Error]:', err?.message || err);
-  return res.status(500).json({ error: err?.message || 'Internal Server Error' });
+  return res.status(500).json({ error: 'Internal Server Error' });
 }
 
 export function registerLocalD1Routes(
@@ -419,8 +437,12 @@ export function registerLocalD1Routes(
       if (!matched) {
         return res.status(404).json({ valid: false, error: 'Invalid or expired coupon code.' });
       }
+      const expiresAt = matched.expiryDate || matched.expiresAt;
+      if (expiresAt && new Date(String(expiresAt)).getTime() < Date.now() - 86400000) {
+        return res.status(400).json({ valid: false, error: 'This coupon code has expired.' });
+      }
       const subtotal = Number(req.body?.subtotal || 0);
-      const minValue = Number(matched.minBookingValue || 0);
+      const minValue = Number(matched.minBookingValue || matched.minSpend || matched.minAmount || 0);
       if (minValue > 0 && subtotal > 0 && subtotal < minValue) {
         return res.status(400).json({ valid: false, error: `Minimum booking value is Rp ${minValue.toLocaleString('id-ID')}.`, minBookingValue: minValue });
       }
@@ -444,6 +466,10 @@ export function registerLocalD1Routes(
   app.post('/api/bookings/lookup', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
+      const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+      if (!checkLocalRateLimit(`lookup:${clientIp}`, 30, 10 * 60 * 1000)) {
+        return res.status(429).json({ error: 'Too many booking lookup attempts. Please wait a moment.' });
+      }
       const bookingRef = String(req.body?.bookingId || '').trim();
       const email = String(req.body?.email || '').trim().toLowerCase();
       if (!bookingRef || !email || !email.includes('@')) {
@@ -496,90 +522,10 @@ export function registerLocalD1Routes(
     }
   });
 
-  app.post('/api/payments/paypal/verify', async (req, res) => {
-    try {
-      const { token } = extractToken(req);
-      const actor = await resolveActorFromToken(db, token, adminEmail);
-      const bookingId = String(req.body?.bookingId || '').trim();
-      const orderId = String(req.body?.orderId || '').trim();
-      if (!bookingId || !orderId || !/^[A-Za-z0-9_-]{4,80}$/.test(orderId)) {
-        return res.status(400).json({ error: 'Valid bookingId and PayPal orderId are required.' });
-      }
-      const paySettings = (await rawGetDocument(db, 'settings', 'payment')) || {};
-      const mode = String(process.env.PAYPAL_MODE || paySettings.paypalMode || 'sandbox').toLowerCase();
-      const isLive = mode === 'live';
-      const clientId = String(
-        isLive
-          ? process.env.PAYPAL_CLIENT_ID || paySettings.paypalClientId || ''
-          : process.env.PAYPAL_SANDBOX_CLIENT_ID || paySettings.paypalSandboxClientId || process.env.PAYPAL_CLIENT_ID || paySettings.paypalClientId || ''
-      ).trim();
-      const clientSecret = String(
-        isLive
-          ? process.env.PAYPAL_CLIENT_SECRET || paySettings.paypalSecret || ''
-          : process.env.PAYPAL_SANDBOX_SECRET || paySettings.paypalSandboxSecret || process.env.PAYPAL_CLIENT_SECRET || paySettings.paypalSecret || ''
-      ).trim();
-      if (!clientId || !clientSecret) {
-        return res.status(503).json({
-          error: 'PayPal server verification is not configured. Booking remains pending manual verification.',
-        });
-      }
-      const ppBase = isLive ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
-      const tokenRes = await fetch(`${ppBase}/v1/oauth2/token`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: 'grant_type=client_credentials',
-      });
-      if (!tokenRes.ok) {
-        return res.status(502).json({ error: 'Could not authenticate with PayPal verification API.' });
-      }
-      const tokenData = (await tokenRes.json()) as { access_token?: string };
-      const orderRes = await fetch(`${ppBase}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
-        headers: { Authorization: `Bearer ${tokenData.access_token || ''}` },
-      });
-      if (!orderRes.ok) {
-        return res.status(400).json({ error: 'PayPal order verification failed.' });
-      }
-      const order = (await orderRes.json()) as any;
-      if (String(order?.status || '').toUpperCase() !== 'COMPLETED') {
-        return res.status(400).json({ error: `PayPal order status is ${String(order?.status || 'UNKNOWN')}, not COMPLETED.` });
-      }
-      const purchaseUnit = Array.isArray(order?.purchase_units) ? order.purchase_units[0] : null;
-      const expectedMerchantId = String(paySettings.paypalMerchantId || '').trim();
-      const actualMerchantId = String(purchaseUnit?.payee?.merchant_id || '').trim();
-      if (expectedMerchantId && actualMerchantId && expectedMerchantId !== actualMerchantId) {
-        return res.status(400).json({ error: 'PayPal payee does not match merchant account.' });
-      }
-      const verifiedAmount = Number(purchaseUnit?.amount?.value ?? 0);
-      const verifiedCurrency = String(purchaseUnit?.amount?.currency_code || '');
-      const customId = purchaseUnit?.custom_id ? String(purchaseUnit.custom_id).trim() : undefined;
-      if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
-        return res.status(400).json({ error: 'Verified PayPal payment amount is invalid.' });
-      }
-      const updatedBooking = await d1MarkBookingPaidFromVerifiedPayment(db, bookingId, {
-        paymentId: orderId,
-        paymentMethod: 'paypal',
-        verifiedAmount,
-        verifiedCurrency,
-        customId,
-      });
-      const isOwnerOrStaff =
-        actor.isStaff ||
-        (actor.authenticated && actor.uid && updatedBooking.userId && actor.uid === updatedBooking.userId);
-      if (!isOwnerOrStaff) {
-        return res.json({
-          verified: true,
-          bookingId: updatedBooking.id,
-          status: updatedBooking.status,
-          paymentStatus: updatedBooking.paymentStatus,
-        });
-      }
-      return res.json({ verified: true, booking: updatedBooking });
-    } catch (err) {
-      return handleError(res, err);
-    }
+  app.post('/api/payments/paypal/verify', async (_req, res) => {
+    return res.status(410).json({
+      error: 'PayPal payment gateway is retired. Please settle bookings via bank transfer, pay on arrival, or agent invoice.',
+    });
   });
 
   app.post('/api/d1/reserve-inventory', async (req, res) => {
