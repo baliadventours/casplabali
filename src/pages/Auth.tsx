@@ -53,31 +53,31 @@ interface AuthProps {
 
 const ADMIN_SLIDESHOW_IMAGES = [
   {
-    src: '/images/brand/caspla-beach-club_e424053a.webp',
-    alt: 'Caspla Beach Club Nusa Penida',
+    src: '/assets/aistudio/Gemini_Generated_Image_ce5adce62ba7ae5b_3bf3a968.jpeg',
+    alt: 'Caspla Beach Club Pier and Fastboat Fleet',
   },
   {
-    src: '/images/brand/images_90c8f071.jpeg',
-    alt: 'Caspla Bali 5 Cruise Fastboat',
+    src: '/assets/aistudio/Gemini_Generated_Image_9a367ee0d3ce7a94_91729eff.jpeg',
+    alt: 'Caspla Bali Yellow Fastboat Crossing',
   },
   {
-    src: '/images/brand/images__1__7511db7a.jpeg',
-    alt: 'Caspla Bali Fastboat Crossing',
+    src: '/assets/aistudio/Gemini_Generated_Image_1b0611c5.jpeg',
+    alt: 'Caspla Bali Jet Ski Adventure',
   },
 ];
 
 const AGENT_SLIDESHOW_IMAGES = [
   {
-    src: '/images/brand/images__1__7511db7a.jpeg',
+    src: '/assets/aistudio/Gemini_Generated_Image_9a367ee0d3ce7a94_91729eff.jpeg',
     alt: 'Caspla Bali Fastboat Partner Routes',
   },
   {
-    src: '/images/brand/caspla-beach-club_e424053a.webp',
+    src: '/assets/aistudio/Gemini_Generated_Image_ce5adce62ba7ae5b_3bf3a968.jpeg',
     alt: 'Caspla Beach Club Partner Experiences',
   },
   {
-    src: '/images/brand/images_90c8f071.jpeg',
-    alt: 'Caspla Bali Group Fleet',
+    src: '/assets/aistudio/Gemini_Generated_Image_1b0611c5.jpeg',
+    alt: 'Caspla Bali Jet Ski Experiences',
   },
 ];
 
