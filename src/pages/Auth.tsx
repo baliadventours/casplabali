@@ -3,8 +3,6 @@ import { useNavigate, useLocation, useSearchParams, Link } from 'react-router-do
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
-  signInWithPopup,
-  GoogleAuthProvider,
   sendPasswordResetEmail,
   signOut,
 } from 'firebase/auth';
@@ -15,7 +13,6 @@ import {
   Lock,
   User,
   ArrowRight,
-  Chrome,
   Eye,
   EyeOff,
   Loader2,
@@ -23,8 +20,6 @@ import {
   LogOut,
   CheckCircle2,
   AlertCircle,
-  QrCode,
-  Search,
   ShieldCheck,
   Briefcase,
 } from 'lucide-react';
@@ -241,28 +236,6 @@ export default function Auth({ portal }: AuthProps) {
     navigate(destination, { replace: true });
   };
 
-  const handleGoogleLogin = async () => {
-    setLoading(true);
-    setError(null);
-    setPortalMismatchLink(null);
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const result = await signInWithPopup(auth, provider);
-      const signedInUser = result.user;
-      await completeSignInRedirect({
-        uid: signedInUser.uid,
-        email: signedInUser.email,
-        displayName: signedInUser.displayName,
-        photoURL: signedInUser.photoURL,
-      });
-    } catch (err: any) {
-      setError(formatAuthErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -451,19 +424,14 @@ export default function Auth({ portal }: AuthProps) {
               alt={brandName}
               className="h-12 sm:h-14 w-auto max-w-[280px] object-contain mx-auto"
             />
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border border-transparent">
-              {isAgentPortal ? (
+            {isAgentPortal && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border border-transparent">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#CCFBF1] text-[#115E59] border border-[#99F6E4]">
                   <Briefcase className="w-3.5 h-3.5" />
                   Agent Partner Login
                 </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#181816] text-white">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#5EEAD4]" />
-                  Admin &amp; Staff Login
-                </span>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           <div
@@ -554,17 +522,15 @@ export default function Auth({ portal }: AuthProps) {
                   transition={{ duration: 0.16 }}
                 >
                   <div className="mb-6">
-                    <h1 className="text-[25px] font-extrabold text-[#181816] mb-1 tracking-tight leading-tight">
-                      {mode === 'reset'
-                        ? 'Set a New Password'
-                        : mode === 'forgot'
-                        ? 'Reset Password'
-                        : mode === 'signup'
-                        ? 'Create Account'
-                        : isAgentPortal
-                        ? 'Agent Partner Sign In'
-                        : 'Admin & Staff Sign In'}
-                    </h1>
+                    {(mode === 'reset' || mode === 'forgot' || mode === 'signup') && (
+                      <h1 className="text-[25px] font-extrabold text-[#181816] mb-1 tracking-tight leading-tight">
+                        {mode === 'reset'
+                          ? 'Set a New Password'
+                          : mode === 'forgot'
+                          ? 'Reset Password'
+                          : 'Create Account'}
+                      </h1>
+                    )}
                     <p className="text-[#6E6C64] text-[13.5px] font-medium">
                       {mode === 'reset'
                         ? 'Enter your new password below to restore access.'
@@ -573,7 +539,7 @@ export default function Auth({ portal }: AuthProps) {
                         : mode === 'signup'
                         ? 'Activate your customer account.'
                         : isAgentPortal
-                        ? 'Use the email and temporary password issued by Caspla Operations.'
+                        ? 'Use your registered email and password to access your agent portal'
                         : 'Authorized access for Superadmin, Manager, Counter, and Field Staff.'}
                     </p>
                   </div>
@@ -758,29 +724,6 @@ export default function Auth({ portal }: AuthProps) {
                     </form>
                   )}
 
-                  {mode !== 'forgot' && mode !== 'reset' && !resetSent && !isAgentPortal && (
-                    <>
-                      <div className="relative my-5">
-                        <div className="absolute inset-0 flex items-center">
-                          <div className="w-full border-t border-[#EAE8E1]" />
-                        </div>
-                        <div className="relative flex justify-center text-xs font-semibold">
-                          <span className="bg-white px-3 text-[#929086]">Or continue with</span>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={handleGoogleLogin}
-                        className="w-full min-h-[50px] flex items-center justify-center gap-2.5 py-2.5 bg-[#F4F3EE] rounded-full border border-[#E9E7E0] text-[15px] font-bold text-[#181816] hover:bg-[#ECEAE3] transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        <Chrome className="h-4 w-4 text-[#0F766E]" />
-                        <span>Continue with Google</span>
-                      </button>
-                    </>
-                  )}
-
                   <div className="mt-5 text-center space-y-2">
                     {isAgentPortal && mode === 'signin' && (
                       <p className="text-[#6E6C64] text-[11.5px] font-medium">
@@ -802,61 +745,19 @@ export default function Auth({ portal }: AuthProps) {
               </AnimatePresence>
             )}
 
-            {/* Dedicated Portal Switcher */}
-            <div className="mt-6 pt-4 border-t border-[#EAE8E1] space-y-3">
-              {isAgentPortal ? (
-                <Link
-                  to="/admin/login"
-                  className="w-full min-h-[42px] rounded-2xl border border-[#E9E7E0] bg-[#FAF9F6] hover:bg-[#EFECE6] px-4 flex items-center justify-between text-xs font-bold text-[#3A3934] transition-colors"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#181816]" />
-                    <span>Caspla Admin / Staff? Sign In Here</span>
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#6E6C64]" />
-                </Link>
-              ) : (
+            {/* Dedicated Portal Switcher (Admin portal only) */}
+            {!isAgentPortal && (
+              <div className="mt-6 pt-4 border-t border-[#EAE8E1]">
                 <Link
                   to="/agent/login"
-                  className="w-full min-h-[42px] rounded-2xl border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1]/60 px-4 flex items-center justify-between text-xs font-bold text-[#115E59] transition-colors"
+                  className="w-full min-h-[48px] rounded-full border border-[#99F6E4] bg-[#F0FDFA] hover:bg-[#CCFBF1]/70 px-5 flex items-center justify-center gap-2 text-sm font-bold text-[#115E59] transition-colors"
                 >
-                  <span className="inline-flex items-center gap-2">
-                    <Briefcase className="w-3.5 h-3.5 text-[#0F766E]" />
-                    <span>Travel Agent / Partner? Agent Login</span>
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#0F766E]" />
+                  <Briefcase className="w-4 h-4 text-[#0F766E]" />
+                  <span>Travel Agent Login</span>
+                  <ArrowRight className="w-4 h-4 text-[#0F766E]" />
                 </Link>
-              )}
-
-              {!isAgentPortal && (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
-                  <Link
-                    to="/redeem"
-                    className="inline-flex items-center gap-1.5 font-bold text-[#0F766E] hover:text-[#115E59] transition-colors"
-                  >
-                    <Smartphone className="w-3.5 h-3.5" />
-                    <span>POS &amp; Redeem</span>
-                  </Link>
-                  <div className="flex items-center gap-3 text-[#6E6C64] font-semibold">
-                    <Link
-                      to="/kiosk"
-                      className="inline-flex items-center gap-1 hover:text-[#181816] transition-colors"
-                    >
-                      <QrCode className="w-3.5 h-3.5" />
-                      <span>Kiosk</span>
-                    </Link>
-                    <span aria-hidden="true">·</span>
-                    <Link
-                      to="/track-booking"
-                      className="inline-flex items-center gap-1 hover:text-[#181816] transition-colors"
-                    >
-                      <Search className="w-3.5 h-3.5" />
-                      <span>Track</span>
-                    </Link>
-                  </div>
-                </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </section>
       </div>
