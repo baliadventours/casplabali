@@ -236,14 +236,14 @@ function parseCookieValue(cookieHeader: string | null, name: string): string | n
 function buildSessionCookieHeader(token: string, isSecure: boolean): string {
   const encoded = encodeURIComponent(token);
   if (isSecure) {
-    return `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_MAX_AGE_SEC}`;
+    return `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`;
   }
   return `${SESSION_COOKIE_NAME}=${encoded}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`;
 }
 
 function buildClearCookieHeader(isSecure: boolean): string {
   if (isSecure) {
-    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`;
+    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
   }
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
@@ -301,14 +301,22 @@ async function resolveCaller(request: Request, url: URL, env: Env): Promise<{
 }
 
 function isBlockedPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = String(hostname || '')
+    .toLowerCase()
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!host) return true;
   if (
     host === 'localhost' ||
     host === '0.0.0.0' ||
     host === '::1' ||
+    host === '::' ||
+    host === 'metadata.google.internal' ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
-    host.endsWith('.localhost')
+    host.endsWith('.localhost') ||
+    host.startsWith('::ffff:')
   ) {
     return true;
   }
@@ -322,6 +330,7 @@ function isBlockedPrivateHost(hostname: string): boolean {
       a === 0 ||
       a === 10 ||
       a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
       (a === 192 && b === 168) ||
@@ -331,8 +340,10 @@ function isBlockedPrivateHost(hostname: string): boolean {
     }
   }
 
-  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
-    return true;
+  if (host.includes(':')) {
+    const firstHextet = host.split(':')[0] || '';
+    if (/^fe[89ab][0-9a-f]?$/i.test(firstHextet) || host.startsWith('fe80:')) return true;
+    if (/^f[cd][0-9a-f]{0,2}$/i.test(firstHextet)) return true;
   }
 
   return false;
@@ -640,9 +651,12 @@ async function sendWhatsAppEdge(
 
   if (provider === 'waba') {
     const token = params.wabaAccessToken || comm.wabaAccessToken;
-    const phoneId = params.wabaPhoneNumberId || comm.wabaPhoneNumberId;
+    const phoneId = String(params.wabaPhoneNumberId || comm.wabaPhoneNumberId || '').trim();
     if (!token || !phoneId) {
       return { success: false, error: 'WABA credentials not configured.' };
+    }
+    if (!/^\d{5,30}$/.test(phoneId)) {
+      return { success: false, error: 'Invalid WABA phone number ID.' };
     }
     const body: any = {
       messaging_product: 'whatsapp',
@@ -669,7 +683,7 @@ async function sendWhatsAppEdge(
       body: JSON.stringify(body),
     });
     const data = await res.json();
-    if (!res.ok) return { success: false, provider: 'waba', error: JSON.stringify(data) };
+    if (!res.ok) return { success: false, provider: 'waba', error: 'WhatsApp provider rejected the request.' };
     return { success: true, provider: 'waba', data };
   }
 
@@ -685,14 +699,26 @@ async function sendWhatsAppEdge(
       body: JSON.stringify({ to: `${digits}@s.whatsapp.net`, body: params.message }),
     });
     const data = await res.json();
-    if (!res.ok) return { success: false, provider: 'whapi', error: JSON.stringify(data) };
+    if (!res.ok) return { success: false, provider: 'whapi', error: 'WhatsApp provider rejected the request.' };
     return { success: true, provider: 'whapi', data };
   }
 
   const baseUrl = String(params.baseUrl || comm.openwaBaseUrl || '').replace(/\/+$/, '');
   const apiKey = params.token || comm.openwaApiKey;
-  const session = params.sessionId || comm.openwaSessionId || 'baliadventours';
+  const session = String(params.sessionId || comm.openwaSessionId || 'baliadventours').trim();
   if (!baseUrl) return { success: false, error: 'OpenWA base URL missing.' };
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(session)) {
+    return { success: false, error: 'Invalid WhatsApp session ID.' };
+  }
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(baseUrl);
+  } catch {
+    return { success: false, error: 'Invalid OpenWA base URL.' };
+  }
+  if (parsedBase.protocol !== 'https:' || isBlockedPrivateHost(parsedBase.hostname)) {
+    return { success: false, error: 'OpenWA base URL must be a public HTTPS host.' };
+  }
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (apiKey) headers['x-api-key'] = apiKey;
@@ -711,7 +737,7 @@ async function sendWhatsAppEdge(
     }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) return { success: false, provider: 'openwa', error: JSON.stringify(data) };
+  if (!res.ok) return { success: false, provider: 'openwa', error: 'WhatsApp provider rejected the request.' };
   return { success: true, provider: 'openwa', data };
 }
 
@@ -780,7 +806,6 @@ export default {
           {
             runtime: 'cloudflare-workers',
             database: 'd1',
-            adminEmail: env.ADMIN_EMAIL || '',
           },
           200,
           cors
@@ -852,9 +877,10 @@ export default {
       }
 
       if (pathname === '/api/auth/session' && request.method === 'GET') {
-        const { actor, token } = await resolveCaller(request, url, env);
+        const { actor } = await resolveCaller(request, url, env);
+        const noStoreHeaders = { ...cors, 'Cache-Control': 'no-store' };
         if (!actor.authenticated || !actor.uid) {
-          return json({ user: null }, 200, cors);
+          return json({ user: null }, 200, noStoreHeaders);
         }
         return json(
           {
@@ -865,10 +891,9 @@ export default {
               photoURL: actor.photoURL,
               role: actor.role,
             },
-            token: token || undefined,
           },
           200,
-          cors
+          noStoreHeaders
         );
       }
 
@@ -1108,11 +1133,133 @@ export default {
         return json(created, 201, cors);
       }
 
+      if (pathname === '/api/coupons/validate' && request.method === 'POST') {
+        if (!checkRateLimit(`coupon:${getClientIp(request)}`, 20, 5 * 60 * 1000)) {
+          return json({ error: 'Too many coupon attempts. Please wait a moment.' }, 429, cors);
+        }
+        const db = requireD1(env);
+        const body = (await request.json().catch(() => ({}))) as { code?: string; subtotal?: number };
+        const code = String(body.code || '').trim().toUpperCase();
+        if (!code || code.length > 64) {
+          return json({ valid: false, error: 'Invalid coupon code.' }, 400, cors);
+        }
+        await ensureD1Schema(db as any);
+        const row = await db
+          .prepare('SELECT doc_id, data FROM documents WHERE collection = ? LIMIT 500')
+          .bind('coupons')
+          .all();
+        const docs = Array.isArray((row as any)?.results) ? (row as any).results : [];
+        let matched: any = null;
+        for (const r of docs) {
+          try {
+            const parsed = JSON.parse(String(r.data || '{}'));
+            if (parsed?.isActive && String(parsed?.code || '').trim().toUpperCase() === code) {
+              matched = { id: r.doc_id, ...parsed };
+              break;
+            }
+          } catch {
+            // skip malformed doc
+          }
+        }
+        if (!matched) {
+          return json({ valid: false, error: 'Invalid or expired coupon code.' }, 404, cors);
+        }
+        const nowMs = Date.now();
+        if (matched.expiryDate) {
+          const exp = new Date(matched.expiryDate).getTime();
+          if (Number.isFinite(exp) && exp < nowMs) {
+            return json({ valid: false, error: 'This coupon has expired.' }, 400, cors);
+          }
+        }
+        const subtotal = Number(body.subtotal || 0);
+        const minValue = Number(matched.minBookingValue || 0);
+        if (minValue > 0 && subtotal > 0 && subtotal < minValue) {
+          return json({ valid: false, error: `Minimum booking value is Rp ${minValue.toLocaleString('id-ID')}.`, minBookingValue: minValue }, 400, cors);
+        }
+        return json(
+          {
+            valid: true,
+            coupon: {
+              id: matched.id,
+              code: matched.code,
+              discountType: matched.discountType,
+              discountValue: matched.discountValue,
+              minBookingValue: matched.minBookingValue || 0,
+              maxDiscount: matched.maxDiscount || null,
+              isActive: true,
+            },
+          },
+          200,
+          cors
+        );
+      }
+
+      if (pathname === '/api/bookings/lookup' && request.method === 'POST') {
+        if (!checkRateLimit(`lookup:${getClientIp(request)}`, 15, 5 * 60 * 1000)) {
+          return json({ error: 'Too many lookup requests. Please wait a few minutes.' }, 429, cors);
+        }
+        const db = requireD1(env);
+        const body = (await request.json().catch(() => ({}))) as { bookingId?: string; email?: string };
+        const bookingRef = String(body.bookingId || '').trim();
+        const email = String(body.email || '').trim().toLowerCase();
+        if (!bookingRef || !email || !email.includes('@')) {
+          return json({ error: 'Booking reference and email address are required.' }, 400, cors);
+        }
+        await ensureD1Schema(db as any);
+        let found: any = await rawGetDocument(db as any, 'bookings', bookingRef);
+        if (!found) {
+          const refLower = bookingRef.toLowerCase();
+          const candidates = await db
+            .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND LOWER(email) = ? LIMIT 100')
+            .bind('bookings', email)
+            .all();
+          const rows = Array.isArray((candidates as any)?.results) ? (candidates as any).results : [];
+          for (const r of rows) {
+            const id = String(r.doc_id || '');
+            if (id.toLowerCase() === refLower || id.toLowerCase().endsWith(refLower)) {
+              try {
+                found = { id, ...JSON.parse(String(r.data || '{}')) };
+                break;
+              } catch {
+                // ignore malformed
+              }
+            }
+          }
+        }
+        const foundEmail = String(found?.customerData?.email || found?.email || '').trim().toLowerCase();
+        if (!found || foundEmail !== email) {
+          return json({ error: 'Booking not found or email does not match.' }, 404, cors);
+        }
+        return json(
+          {
+            booking: {
+              id: found.id,
+              tourTitle: found.tourTitle || '',
+              packageName: found.packageName || '',
+              date: found.date || '',
+              time: found.time || '',
+              participants: found.participants || { adults: 0, children: 0 },
+              totalAmount: Number(found.totalAmount || 0),
+              status: found.status || 'pending',
+              paymentStatus: found.paymentStatus || 'pending',
+              customerData: {
+                fullName: found.customerData?.fullName || '',
+                email: foundEmail,
+                pickupAddress: found.customerData?.pickupAddress || '',
+              },
+            },
+          },
+          200,
+          { ...cors, 'Cache-Control': 'no-store' }
+        );
+      }
+
       if (pathname === '/api/payments/paypal/verify' && request.method === 'POST') {
         if (!checkRateLimit(`pay:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
           return json({ error: 'Too many payment verification attempts.' }, 429, cors);
         }
         const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
         const body = (await request.json().catch(() => ({}))) as {
           bookingId?: string;
           orderId?: string;
@@ -1182,8 +1329,16 @@ export default {
         }
 
         const purchaseUnit = Array.isArray(order?.purchase_units) ? order.purchase_units[0] : null;
+        const expectedMerchantId = String(paySettings.paypalMerchantId || '').trim();
+        const actualMerchantId = String(purchaseUnit?.payee?.merchant_id || '').trim();
+        if (expectedMerchantId && actualMerchantId && expectedMerchantId !== actualMerchantId) {
+          logSecurityEvent('paypal_payee_mismatch', { bookingId, orderId });
+          return json({ error: 'PayPal payee does not match merchant account.' }, 400, cors);
+        }
+
         const verifiedAmount = Number(purchaseUnit?.amount?.value ?? 0);
         const verifiedCurrency = String(purchaseUnit?.amount?.currency_code || '');
+        const customId = purchaseUnit?.custom_id ? String(purchaseUnit.custom_id).trim() : undefined;
         if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
           return json({ error: 'Verified PayPal payment amount is invalid.' }, 400, cors);
         }
@@ -1193,7 +1348,23 @@ export default {
           paymentMethod: 'paypal',
           verifiedAmount,
           verifiedCurrency,
+          customId,
         });
+        const isOwnerOrStaff =
+          actor.isStaff ||
+          (actor.authenticated && actor.uid && updatedBooking.userId && actor.uid === updatedBooking.userId);
+        if (!isOwnerOrStaff) {
+          return json(
+            {
+              verified: true,
+              bookingId: updatedBooking.id,
+              status: updatedBooking.status,
+              paymentStatus: updatedBooking.paymentStatus,
+            },
+            200,
+            cors
+          );
+        }
         return json({ verified: true, booking: updatedBooking }, 200, cors);
       }
 
@@ -1202,12 +1373,15 @@ export default {
           return json({ error: 'Too many inventory reservation requests.' }, 429, cors);
         }
         const db = requireD1(env);
+        const { actor } = await resolveCaller(request, url, env);
+        if (!actor.isStaff) {
+          return json({ error: 'Forbidden: Staff authorization required to adjust inventory.' }, 403, cors);
+        }
         const body = (await request.json().catch(() => ({}))) as any;
         const res = await d1ReserveInventory(db as any, {
           tourId: String(body.tourId || ''),
           date: String(body.date || ''),
           quantity: Number(body.quantity || 0),
-          defaultMaxCapacity: body.defaultMaxCapacity,
         });
         return json(res, 200, cors);
       }
@@ -1387,39 +1561,91 @@ export default {
       // 5. Hardened Image Proxy (SSRF-Protected)
       // -----------------------------------------------------------------------
       if (pathname === '/api/image-proxy' && request.method === 'GET') {
+        if (!checkRateLimit(`imgproxy:${getClientIp(request)}`, 60, 60 * 1000)) {
+          return new Response('Too many requests', { status: 429 });
+        }
         const imageUrl = url.searchParams.get('url');
         if (!imageUrl) {
           return new Response('url query parameter is required', { status: 400 });
         }
-        let parsed: URL;
+        let currentUrl: URL;
         try {
-          parsed = new URL(imageUrl);
+          currentUrl = new URL(imageUrl);
         } catch {
           return new Response('Invalid URL', { status: 400 });
         }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
           return new Response('Forbidden protocol', { status: 403 });
         }
-        if (isBlockedPrivateHost(parsed.hostname)) {
+        if (currentUrl.username || currentUrl.password || isBlockedPrivateHost(currentUrl.hostname)) {
           return new Response('Forbidden host', { status: 403 });
         }
 
-        const upstream = await fetch(parsed.toString(), {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-            Referer: `${parsed.protocol}//${parsed.host}/`,
-            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-          },
-        });
-        if (!upstream.ok) {
-          return new Response('Upstream image fetch failed', { status: upstream.status });
+        const ALLOWED_RASTER = new Set([
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'image/gif',
+          'image/avif',
+        ]);
+        const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+        let upstream: Response | null = null;
+        for (let hop = 0; hop <= 3; hop += 1) {
+          upstream = await fetch(currentUrl.toString(), {
+            redirect: 'manual',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+              Referer: `${currentUrl.protocol}//${currentUrl.host}/`,
+              Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif',
+            },
+          });
+          if (upstream.status >= 300 && upstream.status < 400) {
+            const loc = upstream.headers.get('Location');
+            if (!loc || hop === 3) {
+              return new Response('Too many or invalid redirects', { status: 400 });
+            }
+            let nextUrl: URL;
+            try {
+              nextUrl = new URL(loc, currentUrl);
+            } catch {
+              return new Response('Invalid redirect URL', { status: 400 });
+            }
+            if (
+              (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') ||
+              nextUrl.username ||
+              nextUrl.password ||
+              isBlockedPrivateHost(nextUrl.hostname)
+            ) {
+              return new Response('Forbidden redirect target', { status: 403 });
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+          break;
         }
-        return new Response(upstream.body, {
+        if (!upstream || !upstream.ok) {
+          return new Response('Upstream image fetch failed', { status: upstream?.status || 502 });
+        }
+        const mime = (upstream.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+        if (!ALLOWED_RASTER.has(mime)) {
+          return new Response('Unsupported media type', { status: 415 });
+        }
+        const contentLen = Number(upstream.headers.get('Content-Length') || '0');
+        if (contentLen > MAX_IMAGE_BYTES) {
+          return new Response('Image too large', { status: 413 });
+        }
+        const buf = await upstream.arrayBuffer();
+        if (buf.byteLength > MAX_IMAGE_BYTES) {
+          return new Response('Image too large', { status: 413 });
+        }
+        return new Response(buf, {
           status: 200,
           headers: {
-            'Content-Type': upstream.headers.get('Content-Type') || 'image/jpeg',
+            'Content-Type': mime,
+            'Content-Security-Policy': "default-src 'none'; sandbox",
             'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
             'Cache-Control': 'public, max-age=2592000',
           },
         });
@@ -1434,31 +1660,6 @@ export default {
         const { actor: caller } = await resolveCaller(request, url, env);
         const { to, subject, html, type, booking } = body || {};
 
-        const isSelf =
-          caller.authenticated &&
-          caller.email &&
-          typeof to === 'string' &&
-          caller.email === to.trim().toLowerCase();
-        const isOwner = caller.authenticated && booking && caller.uid === booking.userId;
-        const isAnonBooking = booking && booking.userId === 'anonymous';
-        const guestTypes = new Set([
-          'booking_pending',
-          'booking_confirmed',
-          'admin_new_booking',
-          'booking_changed',
-          'booking_status_updated',
-          'tour_completed_review_request',
-        ]);
-
-        if (
-          !caller.isStaff &&
-          !isSelf &&
-          !isOwner &&
-          !(isAnonBooking && typeof type === 'string' && guestTypes.has(type))
-        ) {
-          return json({ error: 'Unauthorized: Not permitted to send this email.' }, 403, cors);
-        }
-
         if (!checkRateLimit(`email:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
           return json({ error: 'Too many email requests. Please wait a moment.' }, 429, cors);
         }
@@ -1468,14 +1669,41 @@ export default {
         let finalSubject: string;
         let finalHtml: string;
 
-        if (!caller.isStaff && !isSelf && !isOwner) {
-          // Unauthenticated guest booking flow: never allow arbitrary caller HTML or arbitrary recipients
+        if (caller.isStaff) {
+          recipients = Array.isArray(to) ? to.map(String) : [String(to || comm.adminNotificationEmail)];
+          finalSubject = String(subject || `Caspla Bali Notification (${type || 'update'})`);
+          finalHtml =
+            typeof html === 'string' && html.trim()
+              ? html
+              : `<p>${escapeHtml(String(subject || 'Notification from Caspla Bali Group'))}</p>`;
+        } else if (type === 'trip_plan') {
+          if (!caller.authenticated || !caller.email) {
+            return json({ error: 'Authentication required to email a trip plan.' }, 401, cors);
+          }
+          recipients = [caller.email];
+          finalSubject = String(subject || 'Your Caspla Bali Trip Plan').slice(0, 160);
+          finalHtml = `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0F172A"><h2>Your Bali Trip Plan</h2><p>${escapeHtml(String(finalSubject))}</p></div>`;
+        } else {
           const bookingId = String(booking?.id || '').trim();
           const persistedBooking = bookingId
             ? await rawGetDocument(db as any, 'bookings', bookingId)
             : null;
           if (!persistedBooking) {
             return json({ error: 'Unauthorized: Valid booking reference required.' }, 403, cors);
+          }
+          if (caller.authenticated && persistedBooking.userId && persistedBooking.userId !== caller.uid && persistedBooking.userId !== 'anonymous') {
+            return json({ error: 'Forbidden: You do not own this booking.' }, 403, cors);
+          }
+          const guestTypes = new Set([
+            'booking_pending',
+            'booking_confirmed',
+            'admin_new_booking',
+            'booking_changed',
+            'booking_status_updated',
+            'tour_completed_review_request',
+          ]);
+          if (typeof type !== 'string' || !guestTypes.has(type)) {
+            return json({ error: 'Forbidden: Not permitted to send this email type.' }, 403, cors);
           }
           const bookingEmail = String(persistedBooking.customerData?.email || '').trim().toLowerCase();
           recipients =
@@ -1493,10 +1721,6 @@ export default {
           const safeStatus = escapeHtml(persistedBooking.status || 'pending');
           finalSubject = `Caspla Bali Booking Update (#${safeRef})`;
           finalHtml = `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0F172A"><h2>Booking Reference #${safeRef}</h2><p><strong>Experience:</strong> ${safeTour}</p><p><strong>Date:</strong> ${safeDate}</p><p><strong>Status:</strong> ${safeStatus}</p></div>`;
-        } else {
-          recipients = Array.isArray(to) ? to : [String(to || comm.adminNotificationEmail)];
-          finalSubject = subject || `Caspla Bali Notification (${type || 'update'})`;
-          finalHtml = html || `<p>${escapeHtml(String(subject || 'Notification from Caspla Bali Group'))}</p>`;
         }
 
         const result = await dispatchEmailHttp(comm, {
@@ -1820,54 +2044,139 @@ export default {
       // 9. WhatsApp Edge Gateway & Webhook Persistence in D1
       // -----------------------------------------------------------------------
       if (pathname === '/api/send-whatsapp' && request.method === 'POST') {
+        if (!checkRateLimit(`wa:${getClientIp(request)}`, 20, 10 * 60 * 1000)) {
+          return json({ error: 'Too many WhatsApp requests. Please wait.' }, 429, cors);
+        }
+        const db = requireD1(env);
         const { actor: caller } = await resolveCaller(request, url, env);
         const body = (await request.json()) as any;
-        const { type, booking, customMessage, message, receiver } = body || {};
-        const finalMsg = customMessage || message || '';
-        const isOwner = caller.authenticated && booking && caller.uid === booking.userId;
-        const isAnon = booking && booking.userId === 'anonymous';
-
-        if (!caller.isStaff && !isOwner && !isAnon) {
-          return json({ error: 'Forbidden: Not authorized to send WhatsApp notification.' }, 403, cors);
-        }
+        const {
+          type,
+          booking,
+          customMessage,
+          message,
+          receiver,
+          file,
+          filename,
+          provider,
+          baseUrl,
+          token,
+          sessionId,
+          wabaAccessToken,
+          wabaPhoneNumberId,
+          wabaTemplateName,
+          wabaLanguageCode,
+        } = body || {};
 
         const comm = await resolveCommSettings(env);
-        let textToSend = finalMsg;
-        let targetPhone = receiver || booking?.customerData?.phone;
+        let textToSend = '';
+        let targetPhone = '';
+        let sendParams: Parameters<typeof sendWhatsAppEdge>[0];
 
-        if (!textToSend && type === 'booking_confirmation') {
-          textToSend = formatBookingTemplate(
-            comm.whatsappTemplates?.booking_confirmation?.message ||
-              'Halo {{customerName}}, booking anda untuk {{tourTitle}} ({{date}}) dikonfirmasi. Booking ID: {{bookingId}}',
-            booking
-          );
-        } else if (!textToSend && type === 'admin_notification') {
-          textToSend = formatBookingTemplate(
-            comm.whatsappTemplates?.admin_notification?.message ||
-              'New Booking! {{customerName}} booked {{tourTitle}} ({{date}}). Total: {{totalAmount}}',
-            booking
-          );
-          targetPhone = comm.adminNotificationPhone || targetPhone;
-        } else if (!textToSend && type === 'booking_status_updated') {
-          textToSend = formatBookingTemplate(
-            comm.whatsappTemplates?.booking_status_updated?.message ||
-              'Halo {{customerName}}, status booking {{bookingId}} diperbarui: {{status}}',
-            booking
-          );
-        }
-
-        if (!targetPhone) {
-          return json({ success: false, error: 'No receiver phone number provided.' }, 400, cors);
-        }
-
-        const result = await sendWhatsAppEdge(
-          {
-            ...body,
+        if (caller.isStaff) {
+          textToSend = String(customMessage || message || '');
+          targetPhone = String(receiver || booking?.customerData?.phone || '');
+          if (!textToSend && booking && type) {
+            if (type === 'booking_confirmation') {
+              textToSend = formatBookingTemplate(
+                comm.whatsappTemplates?.booking_confirmation?.message ||
+                  'Halo {{customerName}}, booking anda untuk {{tourTitle}} ({{date}}) dikonfirmasi. Booking ID: {{bookingId}}',
+                booking
+              );
+            } else if (type === 'admin_notification') {
+              textToSend = formatBookingTemplate(
+                comm.whatsappTemplates?.admin_notification?.message ||
+                  'New Booking! {{customerName}} booked {{tourTitle}} ({{date}}). Total: {{totalAmount}}',
+                booking
+              );
+              targetPhone = comm.adminNotificationPhone || targetPhone;
+            } else if (type === 'booking_status_updated') {
+              textToSend = formatBookingTemplate(
+                comm.whatsappTemplates?.booking_status_updated?.message ||
+                  'Halo {{customerName}}, status booking {{bookingId}} diperbarui: {{status}}',
+                booking
+              );
+            }
+          }
+          if (!targetPhone) {
+            return json({ success: false, error: 'No receiver phone number provided.' }, 400, cors);
+          }
+          // Only Boss/Manager can override gateway URLs or credentials, and never pair untrusted baseUrl with server secrets
+          const allowOverrides = caller.isManagerOrBoss;
+          const safeBaseUrl = allowOverrides && typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined;
+          sendParams = {
             number: targetPhone,
             message: textToSend,
-          },
-          comm
-        );
+            file: typeof file === 'string' ? file : undefined,
+            filename: typeof filename === 'string' ? filename : undefined,
+            provider: allowOverrides && typeof provider === 'string' ? provider : undefined,
+            baseUrl: safeBaseUrl,
+            token: allowOverrides && typeof token === 'string' ? token : undefined,
+            sessionId: allowOverrides && typeof sessionId === 'string' ? sessionId : undefined,
+            wabaAccessToken: allowOverrides && typeof wabaAccessToken === 'string' ? wabaAccessToken : undefined,
+            wabaPhoneNumberId: allowOverrides && typeof wabaPhoneNumberId === 'string' ? wabaPhoneNumberId : undefined,
+            wabaTemplateName: allowOverrides && typeof wabaTemplateName === 'string' ? wabaTemplateName : undefined,
+            wabaLanguageCode: allowOverrides && typeof wabaLanguageCode === 'string' ? wabaLanguageCode : undefined,
+          };
+          if (safeBaseUrl && !sendParams.token) {
+            return json({ error: 'Explicit token is required when overriding gateway base URL.' }, 400, cors);
+          }
+        } else {
+          // Non-staff / guest: strictly require a valid booking in D1, reject custom messages/files/overrides
+          if (customMessage || message || file || receiver || baseUrl || token || provider || sessionId || wabaAccessToken || wabaPhoneNumberId) {
+            return json({ error: 'Forbidden: Custom WhatsApp messages and overrides require staff access.' }, 403, cors);
+          }
+          const allowedGuestTypes = new Set(['booking_confirmation', 'admin_notification', 'booking_status_updated']);
+          if (typeof type !== 'string' || !allowedGuestTypes.has(type)) {
+            return json({ error: 'Forbidden: Not authorized to send this WhatsApp notification.' }, 403, cors);
+          }
+          const bookingId = String(booking?.id || '').trim();
+          const persistedBooking = bookingId
+            ? await rawGetDocument(db as any, 'bookings', bookingId)
+            : null;
+          if (!persistedBooking) {
+            return json({ error: 'Forbidden: Valid booking reference required.' }, 403, cors);
+          }
+          if (
+            caller.authenticated &&
+            persistedBooking.userId &&
+            persistedBooking.userId !== 'anonymous' &&
+            persistedBooking.userId !== caller.uid
+          ) {
+            return json({ error: 'Forbidden: You do not own this booking.' }, 403, cors);
+          }
+          if (type === 'booking_confirmation') {
+            textToSend = formatBookingTemplate(
+              comm.whatsappTemplates?.booking_confirmation?.message ||
+                'Halo {{customerName}}, booking anda untuk {{tourTitle}} ({{date}}) dikonfirmasi. Booking ID: {{bookingId}}',
+              persistedBooking
+            );
+            targetPhone = String(persistedBooking.customerData?.phone || '');
+          } else if (type === 'admin_notification') {
+            textToSend = formatBookingTemplate(
+              comm.whatsappTemplates?.admin_notification?.message ||
+                'New Booking! {{customerName}} booked {{tourTitle}} ({{date}}). Total: {{totalAmount}}',
+              persistedBooking
+            );
+            targetPhone = String(comm.adminNotificationPhone || '');
+          } else {
+            textToSend = formatBookingTemplate(
+              comm.whatsappTemplates?.booking_status_updated?.message ||
+                'Halo {{customerName}}, status booking {{bookingId}} diperbarui: {{status}}',
+              persistedBooking
+            );
+            targetPhone = String(persistedBooking.customerData?.phone || '');
+          }
+          if (!targetPhone) {
+            return json({ success: false, error: 'No verified receiver phone number for this booking.' }, 400, cors);
+          }
+          sendParams = {
+            number: targetPhone,
+            message: textToSend,
+          };
+        }
+
+        const result = await sendWhatsAppEdge(sendParams, comm);
         return json(result, 200, cors);
       }
 
@@ -1876,21 +2185,35 @@ export default {
         const token = url.searchParams.get('hub.verify_token');
         const challenge = url.searchParams.get('hub.challenge');
         const comm = await resolveCommSettings(env);
-        if (mode === 'subscribe' && token && token === comm.wabaVerifyToken) {
-          return new Response(challenge || '', { status: 200 });
+        const expected = String(env.WABA_VERIFY_TOKEN || comm.wabaVerifyToken || '').trim();
+        if (!expected) {
+          return new Response('Webhook verify token not configured', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          });
         }
-        return new Response('Forbidden', { status: 403 });
+        if (mode === 'subscribe' && token && token === expected) {
+          return new Response(challenge || '', {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          });
+        }
+        return new Response('Forbidden', {
+          status: 403,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
       }
 
       if (pathname === '/api/whatsapp/webhook' && request.method === 'POST') {
         const rawBody = await request.arrayBuffer();
-        if (env.WABA_APP_SECRET) {
-          const sig = request.headers.get('X-Hub-Signature-256');
-          const valid = await verifyWebhookHmacSha256(rawBody, sig, env.WABA_APP_SECRET);
-          if (!valid) {
-            logSecurityEvent('whatsapp_webhook_invalid_sig', { ip: getClientIp(request) });
-            return json({ error: 'Invalid webhook signature' }, 401, cors);
-          }
+        if (!env.WABA_APP_SECRET) {
+          return json({ error: 'Webhook signing secret not configured' }, 503, cors);
+        }
+        const sig = request.headers.get('X-Hub-Signature-256');
+        const valid = await verifyWebhookHmacSha256(rawBody, sig, env.WABA_APP_SECRET);
+        if (!valid) {
+          logSecurityEvent('whatsapp_webhook_invalid_sig', { ip: getClientIp(request) });
+          return json({ error: 'Invalid webhook signature' }, 401, cors);
         }
         const body = (() => {
           try {

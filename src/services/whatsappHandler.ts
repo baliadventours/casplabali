@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { isSafeExternalHttpUrl } from '../lib/security.js';
 
 interface WhatsAppPayload {
   number: string;
@@ -64,6 +65,9 @@ export async function sendWabaMessage(
   if (!token || !phoneNumberId) {
     console.warn("[WhatsApp WABA] Access Token or Phone Number ID is missing.");
     return { success: false, error: 'WABA configuration missing. Access Token and Phone Number ID are required.' };
+  }
+  if (!/^\d{5,30}$/.test(String(phoneNumberId).trim())) {
+    return { success: false, error: 'Invalid WABA Phone Number ID format.' };
   }
 
   // Format phone number to E.164 digits-only format required by Meta (without +)
@@ -190,8 +194,15 @@ export async function sendWhatsAppMessage(
   }
 
   // ---- OpenWA (wa-automate) Integration ----
-  const baseUrl = baseUrlOverride || process.env.OPENWA_BASE_URL || 'https://openwa-dashboard-production-b24e.up.railway.app';
-  const session = sessionId || 'baliadventours';
+  const baseUrl = (baseUrlOverride || process.env.OPENWA_BASE_URL || 'https://openwa-dashboard-production-b24e.up.railway.app').trim().replace(/\/$/, '');
+  const baseCheck = isSafeExternalHttpUrl(baseUrl);
+  if (!baseCheck.safe || !baseUrl.startsWith('https://')) {
+    return { success: false, error: 'Invalid or unsafe OpenWA gateway URL. Only public HTTPS endpoints are allowed.' };
+  }
+  const session = (sessionId || 'baliadventours').trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(session)) {
+    return { success: false, error: 'Invalid OpenWA session ID format.' };
+  }
   const chatID = parts.length > 1 ? `${digitsOnly}@${parts[1]}` : `${digitsOnly}@c.us`;
 
   const cleanToken = token.replace('Bearer ', '').trim();

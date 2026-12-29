@@ -42,7 +42,7 @@ import {
 } from 'lucide-react';
 
 import { cn, formatPrice } from '../lib/utils';
-import { escapeHtml } from '../lib/security';
+import { escapeHtml, isSafeHttpUrl } from '../lib/security';
 import { uploadImage } from '../lib/imgbb';
 import SimpleAnalyticsDashboard from '../components/Admin/SimpleAnalyticsDashboard';
 import { usePlugins, issueRfidAndSyncBookingToLedger } from '../plugins/PluginContext';
@@ -1602,7 +1602,7 @@ const BookingTimeManager = () => {
                       viewMode === 'grid' && "justify-center"
                     )}>
                       {(review as any).images.map((img: string, idx: number) => (
-                        <div key={idx} className="h-16 w-16 rounded-lg overflow-hidden border border-gray-100 shadow-sm cursor-zoom-in" onClick={() => window.open(img, '_blank')}>
+                        <div key={idx} className="h-16 w-16 rounded-lg overflow-hidden border border-gray-100 shadow-sm cursor-zoom-in" onClick={() => { if (isSafeHttpUrl(img)) window.open(img, '_blank', 'noopener,noreferrer'); }}>
                            <img src={img} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
                         </div>
                       ))}
@@ -1611,7 +1611,7 @@ const BookingTimeManager = () => {
                     <div className={cn(
                       "mt-4 rounded-xl overflow-hidden border border-gray-100 h-24 w-40 shadow-sm cursor-zoom-in",
                       viewMode === 'grid' && "mx-auto"
-                    )} onClick={() => window.open(review.image, '_blank')}>
+                    )} onClick={() => { if (isSafeHttpUrl(review.image)) window.open(review.image, '_blank', 'noopener,noreferrer'); }}>
                        <img src={review.image} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
                     </div>
                   )}
@@ -7087,15 +7087,18 @@ export default function Admin() {
   const handlePrintManifest = (booking: Booking) => {
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
+    printWindow.opener = null;
 
-    const primaryColor = siteSettings?.primaryColor || '#10b981';
-    const logoUrl = siteSettings?.logoURL;
+    const rawColor = String(siteSettings?.primaryColor || '#10b981').trim();
+    const primaryColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#10b981';
+    const rawLogo = siteSettings?.logoURL;
+    const logoUrl = rawLogo && (isSafeHttpUrl(rawLogo) || rawLogo.startsWith('/')) ? rawLogo : '';
     const siteName = siteSettings?.siteName || 'Bali Adventours';
 
     const manifestHtml = `
       <html>
         <head>
-          <title>Tour Manifest - ${booking.id.toUpperCase()}</title>
+          <title>Tour Manifest - ${escapeHtml(booking.id.toUpperCase())}</title>
           <style>
             @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
             

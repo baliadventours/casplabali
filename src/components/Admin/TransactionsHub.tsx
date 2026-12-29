@@ -22,6 +22,7 @@ import {
   computePosOrderRedeemSnapshot,
   reconcilePosOrderFromBand,
 } from '../../lib/posAddonEngine';
+import { escapeCsvCell } from '../../lib/security';
 
 type TxKind = 'booking' | 'pos' | 'topup' | 'refund';
 type TypeFilter = 'all' | TxKind;
@@ -777,7 +778,6 @@ export default function TransactionsHub({
       'Earned Revenue (IDR)',
       'Operator / Agent',
     ];
-    const escape = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = visibleTransactions.map((tx) => [
       tx.reference,
       tx.displayDateTime,
@@ -812,7 +812,7 @@ export default function TransactionsHub({
         : 0,
       tx.operatorOrAgent || '',
     ]);
-    const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
+    const csv = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.map(escapeCsvCell).join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

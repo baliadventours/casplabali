@@ -12,6 +12,7 @@ import {
   MANAGER_OR_BOSS_ROLES,
   PUBLIC_CREATE_COLLECTIONS,
   PUBLIC_READ_COLLECTIONS,
+  PUBLIC_SETTINGS_DOC_ALLOWLIST,
   RESERVATION_OR_ABOVE_ROLES,
   SENSITIVE_SETTINGS_COLLECTIONS,
   SENSITIVE_SETTINGS_KEYS,
@@ -172,6 +173,14 @@ const SCHEMA_STATEMENTS = [
     r2_key TEXT,
     blob_data BLOB,
     created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS consumed_payments (
+    payment_id TEXT PRIMARY KEY,
+    booking_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    amount REAL NOT NULL,
+    currency TEXT NOT NULL,
+    consumed_at TEXT NOT NULL
   )`,
 ];
 
@@ -509,6 +518,22 @@ export async function resolveActorFromToken(
 
   const email = String(session.email || '').trim().toLowerCase();
   const uid = String(session.uid || '');
+
+  // Check if user profile is suspended/inactive
+  const userDocRow = await rawGetDocument(db, 'users', uid);
+  if (userDocRow && String(userDocRow.status || 'active').toLowerCase() !== 'active') {
+    await db.prepare('DELETE FROM auth_sessions WHERE uid = ?').bind(uid).run();
+    return {
+      authenticated: false,
+      uid: null,
+      email: null,
+      role: 'guest',
+      isBoss: false,
+      isManagerOrBoss: false,
+      isStaff: false,
+    };
+  }
+
   const role = await resolveUserDocRole(
     db,
     uid,
@@ -578,13 +603,17 @@ export async function d1AuthSignUp(
     );
   }
 
+  if (String(args.password || '').length > 128) {
+    throw new D1AppError(400, 'auth/weak-password', 'Password must not exceed 128 characters.');
+  }
   const uid = `usr_${randomHex(12)}`;
   const salt = randomHex(16);
   const passwordHash = await hashPassword(args.password, salt);
   const now = new Date().toISOString();
   const cleanName = args.displayName?.trim() || email.split('@')[0];
 
-  const initialRole = isBossEmail(email, adminEmail) ? 'boss' : 'customer';
+  // Never auto-promote unverified password sign-ups to boss
+  const initialRole = 'customer';
 
   const finalRole = await ensureUsersProfileDoc(db, {
     uid,
@@ -664,6 +693,11 @@ export async function d1AuthSignIn(
     throw new D1AppError(401, 'auth/invalid-credential', 'Invalid email or password.');
   }
 
+  const userDoc = await rawGetDocument(db, 'users', account.uid);
+  if (userDoc && userDoc.status && String(userDoc.status).toLowerCase() !== 'active') {
+    throw new D1AppError(403, 'auth/user-disabled', 'This account has been suspended. Please contact an administrator.');
+  }
+
   const finalRole = await ensureUsersProfileDoc(db, {
     uid: account.uid,
     email,
@@ -705,6 +739,7 @@ export async function d1AuthUpdateProfile(
     displayName?: string;
     photoURL?: string;
     email?: string;
+    currentPassword?: string;
     newPassword?: string;
   },
   adminEmail?: string
@@ -730,6 +765,7 @@ export async function d1AuthUpdateProfile(
   let nextEmail = String(account.email || '');
   let nextPasswordHash: string | null = account.password_hash ?? null;
   let nextPasswordSalt: string | null = account.password_salt ?? null;
+  let passwordChanged = false;
 
   if (args.displayName !== undefined) {
     nextDisplayName = args.displayName.trim() || nextDisplayName;
@@ -740,22 +776,29 @@ export async function d1AuthUpdateProfile(
   if (args.email !== undefined) {
     const cleanEmail = args.email.trim().toLowerCase();
     if (cleanEmail && cleanEmail !== nextEmail) {
-      const collision: any = await db
-        .prepare('SELECT uid FROM auth_accounts WHERE email = ? LIMIT 1')
-        .bind(cleanEmail)
-        .first();
-      if (collision && collision.uid !== account.uid) {
-        throw new D1AppError(409, 'auth/email-already-in-use', 'That email address is already in use.');
-      }
-      nextEmail = cleanEmail;
+      throw new D1AppError(
+        403,
+        'auth/email-change-requires-verification',
+        'Email changes require administrator or out-of-band verification.'
+      );
     }
   }
   if (args.newPassword !== undefined) {
-    if (args.newPassword.length < 6) {
-      throw new D1AppError(400, 'auth/weak-password', 'Password must be at least 6 characters.');
+    if (args.newPassword.length < 10 || args.newPassword.length > 128) {
+      throw new D1AppError(400, 'auth/weak-password', 'New password must be between 10 and 128 characters.');
+    }
+    if (account.password_hash && account.password_salt) {
+      if (!args.currentPassword) {
+        throw new D1AppError(400, 'auth/requires-recent-login', 'Current password is required to change your password.');
+      }
+      const curHash = await hashPassword(args.currentPassword, String(account.password_salt));
+      if (!timingSafeEqual(curHash, String(account.password_hash))) {
+        throw new D1AppError(403, 'auth/wrong-password', 'Current password is incorrect.');
+      }
     }
     nextPasswordSalt = randomHex(16);
     nextPasswordHash = await hashPassword(args.newPassword, nextPasswordSalt);
+    passwordChanged = true;
   }
 
   await db
@@ -766,6 +809,14 @@ export async function d1AuthUpdateProfile(
     )
     .bind(nextDisplayName, nextPhotoURL, nextEmail, nextPasswordHash, nextPasswordSalt, now, actor.uid)
     .run();
+
+  if (passwordChanged) {
+    const curTokenHash = await sha256Hex(token.trim());
+    await db
+      .prepare('DELETE FROM auth_sessions WHERE uid = ? AND token_hash != ?')
+      .bind(actor.uid, curTokenHash)
+      .run();
+  }
 
   const tokenHash = await sha256Hex(token.trim());
   await db
@@ -825,8 +876,8 @@ export async function d1AuthAdminProvisionUser(
   if (!email || !email.includes('@')) {
     throw new D1AppError(400, 'auth/invalid-email', 'Valid email is required.');
   }
-  if (!args.password || args.password.length < 6) {
-    throw new D1AppError(400, 'auth/weak-password', 'Temporary password must be at least 6 characters.');
+  if (!args.password || args.password.length < 10 || args.password.length > 128) {
+    throw new D1AppError(400, 'auth/weak-password', 'Temporary password must be between 10 and 128 characters.');
   }
 
   const existing: any = await db
@@ -834,27 +885,35 @@ export async function d1AuthAdminProvisionUser(
     .bind(email)
     .first();
 
-  if (existing && existing.password_hash) {
+  if (existing) {
     throw new D1AppError(409, 'auth/email-already-in-use', 'An account with this email already exists.');
   }
 
   const existingUserRow: any = await db
-    .prepare('SELECT doc_id FROM documents WHERE collection = ? AND email = ? LIMIT 1')
+    .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND email = ? LIMIT 1')
     .bind('users', email)
     .first();
+  const existingUserDoc = existingUserRow ? parseDocRow(existingUserRow) : null;
+  const existingUserRole = String(existingUserDoc?.role || '').trim().toLowerCase();
 
-  const uid = existing?.uid || existingUserRow?.doc_id || `usr_${randomHex(12)}`;
+  const uid = existingUserRow?.doc_id || `usr_${randomHex(12)}`;
   const salt = randomHex(16);
   const passwordHash = await hashPassword(args.password, salt);
   const now = new Date().toISOString();
 
   const requestedRole = String(args.role || 'customer').trim().toLowerCase();
-  if (!actor.isBoss && MANAGER_OR_BOSS_ROLES.has(requestedRole)) {
-    throw new D1AppError(
-      403,
-      'auth/permission-denied',
-      'Forbidden: Managers cannot create Manager or Super Admin accounts.'
-    );
+  if (!actor.isBoss) {
+    if (
+      MANAGER_OR_BOSS_ROLES.has(requestedRole) ||
+      MANAGER_OR_BOSS_ROLES.has(existingUserRole) ||
+      isBossEmail(email, adminEmail)
+    ) {
+      throw new D1AppError(
+        403,
+        'auth/permission-denied',
+        'Forbidden: Managers cannot provision or overwrite Manager or Super Admin accounts.'
+      );
+    }
   }
 
   const finalRole = await ensureUsersProfileDoc(db, {
@@ -1051,6 +1110,10 @@ export async function d1AuthSignInWithGoogle(
     throw new D1AppError(400, 'auth/invalid-credential', 'Missing Google credential.');
   }
 
+  if (!expectedAudience) {
+    throw new D1AppError(503, 'auth/google-not-configured', 'Google Sign-In is not configured on this server.');
+  }
+
   const res = await fetch(
     `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(cleanToken)}`
   );
@@ -1059,6 +1122,7 @@ export async function d1AuthSignInWithGoogle(
   }
   const payload = (await res.json()) as {
     aud?: string;
+    iss?: string;
     email?: string;
     email_verified?: string | boolean;
     name?: string;
@@ -1066,7 +1130,11 @@ export async function d1AuthSignInWithGoogle(
     sub?: string;
   };
 
-  if (expectedAudience && payload.aud !== expectedAudience) {
+  if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') {
+    throw new D1AppError(401, 'auth/invalid-issuer', 'Invalid Google token issuer.');
+  }
+
+  if (payload.aud !== expectedAudience) {
     throw new D1AppError(401, 'auth/invalid-audience', 'Google token audience does not match this application.');
   }
 
@@ -1421,6 +1489,10 @@ export async function d1ListCollection(
     limit: Math.min(Math.max(Number(args.limit) || 500, 1), 2000),
   });
 
+  if (args.collection === 'settings' && !actor.isStaff) {
+    rows = rows.filter((d) => PUBLIC_SETTINGS_DOC_ALLOWLIST.has(String(d.id || '')));
+  }
+
   if (!isPublic && !actor.isStaff) {
     if (agentMode) {
       const scope = await resolveAgentScope(db, actor);
@@ -1451,14 +1523,10 @@ export async function d1ListCollection(
         rows = rows.filter((d) => recordMatchesAgent(d, scope, actor.uid, ownedBookingIds));
       }
     } else {
-      rows = rows.filter((d) => {
-        return (
-          (actor.uid && (d.userId === actor.uid || d.id === actor.uid || d.uid === actor.uid)) ||
-          (actor.email &&
-            (String(d.email || '').toLowerCase() === actor.email ||
-              String(d.customerData?.email || '').toLowerCase() === actor.email))
-        );
-      });
+      // Match strictly by verified UID ownership (never unverified email)
+      rows = rows.filter((d) =>
+        Boolean(actor.uid && (d.userId === actor.uid || d.id === actor.uid || d.uid === actor.uid))
+      );
     }
   }
 
@@ -1479,6 +1547,14 @@ export async function d1GetDocument(
       403,
       'permission-denied',
       `Unauthorized: Manager or Boss privileges required for ${collection}.`
+    );
+  }
+
+  if (collection === 'settings' && !actor.isStaff && !PUBLIC_SETTINGS_DOC_ALLOWLIST.has(docId)) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Unauthorized: Staff access required to read settings/${docId}.`
     );
   }
 
@@ -1507,12 +1583,11 @@ export async function d1GetDocument(
       return redactForActor(collection, docData, actor);
     }
 
-    const isOwner =
+    const isOwner = Boolean(
       actor.authenticated &&
-      ((actor.uid && (docData.userId === actor.uid || docId === actor.uid || docData.uid === actor.uid)) ||
-        (actor.email &&
-          (String(docData.email || '').toLowerCase() === actor.email ||
-            String(docData.customerData?.email || '').toLowerCase() === actor.email)));
+        actor.uid &&
+        (docData.userId === actor.uid || docId === actor.uid || docData.uid === actor.uid)
+    );
 
     if (!isOwner) {
       throw new D1AppError(
@@ -1578,7 +1653,6 @@ export async function d1UpsertDocument(
         'logs',
         'invoiceId',
         'invoiceNumber',
-        'invoiceStatus',
         'invoiceDate',
         'invoiceDueDate',
         'paymentTermType',
@@ -1605,7 +1679,25 @@ export async function d1UpsertDocument(
     throw new D1AppError(403, 'permission-denied', 'Forbidden: system_logs entries are append-only.');
   }
 
-  // 1. Settings: RBAC matrix is strictly Super Admin only; other settings Manager/Boss only
+  // 1. Settings & high-trust config collections: Manager/Boss only (rbac_config strictly Super Admin)
+  const MANAGER_GOVERNED_COLLECTIONS = new Set([
+    'communicationSettings',
+    'coupons',
+    'tours',
+    'pos_items',
+    'crm_automations',
+    'ota_channels',
+  ]);
+  if (MANAGER_GOVERNED_COLLECTIONS.has(args.collection) && !actor.isManagerOrBoss) {
+    throw new D1AppError(
+      403,
+      'permission-denied',
+      `Forbidden: Only Manager or Super Admin can modify ${args.collection}.`
+    );
+  }
+  if (args.collection === 'rfid_logs' && existingData) {
+    throw new D1AppError(403, 'permission-denied', 'Forbidden: rfid_logs entries are append-only.');
+  }
   if (args.collection === 'settings') {
     if (args.docId === 'rbac_config' && !actor.isBoss) {
       throw new D1AppError(
@@ -1720,17 +1812,22 @@ export async function d1UpsertDocument(
     !existingData &&
     (args.collection === 'agent_payment_submissions' || args.collection === 'accounting_docs')
   ) {
+    const scope = await resolveAgentScope(db, actor);
+    const firstId = Array.from(scope.agentIds)[0];
     nextData.submittedByUid = actor.uid;
     nextData.agentEmail = actor.email || nextData.agentEmail;
-    if (!nextData.agentId) {
-      const scope = await resolveAgentScope(db, actor);
-      const firstId = Array.from(scope.agentIds)[0];
-      nextData.agentId = firstId || actor.uid;
-    }
+    // Unconditionally bind to the caller's resolved agent scope (never trust client-supplied agentId)
+    nextData.agentId = firstId || actor.uid;
     if (args.collection === 'agent_payment_submissions') {
       nextData.status = 'pending';
       delete nextData.approvedBy;
       delete nextData.approvedAt;
+    } else if (args.collection === 'accounting_docs') {
+      nextData.docType = 'SALES_INVOICE';
+      nextData.status = 'OPEN';
+      delete nextData.paidAt;
+      delete nextData.paidAmount;
+      delete nextData.approvedBy;
     }
   }
 
@@ -1753,6 +1850,20 @@ export async function d1UpsertDocument(
   if (args.collection === 'bookings' && actor.authenticated && !actor.isManagerOrBoss) {
     const existingPay = String(existingData?.paymentStatus || 'pending').toLowerCase();
     const nextPay = String(nextData.paymentStatus || existingPay).toLowerCase();
+    if (
+      existingData &&
+      !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+      (
+        (args.data?.paidAmount !== undefined && Number(args.data.paidAmount) !== Number(existingData.paidAmount ?? 0)) ||
+        (args.data?.paymentStatus !== undefined && nextPay !== existingPay && (nextPay === 'paid' || nextPay === 'partially_paid' || existingPay === 'paid'))
+      )
+    ) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Forbidden: Only Accounting, Manager, or Super Admin can modify payment status or paid amounts.'
+      );
+    }
     if (
       actor.role === 'reservation' &&
       nextPay !== existingPay &&
@@ -1980,6 +2091,11 @@ export async function d1DeleteDocument(
     .bind(collection, docId)
     .run();
 
+  if (collection === 'users') {
+    await db.prepare('DELETE FROM auth_sessions WHERE uid = ?').bind(docId).run();
+    await db.prepare('DELETE FROM auth_accounts WHERE uid = ?').bind(docId).run();
+  }
+
   return { deleted: true, id: docId };
 }
 
@@ -2199,9 +2315,20 @@ export async function d1PosAtomicCommit(
     throw new D1AppError(400, 'invalid-argument', 'Missing bandDocId.');
   }
 
-  const band = await rawGetDocument(db, 'rfid_wristbands', bandDocId);
-  if (!band) {
+  // Read updated_at at the start of the operation so optimistic lock covers the entire read-compute-write window
+  const bandRowInitial: any = await db
+    .prepare('SELECT data, updated_at FROM documents WHERE collection = ? AND doc_id = ? LIMIT 1')
+    .bind('rfid_wristbands', bandDocId)
+    .first();
+  if (!bandRowInitial) {
     throw new D1AppError(404, 'not-found', 'Wristband record not found.');
+  }
+  const prevUpdatedAt = String(bandRowInitial.updated_at ?? '');
+  let band: any = null;
+  try {
+    band = JSON.parse(String(bandRowInitial.data || '{}'));
+  } catch {
+    throw new D1AppError(500, 'internal', 'Corrupt wristband record.');
   }
 
   const livePoints = (() => {
@@ -2236,15 +2363,25 @@ export async function d1PosAtomicCommit(
   }
   const delta = Math.round(rawDelta);
 
-  if (args.mode === 'topup' && delta < 0) {
-    throw new D1AppError(400, 'invalid-argument', 'Top-up pointsDelta cannot be negative.');
-  }
-  if (args.mode === 'topup' && delta > 100000 && !actor.isManagerOrBoss) {
-    throw new D1AppError(
-      403,
-      'permission-denied',
-      'Single top-up over 100,000 Pts requires Manager or Super Admin approval.'
-    );
+  if (args.mode === 'topup') {
+    if (
+      !actor.isManagerOrBoss &&
+      !ACCOUNTING_OR_ABOVE_ROLES.has(actor.role) &&
+      !TICKETING_OR_ABOVE_ROLES.has(actor.role) &&
+      actor.role !== 'counter'
+    ) {
+      throw new D1AppError(403, 'permission-denied', 'Forbidden: Counter, Ticketing, Accounting, Manager, or Super Admin role required for wristband top-ups.');
+    }
+    if (delta < 0) {
+      throw new D1AppError(400, 'invalid-argument', 'Top-up pointsDelta cannot be negative.');
+    }
+    if (delta > 100000 && !actor.isManagerOrBoss) {
+      throw new D1AppError(
+        403,
+        'permission-denied',
+        'Single top-up over 100,000 Pts requires Manager or Super Admin approval.'
+      );
+    }
   }
   if ((args.mode === 'checkout' || args.mode === 'redeem') && delta > 0) {
     throw new D1AppError(400, 'invalid-argument', 'Checkout/redeem pointsDelta cannot be positive.');
@@ -2541,11 +2678,27 @@ export async function d1PosAtomicCommit(
     }
   }
 
-  if (typeof db.batch === 'function') {
-    await db.batch(statements);
-  } else {
-    for (const stmt of statements) {
-      await stmt.run();
+  // Optimistic concurrency guard on rfid_wristbands using updated_at captured BEFORE computation
+  const nowLockIso = new Date().toISOString();
+  const lockRes = await db
+    .prepare(
+      `UPDATE documents SET data = ?, updated_at = ?
+       WHERE collection = 'rfid_wristbands' AND doc_id = ? AND COALESCE(updated_at, '') = ?`
+    )
+    .bind(JSON.stringify(nextBand), nowLockIso, bandDocId, prevUpdatedAt)
+    .run();
+  if ((lockRes as any)?.meta?.changes === 0 || (lockRes as any)?.changes === 0) {
+    throw new D1AppError(409, 'conflict', 'Wristband balance changed concurrently. Please tap again.');
+  }
+
+  const extraStatements = statements.slice(1);
+  if (extraStatements.length > 0) {
+    if (typeof db.batch === 'function') {
+      await db.batch(extraStatements);
+    } else {
+      for (const stmt of extraStatements) {
+        await stmt.run();
+      }
     }
   }
 
@@ -3192,22 +3345,68 @@ export async function d1MarkBookingPaidFromVerifiedPayment(
     paymentMethod: string;
     verifiedAmount?: number;
     verifiedCurrency?: string;
+    customId?: string;
   }
 ) {
   await ensureD1Schema(db);
+  const cleanPaymentId = String(paymentMeta.paymentId || '').trim();
+  if (!cleanPaymentId) {
+    throw new D1AppError(400, 'invalid-argument', 'Missing verified paymentId.');
+  }
+
   const existing = await rawGetDocument(db, 'bookings', bookingId);
   if (!existing) {
     throw new D1AppError(404, 'not-found', 'Booking not found.');
   }
+  if (String(existing.paymentStatus || '').toLowerCase() === 'paid') {
+    throw new D1AppError(409, 'conflict', 'This booking is already marked as paid.');
+  }
+  if (paymentMeta.customId && String(paymentMeta.customId).trim() !== bookingId) {
+    throw new D1AppError(400, 'payment-mismatch', 'Payment reference does not match this booking.');
+  }
+
+  const expectedAmount = Number(existing.totalAmount || 0);
+  if (paymentMeta.verifiedAmount !== undefined && Number.isFinite(paymentMeta.verifiedAmount)) {
+    const currency = String(paymentMeta.verifiedCurrency || 'IDR').toUpperCase();
+    // If paid in same currency (IDR), require exact match (allowing Rp 1 rounding tolerance).
+    if (currency === 'IDR' && Math.abs(paymentMeta.verifiedAmount - expectedAmount) > 1) {
+      throw new D1AppError(400, 'amount-mismatch', 'Verified payment amount does not match booking total.');
+    }
+    if (paymentMeta.verifiedAmount <= 0) {
+      throw new D1AppError(400, 'amount-mismatch', 'Verified payment amount must be positive.');
+    }
+  }
+
   const nowIso = new Date().toISOString();
+  // Enforce single-use paymentId consumption via PRIMARY KEY constraint
+  try {
+    await db
+      .prepare(
+        `INSERT INTO consumed_payments (payment_id, booking_id, provider, amount, currency, consumed_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        cleanPaymentId,
+        bookingId,
+        String(paymentMeta.paymentMethod || 'paypal'),
+        Number(paymentMeta.verifiedAmount ?? expectedAmount),
+        String(paymentMeta.verifiedCurrency || 'IDR').toUpperCase(),
+        nowIso
+      )
+      .run();
+  } catch {
+    throw new D1AppError(409, 'payment-replayed', 'This payment order has already been applied to a booking.');
+  }
+
   const updated = {
     ...existing,
     id: bookingId,
+    userId: (existing as any).userId as string | undefined,
     status: 'confirmed',
     paymentStatus: 'paid',
     paymentMethod: paymentMeta.paymentMethod,
-    paymentId: paymentMeta.paymentId,
-    paidAmount: Number(existing.totalAmount || 0),
+    paymentId: cleanPaymentId,
+    paidAmount: expectedAmount,
     paymentVerifiedAt: nowIso,
     paymentVerifiedMeta: {
       verifiedAmount: paymentMeta.verifiedAmount ?? null,

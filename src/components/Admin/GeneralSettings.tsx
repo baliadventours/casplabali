@@ -85,7 +85,7 @@ export default function GeneralSettings() {
     supportEmail: 'info@casplabaligroup.com',
     supportPhone: '+62 812-3456-7890',
     whatsappNumber: '+62 812-3456-7890',
-    logoURL: '/assets/aistudio/caspla-website-logo_cf2bd520.png',
+    logoURL: '/images/brand/caspla-website-logo_cf2bd520.png',
     faviconURL: '',
     heroImage: '',
     officeAddress: 'Jl. Raya Ubud, Gianyar, Bali, Indonesia 80571',

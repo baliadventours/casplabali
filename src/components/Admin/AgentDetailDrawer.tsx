@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isSafeHttpUrl } from '../../lib/security';
 import {
   collection,
   doc,
@@ -1870,11 +1871,11 @@ export default function AgentDetailDrawer({
                             {sub.notes && (
                               <p className="text-[11px] text-slate-600 italic">{sub.notes}</p>
                             )}
-                            {proofLink && (
+                            {proofLink && (isSafeHttpUrl(proofLink) || proofLink.startsWith('/')) && (
                               <a
                                 href={proofLink}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="inline-block text-[11px] font-semibold text-[#0F766E] hover:underline"
                               >
                                 View Payment Proof

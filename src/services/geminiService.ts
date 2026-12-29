@@ -104,11 +104,11 @@ async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs = 3
   }
 }
 
-export async function extractBookingFromEmail(emailText: string, apiKey?: string): Promise<ExtractedBooking> {
+export async function extractBookingFromEmail(emailText: string, _apiKey?: string): Promise<ExtractedBooking> {
   const response = await fetchWithTimeout("/api/gemini/extract-booking", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ emailText, apiKey })
+    body: JSON.stringify({ emailText })
   });
 
   if (!response.ok) {
@@ -119,11 +119,11 @@ export async function extractBookingFromEmail(emailText: string, apiKey?: string
   return response.json();
 }
 
-export async function generateTourData(prompt: string, apiKey?: string): Promise<GeneratedTour> {
+export async function generateTourData(prompt: string, _apiKey?: string): Promise<GeneratedTour> {
   const response = await fetchWithTimeout("/api/gemini/generate-tour", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, apiKey })
+    body: JSON.stringify({ prompt })
   });
 
   if (!response.ok) {
@@ -138,12 +138,12 @@ export async function generateInventoryData(
   prompt: string,
   category: string,
   title: string,
-  apiKey?: string
+  _apiKey?: string
 ): Promise<GeneratedInventoryItem> {
   const response = await fetchWithTimeout("/api/gemini/generate-inventory", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, category, title, apiKey })
+    body: JSON.stringify({ prompt, category, title })
   });
 
   if (!response.ok) {
@@ -154,11 +154,11 @@ export async function generateInventoryData(
   return response.json();
 }
 
-export async function generateBlogPostData(prompt: string, apiKey?: string): Promise<GeneratedBlogPost> {
+export async function generateBlogPostData(prompt: string, _apiKey?: string): Promise<GeneratedBlogPost> {
   const response = await fetchWithTimeout("/api/gemini/generate-blog", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, apiKey })
+    body: JSON.stringify({ prompt })
   });
 
   if (!response.ok) {
@@ -169,11 +169,11 @@ export async function generateBlogPostData(prompt: string, apiKey?: string): Pro
   return response.json();
 }
 
-export async function generateItinerary(userData: any, apiKey?: string): Promise<GeneratedItinerary> {
+export async function generateItinerary(userData: any, _apiKey?: string): Promise<GeneratedItinerary> {
   const response = await fetchWithTimeout("/api/gemini/generate-itinerary", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ userData, apiKey })
+    body: JSON.stringify({ userData })
   });
 
   if (!response.ok) {
@@ -187,12 +187,12 @@ export async function generateItinerary(userData: any, apiKey?: string): Promise
 export async function getChatResponse(
   messages: { role: 'user' | 'model'; parts: string }[],
   context: { tours: any[] },
-  apiKey?: string
+  _apiKey?: string
 ): Promise<string> {
   const response = await fetchWithTimeout("/api/chatbot", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages, origin: window.location.origin })
+    body: JSON.stringify({ messages })
   });
 
   if (!response.ok) {

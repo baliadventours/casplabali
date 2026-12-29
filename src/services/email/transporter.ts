@@ -129,9 +129,6 @@ export async function sendEmailViaProvider(config: EmailConfig, payload: SendMai
           user: config.gmailUser,
           pass: config.gmailAppPassword,
         },
-        tls: {
-          rejectUnauthorized: false // Ignore self-signed or intermediate cert handshake issues
-        },
         connectionTimeout: 10000, // 10 seconds timeout
         greetingTimeout: 10000,
       });
@@ -160,9 +157,6 @@ export async function sendEmailViaProvider(config: EmailConfig, payload: SendMai
         auth: {
           user: config.gmailUser,
           pass: config.gmailAppPassword,
-        },
-        tls: {
-          rejectUnauthorized: false
         },
         connectionTimeout: 10000,
         greetingTimeout: 10000,

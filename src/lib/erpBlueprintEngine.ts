@@ -347,8 +347,13 @@ export function validateDoubleEntryLines(lines: ErpJournalLine[]): {
   let totalDebit = 0;
   let totalCredit = 0;
   for (const line of lines) {
-    const d = roundMoney(line.debit);
-    const c = roundMoney(line.credit);
+    const rawD = Number(line.debit ?? 0);
+    const rawC = Number(line.credit ?? 0);
+    if (!Number.isFinite(rawD) || !Number.isFinite(rawC)) {
+      return { valid: false, totalDebit, totalCredit, error: 'Debit and Credit must be finite numbers.' };
+    }
+    const d = roundMoney(rawD);
+    const c = roundMoney(rawC);
     if (d < 0 || c < 0) {
       return { valid: false, totalDebit, totalCredit, error: 'Debit and Credit cannot be negative.' };
     }
@@ -358,7 +363,7 @@ export function validateDoubleEntryLines(lines: ErpJournalLine[]): {
     totalDebit = roundMoney(totalDebit + d);
     totalCredit = roundMoney(totalCredit + c);
   }
-  if (totalDebit <= 0 || Math.abs(totalDebit - totalCredit) >= 0.01) {
+  if (!Number.isFinite(totalDebit) || !Number.isFinite(totalCredit) || totalDebit <= 0 || Math.abs(totalDebit - totalCredit) >= 0.01) {
     return {
       valid: false,
       totalDebit,
@@ -707,9 +712,15 @@ export async function executeAtomicNfcTap(
           lastActionAt: new Date().toISOString(),
         });
       } else if (req.tapMode === 'REFUND_POINT') {
+        const currentBalanceIDR = currentCoins * coinValueIDR;
+        if (totalChargedIDR > currentBalanceIDR) {
+          throw new Error(`Refund amount (${totalChargedIDR.toLocaleString()}) exceeds current wristband balance (${currentBalanceIDR.toLocaleString()}).`);
+        }
+        const refundCoins = Math.round(totalChargedIDR / coinValueIDR);
+        const nextCoins = Math.max(0, currentCoins - refundCoins);
         tx.update(bandRef, {
-          coinBalance: 0,
-          pointsBalance: 0,
+          coinBalance: nextCoins,
+          pointsBalance: nextCoins,
           lastActionAt: new Date().toISOString(),
         });
       }

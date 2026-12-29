@@ -9,6 +9,7 @@ import {
 import { db } from '../../lib/firebase';
 import { CasplaNfcTransaction } from '../../types';
 import * as Icons from 'lucide-react';
+import { escapeCsvCell } from '../../lib/security';
 
 export default function CasplaReportingSuite() {
   const [transactions, setTransactions] = useState<CasplaNfcTransaction[]>([]);
@@ -105,7 +106,10 @@ export default function CasplaReportingSuite() {
       t.staffName || '',
     ]);
 
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csvContent = [
+      headers.map(escapeCsvCell).join(','),
+      ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+    ].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -114,6 +118,7 @@ export default function CasplaReportingSuite() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (

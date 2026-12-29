@@ -161,6 +161,7 @@ export function registerLocalD1Routes(
 
   app.get('/api/auth/session', async (req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       const { token } = extractToken(req);
       const actor = await resolveActorFromToken(db, token, adminEmail);
       if (!actor.authenticated || !actor.uid) {
@@ -174,7 +175,6 @@ export function registerLocalD1Routes(
           photoURL: actor.photoURL,
           role: actor.role,
         },
-        token: token || undefined,
       });
     } catch (err) {
       return handleError(res, err);
@@ -393,8 +393,113 @@ export function registerLocalD1Routes(
     }
   });
 
+  app.post('/api/coupons/validate', async (req, res) => {
+    try {
+      const code = String(req.body?.code || '').trim().toUpperCase();
+      if (!code || code.length > 64) {
+        return res.status(400).json({ valid: false, error: 'Invalid coupon code.' });
+      }
+      const row = await db
+        .prepare('SELECT doc_id, data FROM documents WHERE collection = ? LIMIT 500')
+        .bind('coupons')
+        .all();
+      const docs = Array.isArray((row as any)?.results) ? (row as any).results : [];
+      let matched: any = null;
+      for (const r of docs) {
+        try {
+          const parsed = JSON.parse(String(r.data || '{}'));
+          if (parsed?.isActive && String(parsed?.code || '').trim().toUpperCase() === code) {
+            matched = { id: r.doc_id, ...parsed };
+            break;
+          }
+        } catch {
+          // ignore malformed doc
+        }
+      }
+      if (!matched) {
+        return res.status(404).json({ valid: false, error: 'Invalid or expired coupon code.' });
+      }
+      const subtotal = Number(req.body?.subtotal || 0);
+      const minValue = Number(matched.minBookingValue || 0);
+      if (minValue > 0 && subtotal > 0 && subtotal < minValue) {
+        return res.status(400).json({ valid: false, error: `Minimum booking value is Rp ${minValue.toLocaleString('id-ID')}.`, minBookingValue: minValue });
+      }
+      return res.json({
+        valid: true,
+        coupon: {
+          id: matched.id,
+          code: matched.code,
+          discountType: matched.discountType,
+          discountValue: matched.discountValue,
+          minBookingValue: matched.minBookingValue || 0,
+          maxDiscount: matched.maxDiscount || null,
+          isActive: true,
+        },
+      });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/bookings/lookup', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const bookingRef = String(req.body?.bookingId || '').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!bookingRef || !email || !email.includes('@')) {
+        return res.status(400).json({ error: 'Booking reference and email address are required.' });
+      }
+      let found: any = await rawGetDocument(db, 'bookings', bookingRef);
+      if (!found) {
+        const refLower = bookingRef.toLowerCase();
+        const candidates = await db
+          .prepare('SELECT doc_id, data FROM documents WHERE collection = ? AND LOWER(email) = ? LIMIT 100')
+          .bind('bookings', email)
+          .all();
+        const rows = Array.isArray((candidates as any)?.results) ? (candidates as any).results : [];
+        for (const r of rows) {
+          const id = String(r.doc_id || '');
+          if (id.toLowerCase() === refLower || id.toLowerCase().endsWith(refLower)) {
+            try {
+              found = { id, ...JSON.parse(String(r.data || '{}')) };
+              break;
+            } catch {
+              // skip
+            }
+          }
+        }
+      }
+      const foundEmail = String(found?.customerData?.email || found?.email || '').trim().toLowerCase();
+      if (!found || foundEmail !== email) {
+        return res.status(404).json({ error: 'Booking not found or email does not match.' });
+      }
+      return res.json({
+        booking: {
+          id: found.id,
+          tourTitle: found.tourTitle || '',
+          packageName: found.packageName || '',
+          date: found.date || '',
+          time: found.time || '',
+          participants: found.participants || { adults: 0, children: 0 },
+          totalAmount: Number(found.totalAmount || 0),
+          status: found.status || 'pending',
+          paymentStatus: found.paymentStatus || 'pending',
+          customerData: {
+            fullName: found.customerData?.fullName || '',
+            email: foundEmail,
+            pickupAddress: found.customerData?.pickupAddress || '',
+          },
+        },
+      });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
   app.post('/api/payments/paypal/verify', async (req, res) => {
     try {
+      const { token } = extractToken(req);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
       const bookingId = String(req.body?.bookingId || '').trim();
       const orderId = String(req.body?.orderId || '').trim();
       if (!bookingId || !orderId || !/^[A-Za-z0-9_-]{4,80}$/.test(orderId)) {
@@ -442,8 +547,14 @@ export function registerLocalD1Routes(
         return res.status(400).json({ error: `PayPal order status is ${String(order?.status || 'UNKNOWN')}, not COMPLETED.` });
       }
       const purchaseUnit = Array.isArray(order?.purchase_units) ? order.purchase_units[0] : null;
+      const expectedMerchantId = String(paySettings.paypalMerchantId || '').trim();
+      const actualMerchantId = String(purchaseUnit?.payee?.merchant_id || '').trim();
+      if (expectedMerchantId && actualMerchantId && expectedMerchantId !== actualMerchantId) {
+        return res.status(400).json({ error: 'PayPal payee does not match merchant account.' });
+      }
       const verifiedAmount = Number(purchaseUnit?.amount?.value ?? 0);
       const verifiedCurrency = String(purchaseUnit?.amount?.currency_code || '');
+      const customId = purchaseUnit?.custom_id ? String(purchaseUnit.custom_id).trim() : undefined;
       if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
         return res.status(400).json({ error: 'Verified PayPal payment amount is invalid.' });
       }
@@ -452,7 +563,19 @@ export function registerLocalD1Routes(
         paymentMethod: 'paypal',
         verifiedAmount,
         verifiedCurrency,
+        customId,
       });
+      const isOwnerOrStaff =
+        actor.isStaff ||
+        (actor.authenticated && actor.uid && updatedBooking.userId && actor.uid === updatedBooking.userId);
+      if (!isOwnerOrStaff) {
+        return res.json({
+          verified: true,
+          bookingId: updatedBooking.id,
+          status: updatedBooking.status,
+          paymentStatus: updatedBooking.paymentStatus,
+        });
+      }
       return res.json({ verified: true, booking: updatedBooking });
     } catch (err) {
       return handleError(res, err);
@@ -461,11 +584,16 @@ export function registerLocalD1Routes(
 
   app.post('/api/d1/reserve-inventory', async (req, res) => {
     try {
+      const { token, viaCookie } = extractToken(req);
+      assertCsrfSafe(req, viaCookie);
+      const actor = await resolveActorFromToken(db, token, adminEmail);
+      if (!actor.isStaff) {
+        return res.status(403).json({ error: 'Forbidden: Staff authorization required to adjust inventory.' });
+      }
       const result = await d1ReserveInventory(db, {
         tourId: String(req.body?.tourId || ''),
         date: String(req.body?.date || ''),
         quantity: Number(req.body?.quantity || 0),
-        defaultMaxCapacity: req.body?.defaultMaxCapacity,
       });
       return res.json(result);
     } catch (err) {

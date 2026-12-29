@@ -2,13 +2,15 @@ import express from "express";
 import http from "http";
 import path from "path";
 import fs from "fs";
+import dns from "dns/promises";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import compression from "compression";
 import axios from "axios";
 import multer from "multer";
 import admin from "firebase-admin";
-import { getAdminApp, getAdminDb, verifyAdmin, verifyUser, getDocViaRest, createDocViaRest, resolveGeminiApiKey, resolveAllGeminiApiKeys } from "./src/services/firebaseAdmin.js";
+import { getAdminApp, getAdminDb, safeVerifyIdToken, verifyAdmin, verifyUser, getDocViaRest, createDocViaRest, resolveGeminiApiKey, resolveAllGeminiApiKeys } from "./src/services/firebaseAdmin.js";
 import { handleSendEmail } from "./src/services/emailHandler.js";
 import { sendWhatsAppMessage, formatWhatsAppMessage, sendWhatsAppTemplateMessage } from "./src/services/whatsappHandler.js";
 import { generateVoucherPdf } from "./src/services/email/voucherGenerator.js";
@@ -20,7 +22,9 @@ import { registerLocalD1Routes } from "./worker/expressD1Routes.js";
 import { resolveActorFromToken } from "./worker/d1Engine.js";
 import { getLocalSqliteD1 } from "./worker/localSqliteD1.js";
 import {
+  escapeHtml,
   escapeJsonForHtmlScript,
+  isBlockedIpOrHostname,
   isSafeExternalHttpUrl,
   isSafeStorageId,
   SAFE_IMAGE_MIME_TYPES,
@@ -38,7 +42,12 @@ function extractExpressToken(req: any): string | null {
     if (eq === -1) continue;
     if (part.slice(0, eq).trim() === "caspla_session") {
       const val = part.slice(eq + 1).trim();
-      return val ? decodeURIComponent(val) : null;
+      if (!val) return null;
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -61,11 +70,31 @@ async function resolveExpressActor(req: any) {
   if (token) {
     const adminCheck = await verifyAdmin(token).catch(() => null);
     if (adminCheck?.isAdmin) {
-      return { authenticated: true, isStaff: true, isManagerOrBoss: true, isBoss: true, uid: adminCheck.uid || "admin", email: adminCheck.email || "", role: "boss" };
+      return {
+        authenticated: true,
+        isStaff: true,
+        isManagerOrBoss: true,
+        isBoss: true,
+        uid: adminCheck.decodedToken?.uid || "admin",
+        email: adminCheck.decodedToken?.email || "",
+        role: "boss",
+      };
     }
-    const userCheck = await verifyUser(token).catch(() => null);
-    if (userCheck?.uid) {
-      return { authenticated: true, isStaff: false, isManagerOrBoss: false, isBoss: false, uid: userCheck.uid, email: userCheck.email || "", role: "customer" };
+    try {
+      const decoded = await safeVerifyIdToken(token);
+      if (decoded?.uid) {
+        return {
+          authenticated: true,
+          isStaff: false,
+          isManagerOrBoss: false,
+          isBoss: false,
+          uid: decoded.uid,
+          email: decoded.email || "",
+          role: "customer",
+        };
+      }
+    } catch {
+      // unauthenticated
     }
   }
   return { authenticated: false, isStaff: false, isManagerOrBoss: false, isBoss: false, uid: null, email: null, role: "guest" };
@@ -318,7 +347,63 @@ export async function generateContentWithFallback(ai: any, params: any) {
   throw lastError;
 }
 
+const MAX_UPLOADS_CACHE_ENTRIES = 50;
+const MAX_UPLOADS_CACHE_BYTES = 25 * 1024 * 1024;
 const uploadsMemoryCache = new Map<string, { buffer: Buffer; mimetype: string; name: string }>();
+let uploadsMemoryCacheBytes = 0;
+
+function setBoundedUploadCache(id: string, entry: { buffer: Buffer; mimetype: string; name: string }) {
+  const existing = uploadsMemoryCache.get(id);
+  if (existing) {
+    uploadsMemoryCacheBytes -= existing.buffer.length;
+    uploadsMemoryCache.delete(id);
+  }
+  if (entry.buffer.length > 5 * 1024 * 1024) {
+    return;
+  }
+  uploadsMemoryCache.set(id, entry);
+  uploadsMemoryCacheBytes += entry.buffer.length;
+  while (
+    uploadsMemoryCache.size > MAX_UPLOADS_CACHE_ENTRIES ||
+    uploadsMemoryCacheBytes > MAX_UPLOADS_CACHE_BYTES
+  ) {
+    const oldestKey = uploadsMemoryCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = uploadsMemoryCache.get(oldestKey);
+    if (oldest) uploadsMemoryCacheBytes -= oldest.buffer.length;
+    uploadsMemoryCache.delete(oldestKey);
+  }
+}
+
+function verifyExpressCsrfForCookieMutation(req: any): boolean {
+  const authHeader = String(req.headers?.authorization || "");
+  if (authHeader.startsWith("Bearer ") && authHeader.length > 7) {
+    return true;
+  }
+  if (req.headers?.["x-requested-with"]) {
+    return true;
+  }
+  const originHeader = String(req.headers?.origin || "").trim();
+  if (!originHeader) {
+    return false;
+  }
+  try {
+    const originHost = new URL(originHeader).host.toLowerCase();
+    const expectedHosts = new Set<string>();
+    const forwardedHost = String(req.headers?.["x-forwarded-host"] || "").split(",")[0].trim().toLowerCase();
+    const hostHeader = String(req.headers?.host || "").trim().toLowerCase();
+    if (forwardedHost) expectedHosts.add(forwardedHost);
+    if (hostHeader) expectedHosts.add(hostHeader);
+    if (process.env.APP_URL) {
+      try {
+        expectedHosts.add(new URL(process.env.APP_URL).host.toLowerCase());
+      } catch {}
+    }
+    return expectedHosts.has(originHost);
+  } catch {
+    return false;
+  }
+}
 
 function resolveListenPort(): number {
   const argv = process.argv.slice(2);
@@ -391,11 +476,12 @@ export async function createServer() {
     });
   });
 
+  app.set("trust proxy", 1);
+
   app.get("/api/runtime-config", (_req, res) => {
     res.status(200).json({
       runtime: "node-express",
       database: "d1",
-      adminEmail: process.env.ADMIN_EMAIL || "baliadventours@gmail.com",
     });
   });
 
@@ -527,6 +613,9 @@ export async function createServer() {
   // API Route: Safe Image Upload Proxy (stores in Firestore uploads collection + memory/disk cache)
   app.post("/api/upload", upload.single("image"), async (req: any, res: any) => {
     try {
+      if (!verifyExpressCsrfForCookieMutation(req)) {
+        return res.status(403).json({ error: "Forbidden: Invalid request origin." });
+      }
       const actor = await resolveExpressActor(req);
       if (!actor.authenticated) {
         return res.status(401).json({ error: "Unauthorized: Sign in required to upload files." });
@@ -558,7 +647,7 @@ export async function createServer() {
           if (restData && restData.name) {
             const docId = restData.name.split("/").pop();
             if (docId) {
-              uploadsMemoryCache.set(docId, {
+              setBoundedUploadCache(docId, {
                 buffer: file.buffer,
                 mimetype: file.mimetype || "image/webp",
                 name: sanitizedName
@@ -575,7 +664,7 @@ export async function createServer() {
 
       // 2. Resilient fallback: Store in local disk + memory cache and serve via /api/uploads/:id
       const localId = `img_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-      uploadsMemoryCache.set(localId, {
+      setBoundedUploadCache(localId, {
         buffer: file.buffer,
         mimetype: file.mimetype || "image/webp",
         name: sanitizedName
@@ -600,7 +689,7 @@ export async function createServer() {
       return res.json({ success: true, url: downloadUrl });
     } catch (error: any) {
       console.error("[Server Upload] Critical error:", error);
-      res.status(500).json({ error: error.message || "Failed to upload image" });
+      res.status(500).json({ error: "Failed to upload image" });
     }
   });
 
@@ -643,7 +732,7 @@ export async function createServer() {
           } catch (e) {}
         }
         const buffer = fs.readFileSync(diskPath);
-        uploadsMemoryCache.set(id, { buffer, mimetype, name: id });
+        setBoundedUploadCache(id, { buffer, mimetype, name: id });
         res.setHeader("Content-Type", mimetype);
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Content-Disposition", "inline");
@@ -671,7 +760,7 @@ export async function createServer() {
       const mimetype = SAFE_IMAGE_MIME_TYPES.has(String(data.mimetype || "").toLowerCase())
         ? data.mimetype
         : "application/octet-stream";
-      uploadsMemoryCache.set(id, { buffer, mimetype, name: data.name || id });
+      setBoundedUploadCache(id, { buffer, mimetype, name: data.name || id });
       res.setHeader("Content-Type", mimetype);
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "public, max-age=31536000");
@@ -702,41 +791,94 @@ export async function createServer() {
   // API Route: Image Proxy to bypass Hotlinking/Referer protections on ImgBB and other CDNs
   app.get("/api/image-proxy", async (req, res) => {
     try {
+      const clientIp = String(req.ip || req.socket?.remoteAddress || "unknown");
+      if (!checkExpressRateLimit(`imgproxy:${clientIp}`, 60, 60 * 1000)) {
+        return res.status(429).send("Too many requests");
+      }
+
       const imageUrl = String(req.query.url || "").trim();
       if (!imageUrl) {
         return res.status(400).send("url query parameter is required");
       }
 
-      const urlCheck = isSafeExternalHttpUrl(imageUrl);
-      if (!urlCheck.safe || !urlCheck.parsed) {
-        return res.status(400).send(urlCheck.reason || "Blocked URL");
+      const ALLOWED_RASTER = new Set([
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/avif",
+      ]);
+
+      let currentCheck = isSafeExternalHttpUrl(imageUrl);
+      if (!currentCheck.safe || !currentCheck.parsed) {
+        return res.status(400).send(currentCheck.reason || "Blocked URL");
       }
-      const parsedUrl = urlCheck.parsed;
+      let currentUrl = currentCheck.parsed;
+      let finalResponse: any = null;
 
-      const response = await axios.get(parsedUrl.toString(), {
-        responseType: 'arraybuffer',
-        maxContentLength: 10 * 1024 * 1024,
-        maxRedirects: 3,
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-          "Referer": `${parsedUrl.protocol}//${parsedUrl.host}/`,
-          "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-        },
-        timeout: 10000
-      });
+      for (let hop = 0; hop <= 3; hop += 1) {
+        const hostname = currentUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+        if (isBlockedIpOrHostname(hostname)) {
+          return res.status(403).send("Blocked host");
+        }
+        try {
+          const resolved = await dns.lookup(hostname, { all: true });
+          if (!resolved.length || resolved.some((r) => isBlockedIpOrHostname(r.address))) {
+            return res.status(403).send("Blocked resolved IP address");
+          }
+        } catch {
+          return res.status(502).send("Unable to resolve host");
+        }
 
-      const rawContentType = typeof response.headers["content-type"] === "string"
-        ? response.headers["content-type"].split(";")[0].trim().toLowerCase()
+        const resp = await axios.get(currentUrl.toString(), {
+          responseType: "arraybuffer",
+          maxContentLength: 10 * 1024 * 1024,
+          maxRedirects: 0,
+          validateStatus: (s) => s >= 200 && s < 400,
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Referer": `${currentUrl.protocol}//${currentUrl.host}/`,
+            "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif",
+          },
+          timeout: 10000,
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = String(resp.headers["location"] || "").trim();
+          if (!loc || hop === 3) {
+            return res.status(400).send("Too many or invalid redirects");
+          }
+          const resolvedRedirect = new URL(loc, currentUrl).toString();
+          currentCheck = isSafeExternalHttpUrl(resolvedRedirect);
+          if (!currentCheck.safe || !currentCheck.parsed) {
+            return res.status(403).send("Blocked redirect target");
+          }
+          currentUrl = currentCheck.parsed;
+          continue;
+        }
+
+        finalResponse = resp;
+        break;
+      }
+
+      if (!finalResponse) {
+        return res.status(502).send("Error proxying image");
+      }
+
+      const rawContentType = typeof finalResponse.headers["content-type"] === "string"
+        ? finalResponse.headers["content-type"].split(";")[0].trim().toLowerCase()
         : "";
-      if (!rawContentType.startsWith("image/") || rawContentType === "image/svg+xml") {
+      if (!ALLOWED_RASTER.has(rawContentType)) {
         return res.status(415).send("Proxied resource is not a supported raster image");
       }
 
       res.setHeader("Content-Type", rawContentType);
+      res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Cache-Control", "public, max-age=2592000"); // 30 days caching
+      res.setHeader("X-Frame-Options", "DENY");
+      res.setHeader("Cache-Control", "public, max-age=2592000");
 
-      res.send(Buffer.from(response.data));
+      res.send(Buffer.from(finalResponse.data));
     } catch (error: any) {
       console.error("[Image Proxy Error]:", error.message || error);
       res.status(500).send("Error proxying image");
@@ -1574,20 +1716,34 @@ RULES:
       res.json(JSON.parse(text));
     } catch (error: any) {
       console.error("[Extract Booking Server Error]:", error);
-      res.status(500).json({ error: error.message || "Failed to extract booking data" });
+      res.status(500).json({ error: "Failed to extract booking data" });
     }
   });
 
   // API Route: Chatbot Endpoint
   app.post("/api/chatbot", async (req, res) => {
     try {
-      const { messages, origin: reqOrigin } = req.body;
-      const origin = reqOrigin || req.headers.origin || `https://${req.headers.host}`;
+      const clientIp = String(req.ip || req.socket?.remoteAddress || "unknown");
+      if (!checkExpressRateLimit(`chatbot:${clientIp}`, 30, 10 * 60 * 1000)) {
+        return res.status(429).json({ error: "Too many chat requests. Please wait a moment." });
+      }
+      const rawMessages = req.body?.messages;
+      if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+        return res.status(400).json({ error: "Messages array is required." });
+      }
+      const messages = rawMessages.slice(-30).map((m: any) => ({
+        ...m,
+        role: m?.role === "assistant" || m?.role === "model" ? m.role : "user",
+        ...(typeof m?.content === "string" ? { content: m.content.slice(0, 4000) } : {}),
+        ...(typeof m?.text === "string" ? { text: m.text.slice(0, 4000) } : {}),
+      }));
+      const hostHeader = String(req.headers.host || "").trim();
+      const origin = process.env.APP_URL || (hostHeader ? `https://${hostHeader}` : "");
       const result = await handleChatbotRequest(messages, origin);
       res.json(result);
     } catch (error: any) {
       console.error("[Server Chatbot API Error]:", error);
-      res.status(500).json({ error: error.message || "Failed to process chatbot request" });
+      res.status(500).json({ error: "Failed to process chatbot request" });
     }
   });
 
@@ -1619,18 +1775,38 @@ RULES:
 
       console.log(`[API /api/send-whatsapp] Request received. Type: ${type}, Receiver: ${receiver || booking?.customerData?.phone}, attachManifest: ${attachManifest}, attachVoucher: ${attachVoucher}`);
 
-      // SECURITY: Verify user is authorized
+      const clientIp = String(req.ip || req.socket?.remoteAddress || "unknown");
+      if (!checkExpressRateLimit(`wa:${clientIp}`, 20, 10 * 60 * 1000)) {
+        return res.status(429).json({ error: "Too many WhatsApp requests. Please wait." });
+      }
+
+      // SECURITY: Verify user is authorized using persisted DB booking (never trust client userId === 'anonymous')
       const authResult = await verifyAdmin(idToken);
-      const isOwner = await verifyUser(idToken, booking?.userId);
-      const isAnonymousBooking = booking && booking.userId === 'anonymous';
+      const isCustomRequest = Boolean(finalMessageContent || file || attachManifest || attachVoucher || receiver || baseUrl || token || provider || sessionId || wabaAccessToken || wabaPhoneNumberId);
       const guestAllowedTypes = ['booking_confirmation', 'admin_notification', 'booking_status_updated'];
 
-      // Allow sending custom messages if they are an admin
-      const isCustomAllowed = (finalMessageContent || file || attachManifest || attachVoucher) && authResult.isAdmin;
-      const isBookingNotificationAllowed = !finalMessageContent && !file && !attachManifest && !attachVoucher && (authResult.isAdmin || isOwner || (isAnonymousBooking && guestAllowedTypes.includes(type)));
+      if (isCustomRequest && !authResult.isAdmin) {
+        return res.status(403).json({ error: "Forbidden: Custom WhatsApp messages and overrides require admin access." });
+      }
 
-      if (!isCustomAllowed && !isBookingNotificationAllowed) {
-        return res.status(403).json({ error: "Forbidden: You are not authorized to send messages or notifications." });
+      let dbBooking: any = null;
+      if (!authResult.isAdmin) {
+        if (!guestAllowedTypes.includes(type)) {
+          return res.status(403).json({ error: "Forbidden: You are not authorized to send this notification." });
+        }
+        const bookingId = String(booking?.id || "").trim();
+        if (!bookingId) {
+          return res.status(403).json({ error: "Forbidden: Valid booking reference required." });
+        }
+        const bookingDoc = await db.collection('bookings').doc(bookingId).get();
+        if (!bookingDoc.exists) {
+          return res.status(403).json({ error: "Forbidden: Booking not found." });
+        }
+        dbBooking = { id: bookingDoc.id, ...bookingDoc.data() };
+        const isOwner = await verifyUser(idToken, dbBooking.userId);
+        if (dbBooking.userId && dbBooking.userId !== 'anonymous' && !isOwner) {
+          return res.status(403).json({ error: "Forbidden: You do not own this booking." });
+        }
       }
 
       // Fetch communication settings from Firestore with fallback
@@ -1700,25 +1876,42 @@ RULES:
         }
       }
 
-      // Determine final provider (defaults to settings.whatsappProvider, fallback to body.provider, fallback to 'openwa')
-      const finalProvider = provider || settings.whatsappProvider || 'openwa';
+      // Only authenticated admins may override provider credentials or endpoint URLs.
+      const allowOverrides = Boolean(authResult.isAdmin);
+      const finalProvider = (allowOverrides && provider) || settings.whatsappProvider || 'openwa';
 
       const finalWabaConfig = {
-        accessToken: wabaAccessToken || settings.wabaAccessToken,
-        phoneNumberId: wabaPhoneNumberId || settings.wabaPhoneNumberId,
-        templateName: wabaTemplateName || settings.wabaTemplateName,
-        languageCode: wabaLanguageCode || settings.wabaLanguageCode || 'en',
+        accessToken: (allowOverrides && wabaAccessToken) || settings.wabaAccessToken,
+        phoneNumberId: (allowOverrides && wabaPhoneNumberId) || settings.wabaPhoneNumberId,
+        templateName: (allowOverrides && wabaTemplateName) || settings.wabaTemplateName,
+        languageCode: (allowOverrides && wabaLanguageCode) || settings.wabaLanguageCode || 'en',
         booking: booking,
         type: type
       };
 
-      // Use configured OpenWA credentials, supporting inline overrides
-      const finalToken = token || settings.openwaApiKey;
-      const finalBaseUrl = baseUrl || settings.openwaBaseUrl;
-      const finalSessionId = sessionId || settings.openwaSessionId;
+      const finalToken = (allowOverrides && token) || settings.openwaApiKey;
+      const finalBaseUrl = (allowOverrides && baseUrl) || settings.openwaBaseUrl;
+      const finalSessionId = String((allowOverrides && sessionId) || settings.openwaSessionId || 'baliadventours').trim();
+      const finalWabaPhoneId = String(finalWabaConfig.phoneNumberId || '').trim();
+
+      if (finalProvider === 'openwa' && finalBaseUrl) {
+        const baseCheck = isSafeExternalHttpUrl(String(finalBaseUrl));
+        if (!baseCheck.safe || baseCheck.parsed?.protocol !== 'https:') {
+          return res.status(400).json({ error: "Invalid WhatsApp gateway URL (must be public HTTPS)." });
+        }
+        if (allowOverrides && baseUrl && !token) {
+          return res.status(400).json({ error: "Explicit token required when overriding gateway URL." });
+        }
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(finalSessionId)) {
+          return res.status(400).json({ error: "Invalid WhatsApp session ID." });
+        }
+      }
+      if (finalProvider === 'waba' && finalWabaPhoneId && !/^\d{5,30}$/.test(finalWabaPhoneId)) {
+        return res.status(400).json({ error: "Invalid WABA phone number ID." });
+      }
       
       const result = await sendWhatsAppMessage({
-        number: targetNumber,
+        number: authResult.isAdmin ? targetNumber : (type === 'admin_notification' ? (settings.adminNotificationPhone || '') : (dbBooking?.customerData?.phone || '')),
         message: message,
         file: fileToSend,
         filename: filenameToSend
@@ -1862,27 +2055,43 @@ RULES:
             console.error("[WhatsApp Webhook GET] Settings DB Fetch failed:", dbErr);
           }
 
-          const expectedVerifyToken = settings.wabaVerifyToken || 'baliadventours';
+          const expectedVerifyToken = String(process.env.WABA_VERIFY_TOKEN || settings.wabaVerifyToken || '').trim();
+          if (!expectedVerifyToken) {
+            return res.status(503).type('text/plain').send("Webhook verify token not configured");
+          }
 
           if (token === expectedVerifyToken) {
-            console.log("[WhatsApp Webhook GET] Handshake SUCCESSFUL! Echoing challenge back.");
-            return res.status(200).send(challenge);
+            console.log("[WhatsApp Webhook GET] Handshake SUCCESSFUL!");
+            return res.status(200).type('text/plain').send(String(challenge || ''));
           } else {
-            console.warn(`[WhatsApp Webhook GET] Handshake FAILED: Verify token mismatch. Expected: ${expectedVerifyToken}, Received: ${token}`);
-            return res.status(403).send("Forbidden: Verification token mismatch");
+            return res.status(403).type('text/plain').send("Forbidden: Verification token mismatch");
           }
         }
       }
-      return res.status(400).send("Bad Request: Missing hub.mode or hub.verify_token");
+      return res.status(400).type('text/plain').send("Bad Request: Missing hub.mode or hub.verify_token");
     } catch (error: any) {
       console.error("[WhatsApp Webhook GET Error]:", error);
-      return res.status(500).send("Internal Server Error");
+      return res.status(500).type('text/plain').send("Internal Server Error");
     }
   });
 
   // API Route: Webhook receiver for OpenWA gateway events (capture any inbound and outbound messages live)
   app.post("/api/whatsapp/webhook", async (req, res) => {
     try {
+      const appSecret = String(process.env.WABA_APP_SECRET || '').trim();
+      if (!appSecret) {
+        return res.status(503).json({ error: "Webhook signing secret not configured" });
+      }
+      const sigHeader = String(req.headers['x-hub-signature-256'] || '');
+      const rawPayload = Buffer.isBuffer((req as any).rawBody)
+        ? (req as any).rawBody
+        : Buffer.from(JSON.stringify(req.body || {}));
+      const expectedSig = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawPayload).digest('hex');
+      const sigBuf = Buffer.from(sigHeader);
+      const expBuf = Buffer.from(expectedSig);
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        return res.status(401).json({ error: "Invalid webhook signature" });
+      }
       if (req.body?.object === "whatsapp_business_account" && req.body?.entry) {
         console.log("[WhatsApp Webhook] WABA Cloud API Event triggered:", JSON.stringify(req.body).substring(0, 600));
         const entries = req.body.entry;
@@ -3553,17 +3762,22 @@ RULES:
     const resolvedDesc = isRedeemPwaRoute
       ? 'Installable mobile PWA for NFC wristband redemption, top-up, and onsite Cashier POS checkout.'
       : (seo.description || '');
-    const safeTitle = String(resolvedTitle || 'Caspla Bali Group').replace(/"/g, '&quot;');
-    const safeDesc = String(resolvedDesc).replace(/"/g, '&quot;');
-    const safeKeywords = (seo.keywords || '').replace(/"/g, '&quot;');
-    const debugTag = `\n    <!-- SEO INJECTED BY SERVER (${seo.status}) - ${new Date().toISOString()} -->\n    <meta name="seo-engine" content="express-ssr-v3" />\n    <meta name="seo-status" content="${seo.status}" />`;
+    const safeTitle = escapeHtml(resolvedTitle || 'Caspla Bali Group');
+    const safeDesc = escapeHtml(resolvedDesc);
+    const safeKeywords = escapeHtml(seo.keywords || '');
+    const safeSiteName = escapeHtml(isRedeemPwaRoute ? 'Caspla Redeem & POS' : (seo.siteName || 'Caspla Bali Group'));
+    const safeStatus = escapeHtml(seo.status || 'ok');
+    const debugTag = `\n    <!-- SEO INJECTED BY SERVER (${safeStatus}) - ${new Date().toISOString()} -->\n    <meta name="seo-engine" content="express-ssr-v3" />\n    <meta name="seo-status" content="${safeStatus}" />`;
 
     // Data injection for hydration (HTML-escaped to prevent script-tag breakout XSS)
     const dataScript = seo.preloadedData ? `\n    <script id="preloaded-data" type="application/json">${escapeJsonForHtmlScript(seo.preloadedData)}</script>\n    <script>window.__PRELOADED_DATA__ = JSON.parse(document.getElementById('preloaded-data').textContent || 'null');</script>` : '';
 
-    // Preload critical assets (Removed broken direct gstatic URL to avoid 404s)
+    const rawOgImage = isRedeemPwaRoute ? '/pwa-512x512.png' : String(seo.image || '');
+    const safeOgImage = escapeHtml(rawOgImage);
+
+    // Preload critical assets
     const preloadTags = `
-    ${!isRedeemPwaRoute && seo.image ? `\n    <link rel="preload" as="image" href="${seo.image}" />` : ''}`;
+    ${!isRedeemPwaRoute && rawOgImage ? `\n    <link rel="preload" as="image" href="${safeOgImage}" />` : ''}`;
 
     let modified = html;
 
@@ -3572,17 +3786,17 @@ RULES:
       if (/<link[^>]*rel="manifest"[^>]*>/i.test(modified)) {
         modified = modified.replace(
           /<link[^>]*rel="manifest"[^>]*>/i,
-          '<link rel="manifest" href="/redeem-manifest.webmanifest" />'
+          () => '<link rel="manifest" href="/redeem-manifest.webmanifest" />'
         );
       } else {
         modified = modified.replace(
           '</head>',
-          '    <link rel="manifest" href="/redeem-manifest.webmanifest" />\n  </head>'
+          () => '    <link rel="manifest" href="/redeem-manifest.webmanifest" />\n  </head>'
         );
       }
       modified = modified.replace(
         /<meta\s+name="apple-mobile-web-app-title"\s+content="[^"]*"\s*\/?>/i,
-        '<meta name="apple-mobile-web-app-title" content="Caspla POS" />'
+        () => '<meta name="apple-mobile-web-app-title" content="Caspla POS" />'
       );
     }
 
@@ -3593,33 +3807,32 @@ RULES:
     
     // Replace Title
     if (modified.includes('<title>')) {
-      modified = modified.replace(/<title>.*?<\/title>/i, `<title>${safeTitle}</title>`);
+      modified = modified.replace(/<title>.*?<\/title>/i, () => `<title>${safeTitle}</title>`);
     } else {
-      modified = modified.replace('</head>', `<title>${safeTitle}</title></head>`);
+      modified = modified.replace('</head>', () => `<title>${safeTitle}</title></head>`);
     }
 
     // Replace Description
     if (modified.includes('name="description"')) {
-      modified = modified.replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i, `<meta name="description" content="${safeDesc}" />`);
+      modified = modified.replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i, () => `<meta name="description" content="${safeDesc}" />`);
     } else {
-      modified = modified.replace('</head>', `<meta name="description" content="${safeDesc}" /></head>`);
+      modified = modified.replace('</head>', () => `<meta name="description" content="${safeDesc}" /></head>`);
     }
 
     // Inject OG & Keywords Tags
-    const ogImage = isRedeemPwaRoute ? '/pwa-512x512.png' : seo.image;
     const ogTags = `
     <meta name="keywords" content="${safeKeywords}" />
     <meta property="og:title" content="${safeTitle}" />
     <meta property="og:description" content="${safeDesc}" />
-    <meta property="og:image" content="${ogImage}" />
+    <meta property="og:image" content="${safeOgImage}" />
     <meta property="og:type" content="${seo.isProduct ? 'product' : (seo.isArticle ? 'article' : 'website')}" />
-    <meta property="og:site_name" content="${isRedeemPwaRoute ? 'Caspla Redeem & POS' : seo.siteName}" />
+    <meta property="og:site_name" content="${safeSiteName}" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${safeTitle}" />
     <meta name="twitter:description" content="${safeDesc}" />
-    <meta name="twitter:image" content="${ogImage}" />${dataScript}${preloadTags}${debugTag}`;
+    <meta name="twitter:image" content="${safeOgImage}" />${dataScript}${preloadTags}${debugTag}`;
 
-    return modified.replace('</head>', `${ogTags}</head>`);
+    return modified.replace('</head>', () => `${ogTags}</head>`);
   };
 
   const isProd = 
@@ -3629,7 +3842,12 @@ RULES:
 
   // Block direct HTTP access to internal config/source files in both dev and production
   app.use((req, res, next) => {
-    const reqPath = decodeURIComponent(req.path || '').toLowerCase();
+    let reqPath = '';
+    try {
+      reqPath = decodeURIComponent(req.path || '').toLowerCase();
+    } catch {
+      return res.status(400).set({ 'Content-Type': 'text/plain' }).send('Bad Request');
+    }
     const blockedExactOrSuffix = [
       '/firebase-applet-config.json',
       '/firebase-blueprint.json',

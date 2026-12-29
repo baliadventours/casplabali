@@ -9,6 +9,7 @@ import {
   AccountingRevenueSummary,
   formatAccountingPrice,
 } from './accountingTypes';
+import { escapeCsvCell } from '../../../lib/security';
 
 interface AccountingReportsProps {
   invoices: AccountingInvoice[];
@@ -140,7 +141,7 @@ export default function AccountingReports({
       rows = [
         ['Agent Name', 'Bookings', 'Comm Rate %', 'Gross Sales (IDR)', 'Commission (IDR)', 'Net Settlement (IDR)'],
         ...agentCommissionRows.map((r) => [
-          `"${r.agentName}"`,
+          r.agentName,
           r.bookingsCount,
           r.avgRate,
           r.grossIDR,
@@ -156,7 +157,7 @@ export default function AccountingReports({
           const totalCogs = (it.purchasePriceIDR || 0) * (it.salesCount || 0);
           return [
             it.code,
-            `"${it.name.replace(/"/g, '""')}"`,
+            it.name,
             it.category,
             it.salesCount || 0,
             it.salePriceIDR,
@@ -169,13 +170,16 @@ export default function AccountingReports({
       ];
     }
 
-    const csv = 'data:text/csv;charset=utf-8,' + rows.map((r) => r.join(',')).join('\n');
+    const csv = rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodeURI(csv));
+    link.setAttribute('href', url);
     link.setAttribute('download', `Accounting_${reportType.toUpperCase()}_${new Date().toISOString().split('T')[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (

@@ -40,6 +40,39 @@ function isPrivateOrReservedIpv4(host: string): boolean {
   return false;
 }
 
+export function isBlockedIpOrHostname(rawHostname: string): boolean {
+  const hostname = String(rawHostname || '')
+    .toLowerCase()
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!hostname) return true;
+
+  if (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname === 'metadata.google.internal' ||
+    hostname === '::1' ||
+    hostname === '::' ||
+    hostname === '0.0.0.0' ||
+    hostname.startsWith('::ffff:') ||
+    isPrivateOrReservedIpv4(hostname)
+  ) {
+    return true;
+  }
+
+  // Scope IPv6 ULA/link-local prefix checks strictly to IPv6 literals
+  if (hostname.includes(':')) {
+    const firstHextet = hostname.split(':')[0] || '';
+    if (/^fe[89ab][0-9a-f]?$/i.test(firstHextet) || hostname.startsWith('fe80:')) return true;
+    if (/^f[cd][0-9a-f]{0,2}$/i.test(firstHextet)) return true;
+  }
+
+  return false;
+}
+
 /**
  * Validates external URLs for server-side proxy requests to prevent SSRF.
  */
@@ -67,29 +100,24 @@ export function isSafeExternalHttpUrl(rawUrl: string): {
     return { safe: false, reason: 'URLs with embedded credentials are not permitted' };
   }
 
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!hostname) {
     return { safe: false, reason: 'Missing hostname' };
   }
 
-  if (
-    hostname === 'localhost' ||
-    hostname.endsWith('.localhost') ||
-    hostname.endsWith('.local') ||
-    hostname.endsWith('.internal') ||
-    hostname === 'metadata.google.internal' ||
-    hostname === '::1' ||
-    hostname === '::' ||
-    hostname.startsWith('fe80:') ||
-    hostname.startsWith('fc') ||
-    hostname.startsWith('fd') ||
-    hostname.startsWith('::ffff:') ||
-    isPrivateOrReservedIpv4(hostname)
-  ) {
+  if (isBlockedIpOrHostname(hostname)) {
     return { safe: false, reason: 'Private or internal network addresses are blocked' };
   }
 
   return { safe: true, parsed };
+}
+
+/**
+ * Convenience boolean wrapper around isSafeExternalHttpUrl to avoid truthy-object bugs.
+ */
+export function isSafeHttpUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl) return false;
+  return isSafeExternalHttpUrl(String(rawUrl)).safe;
 }
 
 /**
@@ -136,30 +164,8 @@ export function sanitizeRichHtml(rawHtml: string): string {
     });
   }
 
-  // Non-DOM (Node/SSR) fallback: strict strip of executable tags, handlers, and unsafe URLs
-  let clean = rawHtml;
-  clean = clean.replace(
-    /<\s*(script|iframe|object|embed|applet|style|form|textarea|select|svg|math)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
-    ''
-  );
-  clean = clean.replace(
-    /<\s*\/?\s*(script|iframe|object|embed|applet|style|form|input|button|meta|link|base|svg|math)\b[^>]*>/gi,
-    ''
-  );
-  clean = clean.replace(
-    /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-    ''
-  );
-  clean = clean.replace(
-    /\b(href|src|xlink:href|action|formaction)\s*=\s*(["'])\s*(?:javascript|vbscript|data\s*:)[\s\S]*?\2/gi,
-    '$1="#"'
-  );
-  clean = clean.replace(
-    /\b(href|src|xlink:href|action|formaction)\s*=\s*(?:javascript|vbscript|data\s*:)[^\s>]*/gi,
-    '$1="#"'
-  );
-
-  return clean;
+  // Non-DOM (Node/SSR) fallback: fail closed by escaping all HTML markup
+  return escapeHtml(rawHtml);
 }
 
 /**
@@ -172,5 +178,21 @@ export function escapeHtml(value: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/**
+ * Neutralizes spreadsheet formula injection (CWE-1236) and formats a CSV cell safely.
+ */
+export function escapeCsvCell(value: unknown): string {
+  const raw = String(value ?? '');
+  const trimmedLeading = raw.replace(/^\s+/, '');
+  const isPlainNumber =
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    /^[-+]?\d+(?:\.\d+)?$/.test(raw.trim());
+  const needsPrefix =
+    !isPlainNumber &&
+    (/^[=+\-@\t\r]/.test(raw) || /^[=+\-@]/.test(trimmedLeading));
+  const safe = needsPrefix ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 

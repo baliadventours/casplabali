@@ -13,6 +13,7 @@ import {
   Filter,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { escapeCsvCell } from '../../lib/security';
 import {
   format,
   startOfDay,
@@ -301,9 +302,9 @@ export default function BookingReports({
     const rows = filteredRows.map((r) => [
       r.booking.id,
       r.bookingDate,
-      `"${r.customerName.replace(/"/g, '""')}"`,
-      `"${r.tourTitle.replace(/"/g, '""')}"`,
-      `"${r.sourceLabel.replace(/"/g, '""')}"`,
+      r.customerName,
+      r.tourTitle,
+      r.sourceLabel,
       r.redeemedBands,
       r.totalBands,
       r.totalSalesIDR,
@@ -311,11 +312,14 @@ export default function BookingReports({
       r.redeemedCommissionIDR,
       r.redeemedNetIDR,
     ]);
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
+    const csvContent = [
+      headers.map(escapeCsvCell).join(','),
+      ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+    ].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodeURI(csvContent));
+    link.setAttribute('href', url);
     link.setAttribute(
       'download',
       `Caspla_Revenue_Report_${period}_${format(new Date(), 'yyyy-MM-dd')}.csv`
@@ -323,6 +327,7 @@ export default function BookingReports({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   if (loading) {

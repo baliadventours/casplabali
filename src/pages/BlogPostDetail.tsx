@@ -12,28 +12,35 @@ import SmartImage from '../components/SmartImage';
 import { Helmet } from 'react-helmet-async';
 import { generateBlogSchema } from '../lib/seoUtils';
 import { useSettings } from '../lib/SettingsContext';
-import { sanitizeRichHtml } from '../lib/security';
+import { escapeJsonForHtmlScript, sanitizeRichHtml } from '../lib/security';
 
 function splitHtmlContent(html: string): [string, string] {
   if (!html) return ['', ''];
-  const regex = /<\/p>/gi;
-  const matches = [...html.matchAll(regex)];
-  
-  if (matches.length <= 2) {
-    return [html, ''];
+  const sanitized = sanitizeRichHtml(html);
+  if (typeof DOMParser === 'undefined') {
+    return [sanitized, ''];
   }
-  
-  const midMatchIndex = Math.floor(matches.length / 2);
-  const midMatch = matches[midMatchIndex];
-  if (!midMatch || midMatch.index === undefined) {
-    return [html, ''];
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(`<div>${sanitized}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return [sanitized, ''];
+
+  const nodes = Array.from(root.childNodes).filter(
+    (n) => n.nodeType === Node.ELEMENT_NODE || (n.nodeType === Node.TEXT_NODE && (n.textContent || '').trim().length > 0)
+  );
+  if (nodes.length <= 2) {
+    return [sanitized, ''];
   }
 
-  const splitPosition = midMatch.index + 4; // safety check: index is present
-  const first = html.substring(0, splitPosition);
-  const second = html.substring(splitPosition);
-  
-  return [first, second];
+  const mid = Math.floor(nodes.length / 2);
+  const firstContainer = doc.createElement('div');
+  const secondContainer = doc.createElement('div');
+  nodes.forEach((node, idx) => {
+    if (idx < mid) firstContainer.appendChild(node.cloneNode(true));
+    else secondContainer.appendChild(node.cloneNode(true));
+  });
+
+  return [sanitizeRichHtml(firstContainer.innerHTML), sanitizeRichHtml(secondContainer.innerHTML)];
 }
 
 export default function BlogPostDetail() {
@@ -285,8 +292,8 @@ export default function BlogPostDetail() {
         <meta name="twitter:title" content={blogTitle} />
         <meta name="twitter:description" content={seoDescription} />
         <meta name="twitter:image" content={post.featuredImage || settings?.ogImage || "https://images.unsplash.com/photo-1537996194471-e657df975ab4?auto=format&fit=crop&w=1200&q=80"} />
-        {blogSchema && <script type="application/ld+json">{JSON.stringify(blogSchema)}</script>}
-        <script type="application/ld+json">{JSON.stringify(breadcrumbSchema)}</script>
+        {blogSchema && <script type="application/ld+json">{escapeJsonForHtmlScript(blogSchema)}</script>}
+        <script type="application/ld+json">{escapeJsonForHtmlScript(breadcrumbSchema)}</script>
       </Helmet>
       {/* Breadcrumbs */}
       <nav className="pt-24 pb-6 bg-white border-b border-gray-50">
@@ -354,7 +361,9 @@ export default function BlogPostDetail() {
               </div>
 
               {(() => {
-                const [firstHalf, secondHalf] = splitHtmlContent(sanitizeRichHtml(post.content));
+                const [rawFirstHalf, rawSecondHalf] = splitHtmlContent(post.content || '');
+                const firstHalf = sanitizeRichHtml(rawFirstHalf);
+                const secondHalf = rawSecondHalf ? sanitizeRichHtml(rawSecondHalf) : '';
                 return (
                   <div ref={contentRef} className="space-y-12">
                     <div 

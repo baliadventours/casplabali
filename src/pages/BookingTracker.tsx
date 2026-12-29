@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import * as Icons from 'lucide-react';
 import { formatPrice } from '../lib/utils';
 import { useSettings } from '../lib/SettingsContext';
+import { d1Request, isD1BackendEnabled } from '../lib/d1Client';
 
 export default function BookingTracker() {
   const { settings } = useSettings();
@@ -32,6 +33,23 @@ export default function BookingTracker() {
       const normalizedEmail = email.trim().toLowerCase();
       const rawEmail = email.trim();
       const normalizedId = bookingId.trim().toLowerCase();
+
+      if (isD1BackendEnabled()) {
+        try {
+          const res = await d1Request<{ booking?: Booking }>('/api/bookings/lookup', {
+            method: 'POST',
+            body: { bookingId: bookingId.trim(), email: normalizedEmail },
+          });
+          if (res?.booking) {
+            setBooking(res.booking);
+          } else {
+            setError('Booking not found or email does not match.');
+          }
+        } catch (lookupErr: any) {
+          setError(lookupErr?.message || 'Booking not found or email does not match.');
+        }
+        return;
+      }
 
       // We try fetching multiple casings to cover possible guest checkout variations
       const queries = [

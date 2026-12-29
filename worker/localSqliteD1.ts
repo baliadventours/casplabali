@@ -69,11 +69,23 @@ export function getLocalSqliteD1(dbFilePath?: string): D1LikeDatabase {
       return new LocalSqlitePreparedStatement(rawDb, query);
     },
     async batch<T = unknown>(statements: D1LikePreparedStatement[]): Promise<T[]> {
+      if (statements.length === 0) return [];
       const results: T[] = [];
-      for (const s of statements) {
-        results.push((await s.run()) as T);
+      rawDb.exec('BEGIN IMMEDIATE');
+      try {
+        for (const s of statements) {
+          results.push((await s.run()) as T);
+        }
+        rawDb.exec('COMMIT');
+        return results;
+      } catch (err) {
+        try {
+          rawDb.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error if transaction already closed
+        }
+        throw err;
       }
-      return results;
     },
   };
 

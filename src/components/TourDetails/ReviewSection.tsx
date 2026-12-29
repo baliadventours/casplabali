@@ -1,4 +1,5 @@
 import { useState, useEffect, FormEvent, ChangeEvent } from 'react';
+import { isSafeHttpUrl } from '../../lib/security';
 import { 
   Star, 
   MessageCircle, 
@@ -371,7 +372,7 @@ export default function ReviewSection({ tourId }: ReviewSectionProps) {
                       {review.images && review.images.length > 0 && (
                         <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 pt-2">
                           {review.images.map((img, i) => (
-                            <div key={i} className="aspect-square rounded-xl overflow-hidden bg-gray-50 border border-gray-100 group cursor-zoom-in" onClick={() => window.open(img, '_blank')}>
+                            <div key={i} className="aspect-square rounded-xl overflow-hidden bg-gray-50 border border-gray-100 group cursor-zoom-in" onClick={() => { if (isSafeHttpUrl(img) || img.startsWith('/')) window.open(img, '_blank', 'noopener,noreferrer'); }}>
                               <SmartImage src={img} alt={`Review ${i}`} aspectRatio="square" className="group-hover:scale-110 transition-transform duration-500" />
                             </div>
                           ))}

@@ -85,6 +85,7 @@ import {
 import { getRoleDisplayLabel, isManagerOrBoss, normalizeRole } from '../lib/rbac';
 import BookingInvoiceModal from '../components/Admin/BookingInvoiceModal';
 import { StoredWristbandDoc } from '../components/Admin/nfcHubHelpers';
+import { escapeCsvCell } from '../lib/security';
 
 type AgentPortalTab =
   | 'overview'
@@ -298,16 +299,10 @@ const DATE_PRESET_OPTIONS: Array<{ value: DatePreset; label: string }> = [
 ];
 
 function downloadCsvFile(filename: string, headers: string[], rows: Array<Array<string | number>>) {
-  const escape = (cell: string | number) => {
-    const s = String(cell ?? '');
-    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
-      return `"${s.replace(/"/g, '""')}"`;
-    }
-    return s;
-  };
-  const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join(
-    '\n'
-  );
+  const csv = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+  ].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

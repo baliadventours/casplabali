@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { createRequire } from 'node:module';
 import {
   escapeHtml,
+  escapeJsonForHtmlScript,
+  escapeCsvCell,
   isSafeStorageId,
   isSafeExternalHttpUrl,
   sanitizeRichHtml,
@@ -14,13 +16,23 @@ import {
   computeBlendedCommissionPct,
   findAgentProductContractStrict,
 } from '../src/lib/pricingEngine';
+import { validateDoubleEntryLines } from '../src/lib/erpBlueprintEngine';
+import {
+  PUBLIC_READ_COLLECTIONS,
+  PUBLIC_SETTINGS_DOC_ALLOWLIST,
+  SENSITIVE_SETTINGS_KEYS,
+} from '../worker/collections';
 import {
   d1AuthSignUp,
+  d1AuthSignIn,
+  d1AuthAdminProvisionUser,
+  resolveActorFromToken,
   d1GetDocument,
   d1UpsertDocument,
   d1CreatePublicBooking,
   d1PosAtomicCommit,
   d1DeductWristbandCoins,
+  d1MarkBookingPaidFromVerifiedPayment,
   rawUpsertDocument,
   rawGetDocument,
   type D1ActorContext,
@@ -149,15 +161,92 @@ describe('security utilities', () => {
       '<a href="https://casplabali.com">good</a>';
 
     const clean = sanitizeRichHtml(dirty);
-    expect(clean).toContain('<p>Hello <strong>Bali</strong></p>');
-    expect(clean).toContain('href="https://casplabali.com"');
+    // In non-DOM runtimes (Node/SSR), sanitizeRichHtml fails closed by HTML-escaping everything
     expect(clean).not.toMatch(/<script/i);
     expect(clean).not.toMatch(/<iframe/i);
     expect(clean).not.toMatch(/<svg/i);
-    expect(clean).not.toMatch(/onerror\s*=/i);
-    expect(clean).not.toMatch(/onload\s*=/i);
-    expect(clean).not.toMatch(/javascript:/i);
-    expect(clean).not.toMatch(/data:text\/html/i);
+    expect(clean).not.toMatch(/<img/i);
+    expect(clean).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  });
+
+  it('blocks advanced SSRF bypass vectors (trailing dots, CGNAT, IPv4-mapped IPv6, link-local, ULA)', () => {
+    expect(isSafeExternalHttpUrl('http://localhost./api').safe).toBe(false);
+    expect(isSafeExternalHttpUrl('http://metadata.google.internal./').safe).toBe(false);
+    expect(isSafeExternalHttpUrl('http://100.64.0.1/internal').safe).toBe(false);
+    expect(isSafeExternalHttpUrl('http://[::ffff:127.0.0.1]/').safe).toBe(false);
+    expect(isSafeExternalHttpUrl('http://[fe80::1]/').safe).toBe(false);
+    expect(isSafeExternalHttpUrl('http://[febf::1]/').safe).toBe(false);
+    expect(isSafeExternalHttpUrl('http://[fd00::1]/').safe).toBe(false);
+    expect(isSafeExternalHttpUrl('http://[::]/').safe).toBe(false);
+    expect(isSafeExternalHttpUrl('http://0.0.0.0/').safe).toBe(false);
+  });
+
+  it('neutralizes </script> breakout in escapeJsonForHtmlScript', () => {
+    const out = escapeJsonForHtmlScript({ title: '</script><script>alert(1)</script>' });
+    expect(out).not.toContain('</script>');
+    expect(out).toContain('\\u003c/script\\u003e');
+  });
+
+  it('neutralizes CSV formula injection including leading whitespace', () => {
+    expect(escapeCsvCell('=SUM(A1:A2)')).toBe(`"'=SUM(A1:A2)"`);
+    expect(escapeCsvCell('  +1+1')).toBe(`"'  +1+1"`);
+    expect(escapeCsvCell('-2+3')).toBe(`"'-2+3"`);
+    expect(escapeCsvCell('@cmd|calc')).toBe(`"'@cmd|calc"`);
+    expect(escapeCsvCell('\tfoo')).toBe(`"'\tfoo"`);
+    expect(escapeCsvCell(-25000)).toBe('"-25000"');
+    expect(escapeCsvCell('Hello "Bali"')).toBe('"Hello ""Bali"""');
+  });
+
+  it('fails closed in non-DOM sanitizeRichHtml by escaping HTML', () => {
+    const savedDoc = (globalThis as any).document;
+    const savedWin = (globalThis as any).window;
+    try {
+      delete (globalThis as any).document;
+      delete (globalThis as any).window;
+      const out = sanitizeRichHtml('<img src=x onerror=alert(1)>');
+      expect(out).toBe('&lt;img src=x onerror=alert(1)&gt;');
+    } finally {
+      if (savedDoc !== undefined) (globalThis as any).document = savedDoc;
+      if (savedWin !== undefined) (globalThis as any).window = savedWin;
+    }
+  });
+
+  it('rejects NaN, Infinity, negative, and unbalanced double-entry journal lines', () => {
+    expect(
+      validateDoubleEntryLines([
+        { accountId: '101', accountName: 'Cash', divisionCode: '01', debit: Number.NaN, credit: 0 },
+        { accountId: '401', accountName: 'Rev', divisionCode: '01', debit: 0, credit: 100 },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateDoubleEntryLines([
+        { accountId: '101', accountName: 'Cash', divisionCode: '01', debit: Number.POSITIVE_INFINITY, credit: 0 },
+        { accountId: '401', accountName: 'Rev', divisionCode: '01', debit: 0, credit: 100 },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateDoubleEntryLines([
+        { accountId: '101', accountName: 'Cash', divisionCode: '01', debit: 100, credit: 0 },
+        { accountId: '401', accountName: 'Rev', divisionCode: '01', debit: 0, credit: 90 },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateDoubleEntryLines([
+        { accountId: '101', accountName: 'Cash', divisionCode: '01', debit: 1000, credit: 0 },
+        { accountId: '401', accountName: 'Rev', divisionCode: '01', debit: 0, credit: 1000 },
+      ]).valid
+    ).toBe(true);
+  });
+
+  it('keeps sensitive collections out of public read sets and redacts secret keys', () => {
+    expect(PUBLIC_READ_COLLECTIONS.has('communicationSettings')).toBe(false);
+    expect(PUBLIC_READ_COLLECTIONS.has('coupons')).toBe(false);
+    expect(PUBLIC_READ_COLLECTIONS.has('guides')).toBe(false);
+    expect(PUBLIC_SETTINGS_DOC_ALLOWLIST.has('communication')).toBe(false);
+    expect(SENSITIVE_SETTINGS_KEYS.has('emailApiKey')).toBe(true);
+    expect(SENSITIVE_SETTINGS_KEYS.has('gmailAppPassword')).toBe(true);
+    expect(SENSITIVE_SETTINGS_KEYS.has('smtpUser')).toBe(true);
+    expect(SENSITIVE_SETTINGS_KEYS.has('adminNotificationPhone')).toBe(true);
   });
 });
 
@@ -256,30 +345,26 @@ describe('D1 engine security, RBAC, pricing & POS guarantees', () => {
     expect(boss?.paypalSecret).toBe('super-secret-paypal');
   });
 
-  it('locks public booking creates to pending/unpaid and strips privilege fields', async () => {
-    await d1UpsertDocument(db, PUBLIC_ACTOR, {
-      collection: 'bookings',
-      docId: 'BKTEST01',
-      data: {
-        status: 'confirmed',
-        paymentStatus: 'paid',
-        paidAmount: 9999999,
-        payoutStatus: 'paid',
-        paymentVerifiedAt: '2026-01-01T00:00:00.000Z',
-        role: 'boss',
-        isAdmin: true,
-        customerData: { fullName: 'Guest', email: 'guest@example.com' },
-      },
-    });
+  it('blocks direct unauthenticated booking writes via d1UpsertDocument', async () => {
+    await expect(
+      d1UpsertDocument(db, PUBLIC_ACTOR, {
+        collection: 'bookings',
+        docId: 'BKTEST01',
+        data: {
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          paidAmount: 9999999,
+          payoutStatus: 'paid',
+          paymentVerifiedAt: '2026-01-01T00:00:00.000Z',
+          role: 'boss',
+          isAdmin: true,
+          customerData: { fullName: 'Guest', email: 'guest@example.com' },
+        },
+      })
+    ).rejects.toMatchObject({ status: 403 });
 
     const stored = await rawGetDocument(db, 'bookings', 'BKTEST01');
-    expect(stored?.status).toBe('pending');
-    expect(stored?.paymentStatus).toBe('pending');
-    expect(stored?.paidAmount).toBe(0);
-    expect(stored?.payoutStatus).toBe('pending');
-    expect(stored?.paymentVerifiedAt).toBeUndefined();
-    expect(stored?.role).toBeUndefined();
-    expect(stored?.isAdmin).toBeUndefined();
+    expect(stored).toBeNull();
   });
 
   it('recalculates booking total strictly from D1 pricing, transport, add-ons, and coupons', async () => {
@@ -354,7 +439,7 @@ describe('D1 engine security, RBAC, pricing & POS guarantees', () => {
     ).rejects.toMatchObject({ status: 409, code: 'INSUFFICIENT_POINTS' });
 
     await expect(
-      d1PosAtomicCommit(db, BOAT_STAFF_ACTOR, {
+      d1PosAtomicCommit(db, BOSS_ACTOR, {
         mode: 'topup',
         bandDocId: 'BAND_01',
         pointsDelta: -20,
@@ -420,5 +505,169 @@ describe('D1 engine security, RBAC, pricing & POS guarantees', () => {
         idempotencyKey: 'tap_race_1',
       })
     ).rejects.toMatchObject({ status: 409, code: 'conflict' });
+  });
+
+  it('enforces payment verification invariants and replay protection on booking payment marks', async () => {
+    await rawUpsertDocument(db, 'bookings', 'BK_PAY_1', {
+      id: 'BK_PAY_1',
+      totalAmount: 500000,
+      paymentStatus: 'pending',
+      status: 'pending',
+    });
+    await rawUpsertDocument(db, 'bookings', 'BK_PAY_2', {
+      id: 'BK_PAY_2',
+      totalAmount: 500000,
+      paymentStatus: 'pending',
+      status: 'pending',
+    });
+
+    await expect(
+      d1MarkBookingPaidFromVerifiedPayment(db, 'BK_PAY_1', {
+        paymentId: '',
+        paymentMethod: 'paypal',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+
+    await expect(
+      d1MarkBookingPaidFromVerifiedPayment(db, 'BK_PAY_1', {
+        paymentId: 'CAP_BAD_REF',
+        paymentMethod: 'paypal',
+        customId: 'OTHER_BOOKING',
+        verifiedAmount: 500000,
+        verifiedCurrency: 'IDR',
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'payment-mismatch' });
+
+    await expect(
+      d1MarkBookingPaidFromVerifiedPayment(db, 'BK_PAY_1', {
+        paymentId: 'CAP_SHORT',
+        paymentMethod: 'paypal',
+        customId: 'BK_PAY_1',
+        verifiedAmount: 100000,
+        verifiedCurrency: 'IDR',
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'amount-mismatch' });
+
+    const paid = await d1MarkBookingPaidFromVerifiedPayment(db, 'BK_PAY_1', {
+      paymentId: 'CAP_OK_1',
+      paymentMethod: 'paypal',
+      customId: 'BK_PAY_1',
+      verifiedAmount: 500000,
+      verifiedCurrency: 'IDR',
+    });
+    expect(paid?.paymentStatus).toBe('paid');
+
+    // Replay against the same booking must fail (409)
+    await expect(
+      d1MarkBookingPaidFromVerifiedPayment(db, 'BK_PAY_1', {
+        paymentId: 'CAP_OK_2',
+        paymentMethod: 'paypal',
+        customId: 'BK_PAY_1',
+        verifiedAmount: 500000,
+        verifiedCurrency: 'IDR',
+      })
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Replaying the same paymentId against a second booking must fail (409)
+    await expect(
+      d1MarkBookingPaidFromVerifiedPayment(db, 'BK_PAY_2', {
+        paymentId: 'CAP_OK_1',
+        paymentMethod: 'paypal',
+        customId: 'BK_PAY_2',
+        verifiedAmount: 500000,
+        verifiedCurrency: 'IDR',
+      })
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('rejects non-counter topup and detects concurrent updated_at conflicts in d1PosAtomicCommit', async () => {
+    await rawUpsertDocument(db, 'rfid_wristbands', 'BAND_03', {
+      id: 'BAND_03',
+      code: 'BAND_03',
+      pointsBalance: 40,
+    });
+
+    await expect(
+      d1PosAtomicCommit(db, BOAT_STAFF_ACTOR, {
+        mode: 'topup',
+        bandDocId: 'BAND_03',
+        pointsDelta: 10,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+
+    const originalPrepare = db.prepare.bind(db);
+    let raced = false;
+    const racyDb: D1LikeDatabase = {
+      ...db,
+      prepare(query: string) {
+        const stmt = originalPrepare(query);
+        if (query.startsWith('UPDATE documents SET data = ?, updated_at = ?') && !raced) {
+          raced = true;
+          const origRun = stmt.run.bind(stmt);
+          stmt.run = async () => {
+            await originalPrepare(
+              `UPDATE documents SET updated_at = '2099-01-01T00:00:00.000Z'
+               WHERE collection = 'rfid_wristbands' AND doc_id = 'BAND_03'`
+            ).run();
+            return origRun();
+          };
+        }
+        return stmt;
+      },
+    };
+
+    await expect(
+      d1PosAtomicCommit(racyDb, BOAT_STAFF_ACTOR, {
+        mode: 'checkout',
+        bandDocId: 'BAND_03',
+        pointsDelta: -5,
+      })
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('revokes sessions for suspended users and blocks managers from provisioning boss accounts', async () => {
+    const signup = await d1AuthSignUp(db, {
+      email: 'mgr@casplabali.com',
+      password: 'ManagerPassword123!',
+      displayName: 'Manager',
+    });
+    await rawUpsertDocument(db, 'users', signup.user.uid, {
+      uid: signup.user.uid,
+      email: 'mgr@casplabali.com',
+      role: 'manager',
+      status: 'active',
+    });
+
+    await expect(
+      d1AuthAdminProvisionUser(
+        db,
+        signup.token,
+        {
+          email: 'evilboss@casplabali.com',
+          password: 'BossPassword123!',
+          displayName: 'Evil Boss',
+          role: 'boss',
+        },
+        'baliadventours@gmail.com'
+      )
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Suspend the user and verify session + sign-in are rejected
+    await rawUpsertDocument(db, 'users', signup.user.uid, {
+      uid: signup.user.uid,
+      email: 'mgr@casplabali.com',
+      role: 'manager',
+      status: 'suspended',
+    });
+    const actor = await resolveActorFromToken(db, signup.token, 'baliadventours@gmail.com');
+    expect(actor.authenticated).toBe(false);
+
+    await expect(
+      d1AuthSignIn(
+        db,
+        { email: 'mgr@casplabali.com', password: 'ManagerPassword123!' },
+        'baliadventours@gmail.com'
+      )
+    ).rejects.toMatchObject({ status: 403 });
   });
 });

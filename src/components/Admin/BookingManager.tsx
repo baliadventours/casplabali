@@ -20,6 +20,7 @@ import {
   subMonths 
 } from "date-fns";
 import { cn, formatPrice } from "../../lib/utils";
+import { escapeCsvCell, escapeHtml } from "../../lib/security";
 import { sendCustomWhatsApp, generateBookingMessage } from "../../lib/whatsappService";
 import { sendBookingEmail } from "../../lib/emailService";
 import {
@@ -1207,8 +1208,8 @@ export default function BookingManager({
     ]);
 
     const finalCSVString = [
-      headers.join(','),
-      ...dataCSV.map(row => row.map(val => `"${String(val).replace(/"/g, '""')}"`).join(','))
+      headers.map(escapeCsvCell).join(','),
+      ...dataCSV.map(row => row.map(escapeCsvCell).join(','))
     ].join('\n');
 
     const byteBlob = new Blob([finalCSVString], { type: 'text/csv;charset=utf-8;' });
@@ -1219,29 +1220,31 @@ export default function BookingManager({
     document.body.appendChild(trigger);
     trigger.click();
     document.body.removeChild(trigger);
+    URL.revokeObjectURL(dynamicURL);
   };
 
   // Landscape optimized printable manifest generator
   const triggerLandscapePrintPdf = () => {
     const printer = window.open('', '_blank');
     if (!printer) return;
+    printer.opener = null;
 
     const manifestTableRows = filteredBookings.map(b => `
       <tr style="border-bottom: 1px solid #e1e8ed; font-size: 11px;">
-        <td style="padding: 6px 10px; font-family: monospace; font-weight: bold; color: #1e293b;">#${b.id.slice(-8)}</td>
-        <td style="padding: 6px 10px;">${b.date} <br><small style="color:#64748b font-weight: bold;">${b.time || ''}</small></td>
-        <td style="padding: 6px 10px; font-weight: bold; color: #0f172a;">${b.customerData?.fullName || 'Guest'}<br><small style="color: #64748b; font-weight: normal;">+${b.customerData?.phone || ''}</small></td>
-        <td style="padding: 6px 10px;"><strong>${b.tourTitle}</strong><br><small style="color:#0ea5e9; font-weight: bold;">${b.packageName}</small></td>
-        <td style="padding: 6px 10px; font-weight: bold; text-align: center;">${(b.participants?.adults || 0) + (b.participants?.children || 0)} PAX<br><span style="font-size: 9px; color:#64748b">${b.participants?.adults || 0}A, ${b.participants?.children || 0}C</span></td>
-        <td style="padding: 6px 10px; text-align: right; font-family: monospace; font-weight: bold; color: #16a34a;">${formatPrice(b.totalAmount)}</td>
+        <td style="padding: 6px 10px; font-family: monospace; font-weight: bold; color: #1e293b;">#${escapeHtml(String(b.id || '').slice(-8))}</td>
+        <td style="padding: 6px 10px;">${escapeHtml(b.date || '')} <br><small style="color:#64748b; font-weight: bold;">${escapeHtml(b.time || '')}</small></td>
+        <td style="padding: 6px 10px; font-weight: bold; color: #0f172a;">${escapeHtml(b.customerData?.fullName || 'Guest')}<br><small style="color: #64748b; font-weight: normal;">+${escapeHtml(b.customerData?.phone || '')}</small></td>
+        <td style="padding: 6px 10px;"><strong>${escapeHtml(b.tourTitle || '')}</strong><br><small style="color:#0ea5e9; font-weight: bold;">${escapeHtml(b.packageName || '')}</small></td>
+        <td style="padding: 6px 10px; font-weight: bold; text-align: center;">${Number(b.participants?.adults || 0) + Number(b.participants?.children || 0)} PAX<br><span style="font-size: 9px; color:#64748b">${Number(b.participants?.adults || 0)}A, ${Number(b.participants?.children || 0)}C</span></td>
+        <td style="padding: 6px 10px; text-align: right; font-family: monospace; font-weight: bold; color: #16a34a;">${escapeHtml(formatPrice(b.totalAmount))}</td>
         <td style="padding: 6px 10px;">
           <span style="display:inline-block; padding: 2.5px 6px; border-radius: 4px; font-size: 8px; font-weight: 900; text-transform: uppercase;
             background-color: ${b.status === 'confirmed' ? '#dcfce7; color: #15803d' : b.status === 'completed' ? '#dbeafe; color: #1d4ed8' : b.status === 'cancelled' ? '#fee2e2; color: #b91c1c' : '#fef3c7; color: #b45309'}">
-            ${b.status}
+            ${escapeHtml(b.status || '')}
           </span>
         </td>
-        <td style="padding: 6px 10px; font-weight: bold; font-size: 10px;">${b.assignedGuideName || '<span style="color:#e11d48; font-weight:900;">🚨 VACANT</span>'}</td>
-        <td style="padding: 6px 10px; font-size: 10px; color:#475569;">${b.internalNotes || b.customerData?.pickupAddress || ''}</td>
+        <td style="padding: 6px 10px; font-weight: bold; font-size: 10px;">${b.assignedGuideName ? escapeHtml(b.assignedGuideName) : '<span style="color:#e11d48; font-weight:900;">VACANT</span>'}</td>
+        <td style="padding: 6px 10px; font-size: 10px; color:#475569;">${escapeHtml(b.internalNotes || b.customerData?.pickupAddress || '')}</td>
       </tr>
     `).join('');
 

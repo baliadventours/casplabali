@@ -34,7 +34,7 @@ export const DEFAULT_COMPANY_PROFILE: CompanyProfileSettings = {
   companyLegalName: DEFAULT_ACCOUNTING_SETTINGS.companyName || 'PT Caspla Bali Group',
   siteName: 'Caspla Bali Group',
   companyTagline: 'Fastboat, Beach Club, Watersport & Nusa Penida Tours',
-  logoURL: '/assets/aistudio/caspla-website-logo_cf2bd520.png',
+  logoURL: '/images/brand/caspla-website-logo_cf2bd520.png',
   invoiceLogoURL: '',
   taxId: DEFAULT_ACCOUNTING_SETTINGS.npwp || '01.234.567.8-901.000',
   officeAddress: DEFAULT_ACCOUNTING_SETTINGS.address || 'Jl. Pantai Matahari Terbit, Sanur, Denpasar, Bali 80227',

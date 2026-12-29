@@ -14,17 +14,20 @@ service cloud.firestore {
 
     function isAdminEmail() {
       return isSignedIn() && isEmailVerified() && (
-        request.auth.token.email != null && (
-          request.auth.token.email.lower() == 'baliadventours@gmail.com' ||
-          request.auth.token.email.lower() == 'admin@tripbone.com' ||
-          request.auth.token.email.lower() == 'kuotabox@gmail.com'
-        )
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == 'baliadventours@gmail.com'
       );
     }
 
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
     function userRole() {
-      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+      return isSignedIn() && isEmailVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (!('status' in userDoc()) || userDoc().status == 'active')
+        ? userDoc().role
         : '';
     }
 
@@ -37,7 +40,7 @@ service cloud.firestore {
     }
 
     function isPrivilegedRole(r) {
-      return r in ['boss', 'admin', 'superadmin', 'manager'];
+      return r in ['boss', 'admin', 'superadmin', 'manager', 'tour_operation'];
     }
 
     // Manager & Superadmin have direct delete, approval, and System Logs read privileges
@@ -91,7 +94,8 @@ service cloud.firestore {
         'operator',
         'accounting',
         'tour_operation',
-        'band_admin'
+        'band_admin',
+        'band_inventory_staff'
       ];
     }
 
@@ -209,9 +213,9 @@ service cloud.firestore {
       }
     }
 
-    // --- Settings (RBAC Matrix is strictly Super Admin only; general settings Manager/Boss) ---
+    // --- Settings (Strict allowlist for public reads; RBAC Matrix is strictly Super Admin only) ---
     match /settings/{id} {
-      allow read: if true;
+      allow read: if id in ['general', 'siteConfig', 'plugins', 'caspla_band_menu', 'branding', 'seo'] || isStaff();
       allow write: if isBoss() || (isManager() && id != 'rbac_config');
     }
 
@@ -221,24 +225,11 @@ service cloud.firestore {
       allow write: if isManagerOrBoss();
     }
 
-    // --- Tours (Tour Operation, Manager, Boss can create/edit; Delete requires Manager/Boss) ---
+    // --- Tours (Manager/Boss govern catalog writes) ---
     match /tours/{tourId} {
       allow read: if true;
-      allow create: if isBoss() || ((isStaff() || (
-        isSupplier() &&
-        incoming().supplierId == request.auth.uid &&
-        incoming().status == 'pending'
-      )) && isValidTour(incoming()) && incoming().createdAt == request.time);
-      allow update: if isBoss() || ((isStaff() || (
-        isSupplier() &&
-        existing().supplierId == request.auth.uid &&
-        incoming().supplierId == existing().supplierId &&
-        (
-          (!incoming().diff(existing()).affectedKeys().hasAny(['status', 'supplierId'])) ||
-          (incoming().status == 'pending')
-        )
-      )) && isValidTour(incoming()) && (isStaff() || (isSignedIn() && request.auth.token.email_verified == true)));
-      allow delete: if isManagerOrBoss() || (isSupplier() && existing().supplierId == request.auth.uid);
+      allow create, update: if isManagerOrBoss();
+      allow delete: if isManagerOrBoss();
 
       function isValidTour(tour) {
         return tour.title is string && tour.title.size() > 0 && tour.title.size() <= 200 &&
@@ -256,11 +247,17 @@ service cloud.firestore {
 
     // --- Bookings (Role-separated updates: Reservation=Booking CRUD, Ticketing=Wristband Write, Accounting=Payment/Invoice, Manager/Boss=Full+Delete) ---
     match /bookings/{bookingId} {
-      allow get: if isValidId(bookingId);
+      allow get: if isValidId(bookingId) && (
+        isStaff() ||
+        (isSignedIn() && isEmailVerified() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.supplierId == request.auth.uid ||
+          resource.data.agentId == request.auth.uid
+        ))
+      );
       allow list: if
         isStaff() ||
-        (resource.data.customerData.email != null) ||
-        (isSignedIn() && (
+        (isSignedIn() && isEmailVerified() && (
           resource.data.userId == request.auth.uid ||
           resource.data.supplierId == request.auth.uid ||
           resource.data.agentId == request.auth.uid ||
@@ -270,13 +267,30 @@ service cloud.firestore {
           ))
         ));
 
-      // Public online booking or staff creation; Reservation cannot self-mark a new booking Paid / Partially Paid
-      allow create: if !(
-        isSignedIn() &&
-        userRole() == 'reservation' &&
-        ('paymentStatus' in incoming()) &&
-        incoming().paymentStatus in ['paid', 'partially_paid']
+      // Public online booking or staff creation; non-staff must submit pending/unpaid positive-amount bookings
+      allow create: if isManagerOrBoss() || isAccountingOrAbove() || (
+        isStaff() && !(
+          userRole() == 'reservation' &&
+          ('paymentStatus' in incoming()) &&
+          incoming().paymentStatus in ['paid', 'partially_paid']
+        )
+      ) || (
+        incoming().status == 'pending' &&
+        incoming().paymentStatus == 'pending' &&
+        incoming().totalAmount is number &&
+        incoming().totalAmount > 0 &&
+        !('paidAmount' in incoming()) &&
+        isValidBookingCreate(incoming())
       );
+
+      function isValidBookingCreate(booking) {
+        return booking.tourId is string && booking.tourId.size() <= 128 &&
+               booking.date is string && booking.date.size() <= 64 &&
+               booking.participants.adults is number && booking.participants.adults >= 0 &&
+               booking.customerData.fullName is string && booking.customerData.fullName.size() > 0 &&
+               booking.customerData.fullName.size() <= 128 &&
+               booking.customerData.email is string && booking.customerData.email.size() <= 256;
+      }
 
       function isAccountingBookingUpdate() {
         return userRole() == 'accounting' &&
@@ -327,14 +341,14 @@ service cloud.firestore {
         isReservationBookingUpdate() ||
         isCounterFieldBookingUpdate() ||
         (
-          (isSignedIn() || existing().userId == 'anonymous') && (
-            (isSignedIn() && existing().supplierId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'internalNotes', 'assignedGuideId', 'assignedGuideName', 'assignedGuideWhatsapp', 'logs', 'updatedAt'])) ||
-            ((isOwner(existing().userId) || existing().userId == 'anonymous') && (
+          isSignedIn() && isEmailVerified() && (
+            (existing().supplierId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'internalNotes', 'assignedGuideId', 'assignedGuideName', 'assignedGuideWhatsapp', 'logs', 'updatedAt'])) ||
+            (isOwner(existing().userId) && (
               (incoming().status == "cancelled" && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
               (
-                (incoming().status == "review_required" || (existing().status == "review_required" && incoming().status == existing().status) || (existing().status == 'pending' && incoming().status == 'confirmed')) &&
-                isValidBooking(incoming()) &&
-                !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'tourId', 'tourTitle', 'createdAt', 'assignedGuideId', 'assignedGuideName', 'internalNotes', 'logs', 'supplierId', 'paymentStatus', 'paidAmount'])
+                incoming().status == "review_required" &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['date', 'time', 'participants', 'selectedAddOns', 'customerData', 'status', 'updatedAt']) &&
+                isValidBooking(incoming())
               )
             ))
           )
@@ -367,8 +381,7 @@ service cloud.firestore {
           !isPrivilegedRole(incoming().role);
       }
 
-      allow get: if isValidId(userId) && (isStaff() || isOwner(userId) ||
-                   (resource != null && ('role' in resource.data) && (resource.data.role == 'supplier' || resource.data.role == 'agent')));
+      allow get: if isValidId(userId) && isSignedIn() && (isStaff() || isOwner(userId));
 
       allow list: if isSignedIn() && (
                     isStaff() ||
@@ -442,14 +455,13 @@ service cloud.firestore {
       }
     }
 
-    match /communicationSettings/{id} { allow read: if true; allow create, update: if isStaff(); allow delete: if isManagerOrBoss(); }
-    match /email_logs/{id} { allow read: if isManagerOrBoss(); allow create: if true; allow update, delete: if isManagerOrBoss(); }
+    match /communicationSettings/{id} { allow read, write: if isManagerOrBoss(); }
+    match /email_logs/{id} { allow read: if isManagerOrBoss(); allow create: if isStaff(); allow update, delete: if isManagerOrBoss(); }
 
-    // --- Coupons ---
+    // --- Coupons (Manager/Boss govern; public checks via server API) ---
     match /coupons/{id} {
-      allow read: if true;
-      allow create, update: if isStaff();
-      allow delete: if isManagerOrBoss();
+      allow read: if isStaff();
+      allow create, update, delete: if isManagerOrBoss();
     }
 
     // --- Posts (Blog) ---
@@ -515,8 +527,7 @@ service cloud.firestore {
     // --- Inventory ---
     match /inventory/{inventoryId} {
       allow read: if true;
-      allow create: if true;
-      allow update: if true;
+      allow create, update: if isStaff();
       allow delete: if isManagerOrBoss();
     }
 
@@ -565,7 +576,7 @@ service cloud.firestore {
     // --- Uploads (Stored files) ---
     match /uploads/{uploadId} {
       allow read: if true;
-      allow create, update: if true;
+      allow create, update: if isSignedIn() && isEmailVerified();
       allow delete: if isManagerOrBoss();
     }
 
@@ -584,14 +595,19 @@ service cloud.firestore {
     }
 
     match /crm_contacts/{id} {
-      allow read: if true;
-      allow create: if true;
-      allow update: if preservesContactLockedAgent();
+      allow read: if isStaff();
+      allow create: if isStaff();
+      allow update: if isStaff() && preservesContactLockedAgent();
       allow delete: if isManagerOrBoss();
     }
 
     match /agents/{agentId} {
-      allow read: if true;
+      allow read: if isStaff() || (
+        isAgent() && (
+          agentId == request.auth.uid ||
+          (request.auth.token.email != null && ('email' in resource.data) && resource.data.email.lower() == request.auth.token.email.lower())
+        )
+      );
       allow create: if isReservationOrAbove() || isAccountingOrAbove();
       allow update: if isReservationOrAbove() || isAccountingOrAbove() || (
         isAgent() && (
@@ -624,13 +640,13 @@ service cloud.firestore {
     }
 
     match /crm_deals/{id} {
-      allow read, create, update: if isSignedIn();
+      allow read, create, update: if isStaff();
       allow delete: if isManagerOrBoss();
     }
 
     match /crm_automations/{id} {
-      allow read, create, update: if isSignedIn();
-      allow delete: if isManagerOrBoss();
+      allow read: if isStaff();
+      allow create, update, delete: if isManagerOrBoss();
     }
 
     match /rfid_band_inventory/{id} {
@@ -639,33 +655,32 @@ service cloud.firestore {
     }
 
     match /rfid_wristbands/{id} {
-      allow read: if true;
+      allow read: if isStaff();
       allow create, update: if isTicketingOrAbove() || isCounterOrFieldStaff();
       allow delete: if isManagerOrBoss();
     }
 
     match /rfid_logs/{id} {
-      allow read: if true;
+      allow read: if isStaff();
       allow create: if isStaff();
-      allow update: if isManagerOrBoss();
+      allow update: if false;
       allow delete: if isManagerOrBoss();
     }
 
     match /waivers/{id} {
-      allow read: if true;
+      allow read: if isStaff();
       allow create: if true;
       allow update, delete: if isManagerOrBoss();
     }
 
     match /pos_items/{id} {
       allow read: if true;
-      allow create, update: if isSignedIn();
-      allow delete: if isManagerOrBoss();
+      allow create, update, delete: if isManagerOrBoss();
     }
 
     match /pos_orders/{id} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if isStaff();
+      allow create, update: if isCounterOrFieldStaff() || isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
@@ -676,26 +691,24 @@ service cloud.firestore {
     }
 
     match /ota_channels/{id} {
-      allow read: if true;
-      allow create, update: if isSignedIn();
-      allow delete: if isManagerOrBoss();
+      allow read: if isStaff();
+      allow create, update, delete: if isManagerOrBoss();
     }
 
     match /ota_sync_logs/{id} {
-      allow read: if isSignedIn();
-      allow create: if true;
+      allow read, create: if isStaff();
       allow update, delete: if isManagerOrBoss();
     }
 
     match /caspla_nfc_transactions/{id} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if isStaff();
+      allow create, update: if isCounterOrFieldStaff() || isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
     match /nfc_transactions/{id} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if isStaff();
+      allow create, update: if isCounterOrFieldStaff() || isAccountingOrAbove();
       allow delete: if isManagerOrBoss();
     }
 
@@ -867,9 +880,11 @@ service cloud.firestore {
         && incoming().totalDebit >= 0
         && incoming().totalDebit == incoming().totalCredit;
       allow update: if isAccountingOrAbove() && isValidId(journalId)
-        && incoming().totalDebit is number && incoming().totalCredit is number
-        && incoming().totalDebit == incoming().totalCredit;
-      allow delete: if isManagerOrBoss();
+        && existing().status != 'VOID'
+        && incoming().status == 'VOID'
+        && incoming().totalDebit == existing().totalDebit
+        && incoming().totalCredit == existing().totalCredit;
+      allow delete: if false;
     }
 
     match /accounting_currencies/{currencyId} {
@@ -912,7 +927,7 @@ service cloud.firestore {
         )
       );
       // Reservation or Agent may auto-create draft/AR SALES_INVOICE on booking creation; only Accounting/Manager/Boss can create receipts or update/settle invoices
-      allow create: if (isAccountingOrAbove() || ((isReservationOrAbove() || isAgent()) && incoming().docType == 'SALES_INVOICE')) && isValidId(docId)
+      allow create: if (isAccountingOrAbove() || ((isReservationOrAbove() || isAgent()) && incoming().docType == 'SALES_INVOICE' && incoming().status in ['draft', 'DRAFT', 'OPEN', 'open', 'pending'])) && isValidId(docId)
         && (
           (incoming().keys().hasAny(['totalIDR']) && incoming().totalIDR is number && incoming().totalIDR >= 0) ||
           (incoming().keys().hasAny(['total']) && incoming().total is number && incoming().total >= 0)

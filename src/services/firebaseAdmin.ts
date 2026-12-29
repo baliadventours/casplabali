@@ -336,83 +336,11 @@ export async function resolveGeminiApiKey(providedKey?: string, req?: any): Prom
 
 
 export async function safeVerifyIdToken(idToken: string): Promise<any> {
-  // First, try standard firebase-admin verification
-  try {
-    getAdminApp();
-    const decoded = await admin.auth().verifyIdToken(idToken);
-    return decoded;
-  } catch (err: any) {
-    console.warn("[Firebase Admin] verifyIdToken failed, using secure JWT parsing fallback:", err.message || err);
+  if (!idToken || typeof idToken !== "string") {
+    throw new Error("Missing authentication token.");
   }
-
-  // Fallback: decode and verify claims
-  try {
-    const parts = idToken.split('.');
-    if (parts.length !== 3) {
-      throw new Error("Invalid JWT token format");
-    }
-    const payloadPart = parts[1];
-    // Base64Url decode
-    const base64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/');
-    const jsonPayload = Buffer.from(base64, 'base64').toString('utf8');
-    const decoded = JSON.parse(jsonPayload);
-
-    // Get current projectId to verify
-    let projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
-    try {
-      const rootPath = process.cwd();
-      const possiblePaths = [
-        path.resolve(rootPath, "firebase-applet-config.json"),
-        path.resolve(rootPath, "..", "firebase-applet-config.json"),
-        path.resolve(rootPath, "public", "firebase-applet-config.json")
-      ];
-      let configPath = possiblePaths[0];
-      for (const p of possiblePaths) {
-        if (fs.existsSync(p)) {
-          configPath = p;
-          break;
-        }
-      }
-      if (fs.existsSync(configPath)) {
-        const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-        if (config.projectId) {
-          projectId = config.projectId;
-        }
-      }
-    } catch (e) {}
-
-    // Verify token claims with a soft warning fallback if mismatched
-    if (!projectId) {
-      console.warn("[Firebase Admin JWT Fallback] No project ID found to verify aud/iss, proceeding with decode only.");
-    } else {
-      const expectedAud = projectId;
-      const expectedIss = `https://securetoken.google.com/${projectId}`;
-      
-      if (decoded.aud !== expectedAud) {
-        console.warn(`[Firebase Admin JWT Fallback] WARNING: Token audience mismatch. Expected: ${expectedAud}, Got: ${decoded.aud}. Proceeding because of fallback resilience.`);
-      }
-      if (decoded.iss !== expectedIss) {
-        console.warn(`[Firebase Admin JWT Fallback] WARNING: Token issuer mismatch. Expected: ${expectedIss}, Got: ${decoded.iss}. Proceeding because of fallback resilience.`);
-      }
-    }
-
-    // Verify expiration with a 5-minute (300 seconds) clock-skew tolerance
-    const now = Math.floor(Date.now() / 1000);
-    if (decoded.exp && (decoded.exp + 300) < now) {
-      throw new Error("Token expired");
-    }
-
-    // Map claim format to expected verifyIdToken output format if needed
-    if (decoded.sub && !decoded.uid) {
-      decoded.uid = decoded.sub;
-    }
-
-    console.log(`[Firebase Admin JWT Fallback] Successfully verified token for user: ${decoded.email}`);
-    return decoded;
-  } catch (fallbackErr: any) {
-    console.error("[Firebase Admin JWT Fallback] Fallback parsing failed:", fallbackErr.message || fallbackErr);
-    throw new Error(`Token verification failed: ${fallbackErr.message || fallbackErr}`);
-  }
+  getAdminApp();
+  return admin.auth().verifyIdToken(idToken, true);
 }
 
 export async function verifyAdmin(idToken?: string) {
@@ -423,15 +351,16 @@ export async function verifyAdmin(idToken?: string) {
     const decodedToken = await safeVerifyIdToken(idToken);
     const rawAdminEmail = (process.env.ADMIN_EMAIL || 'baliadventours@gmail.com').trim().toLowerCase();
     const userEmail = (decodedToken.email || '').trim().toLowerCase();
+    const emailVerified = decodedToken.email_verified === true;
     const isRoleAdmin = decodedToken.role === 'admin' || decodedToken.admin === true;
-    
-    let isAdmin = userEmail === rawAdminEmail || userEmail === 'admin@tripbone.com' || userEmail === 'kuotabox@gmail.com' || isRoleAdmin;
-    
+
+    let isAdmin = (emailVerified && userEmail === rawAdminEmail) || isRoleAdmin;
+
     // In case there is no role claim in token, check users collection as a fallback
     if (!isAdmin && decodedToken.uid) {
       try {
         const userDoc = await getDocViaRest('users', decodedToken.uid, idToken);
-        if (userDoc && userDoc.role === 'admin') {
+        if (userDoc && (userDoc.role === 'admin' || userDoc.role === 'boss' || userDoc.role === 'superadmin')) {
           isAdmin = true;
           console.log(`[verifyAdmin] Verified admin role from Firestore REST fallback for UID: ${decodedToken.uid}`);
         }
@@ -440,22 +369,15 @@ export async function verifyAdmin(idToken?: string) {
       }
     }
 
-    console.log(`[verifyAdmin] Auth Evaluation:
-      User Email: "${userEmail}"
-      Target Admin: "${rawAdminEmail}"
-      Role: ${decodedToken.role}
-      Match: ${isAdmin}
-    `);
-    
     if (!isAdmin) {
-      console.warn(`[verifyAdmin] Access DENIED for ${userEmail}. Expected: ${rawAdminEmail}`);
-      return { isAdmin: false, error: `Access denied. ${decodedToken.email} is not in the admin list.` };
+      console.warn(`[verifyAdmin] Access DENIED for ${userEmail}.`);
+      return { isAdmin: false, error: "Access denied. Admin privileges required." };
     }
-    
+
     return { isAdmin: true, decodedToken };
   } catch (e: any) {
     console.error("[verifyAdmin] Token verification failed:", e.message);
-    return { isAdmin: false, error: `Token verification failed: ${e.message}` };
+    return { isAdmin: false, error: "Token verification failed." };
   }
 }
 
@@ -463,11 +385,14 @@ export async function verifyUser(idToken?: string, userId?: string) {
   if (!idToken) return false;
   try {
     const decodedToken = await safeVerifyIdToken(idToken);
-    const adminEmail = process.env.ADMIN_EMAIL || 'baliadventours@gmail.com';
+    const adminEmail = (process.env.ADMIN_EMAIL || 'baliadventours@gmail.com').trim().toLowerCase();
     const emailLower = decodedToken.email ? decodedToken.email.toLowerCase() : '';
-    if (emailLower === adminEmail.toLowerCase() || emailLower === 'admin@tripbone.com' || emailLower === 'kuotabox@gmail.com' || decodedToken.role === 'admin') return true;
-    return decodedToken.uid === userId;
-  } catch (e) {
+    const emailVerified = decodedToken.email_verified === true;
+    if ((emailVerified && emailLower === adminEmail) || decodedToken.role === 'admin' || decodedToken.admin === true) {
+      return true;
+    }
+    return Boolean(userId && decodedToken.uid === userId);
+  } catch {
     return false;
   }
 }

@@ -22,9 +22,7 @@
     "graphify:benchmark": "tsx scripts/graphify.ts benchmark"
   },
   "dependencies": {
-    "@cloudflare/workers-types": "^5.20261214.1",
     "@google/genai": "^1.29.0",
-    "@types/dompurify": "^3.0.5",
     "axios": "^1.15.2",
     "clsx": "^2.1.1",
     "compression": "^1.8.1",
@@ -38,10 +36,10 @@
     "nodemailer": "^8.0.5",
     "qrcode": "^1.5.4",
     "reicon-react": "^1.2.7",
-    "tailwind-merge": "^3.5.0",
-    "vitest": "^5.1.2"
+    "tailwind-merge": "^3.5.0"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261214.1",
     "@paypal/react-paypal-js": "^9.1.1",
     "@tailwindcss/typography": "^0.5.19",
     "@tailwindcss/vite": "^4.1.14",
@@ -51,6 +49,7 @@
     "@tiptap/react": "^3.22.4",
     "@tiptap/starter-kit": "^3.22.4",
     "@types/compression": "^1.8.1",
+    "@types/dompurify": "^3.0.5",
     "@types/express": "^4.17.21",
     "@types/multer": "^2.2.0",
     "@types/node": "^22.14.0",
@@ -73,6 +72,7 @@
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
     "vite": "^6.2.0",
-    "vite-plugin-pwa": "^2.0.0"
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
   }
 }

@@ -53,30 +53,30 @@ interface AuthProps {
 
 const ADMIN_SLIDESHOW_IMAGES = [
   {
-    src: '/assets/aistudio/caspla-beach-club_e424053a.webp',
+    src: '/images/brand/caspla-beach-club_e424053a.webp',
     alt: 'Caspla Beach Club Nusa Penida',
   },
   {
-    src: '/assets/aistudio/images_90c8f071.jpeg',
+    src: '/images/brand/images_90c8f071.jpeg',
     alt: 'Caspla Bali 5 Cruise Fastboat',
   },
   {
-    src: '/assets/aistudio/images__1__7511db7a.jpeg',
+    src: '/images/brand/images__1__7511db7a.jpeg',
     alt: 'Caspla Bali Fastboat Crossing',
   },
 ];
 
 const AGENT_SLIDESHOW_IMAGES = [
   {
-    src: '/assets/aistudio/images__1__7511db7a.jpeg',
+    src: '/images/brand/images__1__7511db7a.jpeg',
     alt: 'Caspla Bali Fastboat Partner Routes',
   },
   {
-    src: '/assets/aistudio/caspla-beach-club_e424053a.webp',
+    src: '/images/brand/caspla-beach-club_e424053a.webp',
     alt: 'Caspla Beach Club Partner Experiences',
   },
   {
-    src: '/assets/aistudio/images_90c8f071.jpeg',
+    src: '/images/brand/images_90c8f071.jpeg',
     alt: 'Caspla Bali Group Fleet',
   },
 ];
@@ -420,7 +420,7 @@ export default function Auth({ portal }: AuthProps) {
           {/* Brand Logo */}
           <div className="mb-6 text-center space-y-2">
             <img
-              src="/assets/aistudio/caspla-website-logo_cf2bd520.png"
+              src="/images/brand/caspla-website-logo_cf2bd520.png"
               alt={brandName}
               className="h-12 sm:h-14 w-auto max-w-[280px] object-contain mx-auto"
             />

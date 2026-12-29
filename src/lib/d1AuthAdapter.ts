@@ -244,6 +244,14 @@ export async function signOut(_auth?: any): Promise<void> {
     // session cleared client-side regardless
   } finally {
     setD1SessionToken(null);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem('caspla_offline_wristbands_v1');
+        window.localStorage.removeItem('caspla_nfc_history_v1');
+      } catch {
+        // ignore storage errors
+      }
+    }
     activeUser = null;
     initialized = true;
     notifyListeners();

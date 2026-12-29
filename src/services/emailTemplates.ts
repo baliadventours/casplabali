@@ -1,4 +1,5 @@
 import { formatCurrency } from "./email/recipientResolver.js";
+import { escapeHtml } from "../lib/security.js";
 
 export const EMAIL_TEMPLATES: Record<string, { subject: string; body: string; enabled: boolean }> = {
   booking_pending: { 
@@ -175,8 +176,10 @@ export const EMAIL_TEMPLATES: Record<string, { subject: string; body: string; en
 };
 
 export const emailBaseTemplate = (title: string, subtitle: string, content: string, siteSettings?: any, bookingId?: string) => {
-  const primaryColor = siteSettings?.primaryColor || '#00A651';
-  const siteName = siteSettings?.siteName || 'Bali Adventours';
+  const safeSiteName = escapeHtml(siteSettings?.siteName || 'Bali Adventours');
+  const safeTitle = escapeHtml(title);
+  const safeSubtitle = escapeHtml(subtitle);
+  const safeBookingId = bookingId ? escapeHtml(bookingId) : '';
   
   const defaultLogo = 'https://www.image2url.com/r2/default/images/1783414314313-8554640b-4bf3-4e31-9329-a8ac6143a6ed.png';
   let logo = siteSettings?.logo || defaultLogo;
@@ -201,9 +204,11 @@ export const emailBaseTemplate = (title: string, subtitle: string, content: stri
     appUrl = appUrl.replace(/\/$/, "");
     logo = `${appUrl}${logo}`;
   }
+  const safeLogo = escapeHtml(logo);
 
-  const supportEmail = siteSettings?.supportEmail || 'info@gorillaatvadventure.com';
-  const supportPhone = siteSettings?.supportPhone || '+62 812-3456-7890';
+  const supportEmail = escapeHtml(siteSettings?.supportEmail || 'info@gorillaatvadventure.com');
+  const supportPhoneRaw = String(siteSettings?.supportPhone || '+62 812-3456-7890');
+  const supportPhone = escapeHtml(supportPhoneRaw);
 
   return `
 <!DOCTYPE html>
@@ -211,7 +216,7 @@ export const emailBaseTemplate = (title: string, subtitle: string, content: stri
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${title}</title>
+    <title>${safeTitle}</title>
     <style>
         @media only screen and (max-width: 600px) {
             .container { width: 100% !important; border-radius: 0 !important; }
@@ -228,10 +233,10 @@ export const emailBaseTemplate = (title: string, subtitle: string, content: stri
             <td align="center" style="padding: 40px 0;">
                 <!-- Logo -->
                 <div style="margin-bottom: 25px; text-align: center;">
-                    ${logo ? `
-                        <img src="${logo}" alt="${siteName}" style="max-height: 60px; display: inline-block; margin: 0 auto;" />
+                    ${safeLogo ? `
+                        <img src="${safeLogo}" alt="${safeSiteName}" style="max-height: 60px; display: inline-block; margin: 0 auto;" />
                     ` : `
-                        <div style="color: #0f172a; font-size: 22px; font-weight: 900; letter-spacing: -0.5px; text-transform: uppercase;">${siteName}</div>
+                        <div style="color: #0f172a; font-size: 22px; font-weight: 900; letter-spacing: -0.5px; text-transform: uppercase;">${safeSiteName}</div>
                     `}
                 </div>
 
@@ -244,13 +249,13 @@ export const emailBaseTemplate = (title: string, subtitle: string, content: stri
                                 <tr>
                                     <td valign="middle">
                                         <div style="width: 35px; height: 3px; background-color: #00A651; margin-bottom: 12px; border-radius: 2px;"></div>
-                                        <div class="title-text" style="font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.1; margin-bottom: 6px; text-transform: uppercase; letter-spacing: -0.5px;">${title}</div>
-                                        <div style="font-size: 13px; font-weight: 500; color: #64748b;">${subtitle}</div>
+                                        <div class="title-text" style="font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.1; margin-bottom: 6px; text-transform: uppercase; letter-spacing: -0.5px;">${safeTitle}</div>
+                                        <div style="font-size: 13px; font-weight: 500; color: #64748b;">${safeSubtitle}</div>
                                     </td>
-                                    ${bookingId ? `
+                                    ${safeBookingId ? `
                                     <td align="right" valign="top" style="text-align: right; white-space: nowrap;">
                                         <div style="font-size: 10px; font-weight: 800; color: #94a3b8; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 4px;">Reference</div>
-                                        <div style="font-size: 16px; font-weight: 800; color: #00A651; letter-spacing: 0.5px;">#${bookingId}</div>
+                                        <div style="font-size: 16px; font-weight: 800; color: #00A651; letter-spacing: 0.5px;">#${safeBookingId}</div>
                                     </td>
                                     ` : ''}
                                 </tr>
@@ -273,7 +278,7 @@ export const emailBaseTemplate = (title: string, subtitle: string, content: stri
                                 <p style="margin: 0; font-size: 13px; color: #64748b; line-height: 1.6; font-weight: 600;">
                                     <a href="mailto:${supportEmail}" style="color: #00A651; text-decoration: none;">${supportEmail}</a>
                                     <span style="color: #cbd5e1; margin: 0 8px;">|</span>
-                                    <a href="https://wa.me/${supportPhone.replace(/\D/g, '')}" style="color: #00A651; text-decoration: none;">${supportPhone}</a>
+                                    <a href="https://wa.me/${supportPhoneRaw.replace(/\D/g, '')}" style="color: #00A651; text-decoration: none;">${supportPhone}</a>
                                 </p>
                             </div>
                         </td>
@@ -283,7 +288,7 @@ export const emailBaseTemplate = (title: string, subtitle: string, content: stri
                 <!-- Bottom Copyright -->
                 <div style="padding: 30px 20px; text-align: center;">
                     <p style="margin: 0; font-size: 12px; color: #94a3b8; font-weight: 500;">
-                        &copy; ${new Date().getFullYear()} ${siteName}. Your Bali Travel Partner.
+                        &copy; ${new Date().getFullYear()} ${safeSiteName}. Your Bali Travel Partner.
                     </p>
                 </div>
             </td>
@@ -343,17 +348,17 @@ export const bookingDetailsSection = (booking: any, siteSettings?: any, isAdmin:
     return t.name || "N/A";
   };
 
-  // Format helper variables
-  const tourTitle = booking?.tourTitle || "Selected Tour";
-  const packageName = booking?.packageName || "Selected Package";
-  const bookingId = booking?.id?.substring(0, 8).toUpperCase() || "N/A";
-  const shortDate = getShortDate(booking?.date);
-  const time = booking?.time || "10:00";
-  const guests = getGuestsText(booking);
-  const customerName = booking?.customerData?.fullName || "Guest";
-  const email = booking?.customerData?.email || "N/A";
-  const phone = getPhoneLabel(booking);
-  const transportOption = getTransportOptionLabel(booking);
+  // Format helper variables (HTML-escaped for safe email rendering)
+  const tourTitle = escapeHtml(booking?.tourTitle || "Selected Tour");
+  const packageName = escapeHtml(booking?.packageName || "Selected Package");
+  const bookingId = escapeHtml(booking?.id?.substring(0, 8).toUpperCase() || "N/A");
+  const shortDate = escapeHtml(getShortDate(booking?.date));
+  const time = escapeHtml(booking?.time || "10:00");
+  const guests = escapeHtml(getGuestsText(booking));
+  const customerName = escapeHtml(booking?.customerData?.fullName || "Guest");
+  const email = escapeHtml(booking?.customerData?.email || "N/A");
+  const phone = escapeHtml(getPhoneLabel(booking));
+  const transportOption = escapeHtml(getTransportOptionLabel(booking));
   
   const parseMeetingPointForEmail = (text: string | null | undefined) => {
     const defaultVenue = "Gorilla ATV Adventure";
@@ -448,13 +453,13 @@ export const bookingDetailsSection = (booking: any, siteSettings?: any, isAdmin:
     const mp = parseMeetingPointForEmail(rawPickupAddress);
     pickupAddressHtml = `
       <div style="font-family: sans-serif; text-align: left;">
-        <a href="${mp.url}" target="_blank" style="color: #ea580c; font-weight: 800; text-decoration: underline; font-size: 13px; display: inline-block;">
-          ${mp.venue}
+        <a href="${escapeHtml(mp.url)}" target="_blank" rel="noopener noreferrer" style="color: #ea580c; font-weight: 800; text-decoration: underline; font-size: 13px; display: inline-block;">
+          ${escapeHtml(mp.venue)}
         </a>
       </div>
     `;
   } else {
-    pickupAddressHtml = `<span style="font-weight: 600; color: #0f172a;">${rawPickupAddress}</span>`;
+    pickupAddressHtml = `<span style="font-weight: 600; color: #0f172a;">${escapeHtml(rawPickupAddress)}</span>`;
   }
 
   const totalAmount = booking ? formatCurrency(booking.totalAmount) : "N/A";
@@ -514,7 +519,7 @@ export const bookingDetailsSection = (booking: any, siteSettings?: any, isAdmin:
   if (discountCost > 0) {
     priceRowsHtml += `
       <tr>
-        <td style="padding: 8px 0; color: #ef4444; font-weight: 700; vertical-align: top;">Discount (${booking?.couponCode || 'Promo'}):</td>
+        <td style="padding: 8px 0; color: #ef4444; font-weight: 700; vertical-align: top;">Discount (${escapeHtml(booking?.couponCode || 'Promo')}):</td>
         <td align="right" style="padding: 8px 0; color: #ef4444; font-weight: 700; text-align: right; vertical-align: top;">-${formatCurrency(discountCost)}</td>
       </tr>
     `;

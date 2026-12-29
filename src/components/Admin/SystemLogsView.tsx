@@ -24,6 +24,7 @@ import {
 import { db } from '../../lib/firebase';
 import { DeletePermissionRequest, SystemLogEntry, UserProfile } from '../../types';
 import { cn } from '../../lib/utils';
+import { escapeCsvCell } from '../../lib/security';
 import { isManagerOrBoss, ALL_ROLE_BADGE_MAP } from '../../lib/rbac';
 import {
   approveDeleteRequest,
@@ -206,7 +207,7 @@ export default function SystemLogsView({ currentUserProfile }: SystemLogsViewPro
       ]),
     ];
     const csv = rows
-      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+      .map((r) => r.map(escapeCsvCell).join(','))
       .join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

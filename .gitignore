@@ -8,3 +8,4 @@ coverage/
 !.env.example
 .local-d1/
 .wrangler/
+public/assets/aistudio/

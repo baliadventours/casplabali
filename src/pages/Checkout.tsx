@@ -802,6 +802,27 @@ export default function Checkout() {
     setIsValidatingCoupon(true);
     setCouponError(null);
     try {
+      const packageTotal = calculatePackagePrice(selectedPackage!);
+      if (isD1BackendEnabled()) {
+        try {
+          const res = await d1Request<{ valid: boolean; coupon?: Coupon; error?: string }>('/api/coupons/validate', {
+            method: 'POST',
+            body: { code: couponInput.trim().toUpperCase(), subtotal: packageTotal },
+          });
+          if (res?.valid && res.coupon) {
+            setAppliedCoupon(res.coupon);
+            setCouponInput("");
+          } else {
+            setCouponError(res?.error || "Invalid or expired coupon code");
+            setAppliedCoupon(null);
+          }
+        } catch (err: any) {
+          setCouponError(err?.message || "Invalid or expired coupon code");
+          setAppliedCoupon(null);
+        }
+        return;
+      }
+
       const q = query(
         collection(db, "coupons"),
         where("code", "==", couponInput.toUpperCase()),
@@ -818,7 +839,6 @@ export default function Checkout() {
           ...querySnapshot.docs[0].data(),
         } as Coupon;
         // Basic min value check
-        const packageTotal = calculatePackagePrice(selectedPackage!);
         if (packageTotal < (coupon.minBookingValue || 0)) {
           setCouponError(
             <span>Min booking value for this coupon is <FormattedPrice amount={coupon.minBookingValue || 0} /></span>
@@ -1142,12 +1162,13 @@ const toggleAddOn = (addon: AddOn) => {
           email: customerData.email,
           role: 'customer'
         },
-        status: "confirmed",
+        status: "pending",
         bookingSource: userProfile?.role === "agent" ? "Agent - Direct" : "Direct Website",
         updatedAt: serverTimestamp(),
         paymentId: paymentId || existingBooking?.paymentId || null,
         paymentMethod,
-        paymentStatus: (paymentMethod === 'bank_transfer' || paymentMethod === 'pay_on_arrival') ? 'pending' : 'paid',
+        // Client never asserts 'paid'; only server-side payment verification or staff marks paid.
+        paymentStatus: 'pending',
         payoutStatus: 'pending',
         pricingBreakdown: {
           adultRate: applicableTier?.adultPrice || 0,
@@ -1188,7 +1209,7 @@ const toggleAddOn = (addon: AddOn) => {
       if (isD1BackendEnabled()) {
         const created = await d1Request<{ id: string; booking: Booking; totalAmount: number }>('/api/bookings/create', {
           method: 'POST',
-          body: JSON.stringify({
+          body: {
             tourId: tour?.id,
             packageName: selectedPackage.name,
             date,
@@ -1206,19 +1227,27 @@ const toggleAddOn = (addon: AddOn) => {
               phone: formattedCustomerPhone,
               email: customerEmailNormalized,
             },
-          }),
+          },
         });
         finalBookingId = created.id;
         serverCreatedBooking = { ...created.booking, id: created.id } as Booking;
 
         if (paymentId && paymentMethod === 'paypal') {
           try {
-            const verifyRes = await d1Request<{ verified: boolean; booking?: Booking }>('/api/payments/paypal/verify', {
+            const verifyRes = await d1Request<{ verified: boolean; booking?: Booking; status?: string; paymentStatus?: string }>('/api/payments/paypal/verify', {
               method: 'POST',
-              body: JSON.stringify({ bookingId: finalBookingId, orderId: paymentId }),
+              body: { bookingId: finalBookingId, orderId: paymentId },
             });
-            if (verifyRes?.verified && verifyRes.booking) {
-              serverCreatedBooking = { ...verifyRes.booking, id: finalBookingId } as Booking;
+            if (verifyRes?.verified) {
+              if (verifyRes.booking) {
+                serverCreatedBooking = { ...verifyRes.booking, id: finalBookingId } as Booking;
+              } else if (serverCreatedBooking) {
+                serverCreatedBooking = {
+                  ...serverCreatedBooking,
+                  status: (verifyRes.status as any) || serverCreatedBooking.status,
+                  paymentStatus: (verifyRes.paymentStatus as any) || 'pending',
+                };
+              }
             }
           } catch (verifyErr) {
             console.warn('[Checkout] PayPal server verification pending:', verifyErr);
@@ -1252,7 +1281,8 @@ const toggleAddOn = (addon: AddOn) => {
       );
       
       // Send Email & WhatsApp Notifications in the background so the user is not held back on payment completion UX
-      const templateType = (paymentMethod === 'bank_transfer' || paymentMethod === 'pay_on_arrival') ? 'booking_pending' : 'booking_confirmed';
+      const isVerifiedPaid = newBooking.paymentStatus === 'paid';
+      const templateType = isVerifiedPaid ? 'booking_confirmed' : 'booking_pending';
       Promise.all([
         sendBookingEmail(templateType, newBooking).catch(err => console.error("Send Customer Email Error:", err)),
         sendBookingEmail('admin_new_booking', newBooking).catch(err => console.error("Send Admin New Booking Email Error:", err)),
@@ -1261,7 +1291,7 @@ const toggleAddOn = (addon: AddOn) => {
           ? sendBookingEmail('supplier_new_booking', newBooking).catch(err => console.error("Send Supplier Email Error:", err))
           : Promise.resolve(),
         // Trigger WhatsApp Notifications
-        (paymentMethod !== 'bank_transfer' && paymentMethod !== 'pay_on_arrival')
+        isVerifiedPaid
           ? sendWhatsAppNotification('booking_confirmation', newBooking).catch(err => console.error("Send Customer WhatsApp Error:", err))
           : Promise.resolve(),
         sendWhatsAppNotification('admin_notification', newBooking).catch(err => console.error("Send Admin WhatsApp Error:", err))

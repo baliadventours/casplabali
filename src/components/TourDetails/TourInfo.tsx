@@ -207,15 +207,37 @@ export default function TourInfo({ tour }: TourInfoProps) {
       <section id="map" className="scroll-mt-[116px]">
         <h2 className="mb-6 text-[10px] font-black text-gray-400 tracking-[0.3em] uppercase opacity-50">Location Map</h2>
         <div className="overflow-hidden rounded-[10px] bg-gray-100 ring-1 ring-gray-100 aspect-[21/9] relative shadow-2xl shadow-gray-200/50">
-          <iframe 
-            src={tour.locationMapUrl || "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3151.835434509374!2d144.9537353153166!3d-37.81033277975171!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x6ad642af0f11fd81%3A0x5045675218ce6e0!2sMelbourne%20VIC%2C%20Australia!5e0!3m2!1sen!2sid!4v1625123456789!5m2!1sen!2sid"}
-            width="100%" 
-            height="100%" 
-            style={{ border: 0 }} 
-            allowFullScreen 
-            loading="lazy"
-            title="Location Map"
-          />
+          {(() => {
+            const fallbackMap = "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3151.835434509374!2d144.9537353153166!3d-37.81033277975171!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x6ad642af0f11fd81%3A0x5045675218ce6e0!2sMelbourne%20VIC%2C%20Australia!5e0!3m2!1sen!2sid!4v1625123456789!5m2!1sen!2sid";
+            let safeMapUrl = fallbackMap;
+            if (tour.locationMapUrl) {
+              try {
+                const parsed = new URL(tour.locationMapUrl);
+                const host = parsed.hostname.toLowerCase();
+                if (
+                  parsed.protocol === 'https:' &&
+                  (host === 'www.google.com' || host === 'maps.google.com' || host === 'www.openstreetmap.org')
+                ) {
+                  safeMapUrl = parsed.toString();
+                }
+              } catch {
+                safeMapUrl = fallbackMap;
+              }
+            }
+            return (
+              <iframe 
+                src={safeMapUrl}
+                width="100%" 
+                height="100%" 
+                style={{ border: 0 }} 
+                allowFullScreen 
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+                sandbox="allow-scripts allow-same-origin allow-popups"
+                title="Location Map"
+              />
+            );
+          })()}
         </div>
       </section>
 

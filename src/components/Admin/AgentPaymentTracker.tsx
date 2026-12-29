@@ -203,7 +203,7 @@ function diffDaysIso(earlier: string, later: string): number {
 
 function csvCell(val: unknown): string {
   let s = String(val ?? '');
-  if (/^[=+\-@\t\r]/.test(s)) {
+  if (/^[\s]*[=+\-@\t\r]/.test(s) && !/^[-+]?\d+(?:\.\d+)?$/.test(s.trim())) {
     s = `'${s}`;
   }
   return `"${s.replace(/"/g, '""')}"`;
@@ -240,7 +240,7 @@ function isAgentOrOtaBooking(b: Booking): boolean {
 function isSafeProofPreviewUrl(raw?: string | null): boolean {
   const s = String(raw || '').trim();
   if (!s) return false;
-  if (isSafeExternalHttpUrl(s)) return true;
+  if (isSafeExternalHttpUrl(s).safe) return true;
   if (s.startsWith('/') && !s.startsWith('//')) return true;
   if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(s)) return true;
   return false;
@@ -2453,7 +2453,7 @@ export default function AgentPaymentTracker({
                   <p className="text-sm font-medium text-slate-700">
                     {proofPreview.proofFileName || 'Attached payment document'}
                   </p>
-                  {isSafeExternalHttpUrl(proofPreview.proofUrl) && (
+                  {isSafeExternalHttpUrl(proofPreview.proofUrl).safe && (
                     <a
                       href={proofPreview.proofUrl}
                       target="_blank"
@@ -2468,7 +2468,7 @@ export default function AgentPaymentTracker({
               )}
             </div>
             <div className="px-5 py-3 border-t border-slate-100 bg-white flex items-center justify-between gap-2 shrink-0">
-              {isSafeExternalHttpUrl(proofPreview.proofUrl) ? (
+              {isSafeExternalHttpUrl(proofPreview.proofUrl).safe ? (
                 <a
                   href={proofPreview.proofUrl}
                   target="_blank"

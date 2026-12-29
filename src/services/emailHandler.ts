@@ -1,6 +1,7 @@
 import admin from "firebase-admin";
 import { getAdminApp, getAdminDb, safeVerifyIdToken, getDocViaRest } from "./firebaseAdmin.js";
 import { emailBaseTemplate, bookingDetailsSection, EMAIL_TEMPLATES } from "./emailTemplates.js";
+import { escapeHtml } from "../lib/security.js";
 
 // Import isolated modular components
 import { 
@@ -47,9 +48,10 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
 
     const rawAdminEmail = (process.env.ADMIN_EMAIL || 'baliadventours@gmail.com').trim().toLowerCase();
     const userEmail = (decodedToken?.email || '').trim().toLowerCase();
+    const emailVerified = decodedToken?.email_verified !== false;
     const isRoleAdmin = decodedToken?.role === 'admin' || decodedToken?.admin === true;
 
-    let isAdmin = decodedToken && (userEmail === rawAdminEmail || isRoleAdmin);
+    let isAdmin = Boolean(decodedToken && ((emailVerified && userEmail === rawAdminEmail) || isRoleAdmin));
     let isSupplier = false;
 
     // Fallback lookups in database
@@ -77,30 +79,63 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
       }
     }
 
-    const isOwner = booking && decodedToken && decodedToken.uid === booking.userId;
-    const isSelf = decodedToken && decodedToken.email?.toLowerCase() === to?.toLowerCase();
+    const requestedBookingId = typeof booking?.id === 'string' ? booking.id.trim() : '';
+    let canonicalBooking: any = null;
+    if (requestedBookingId && /^[A-Za-z0-9_-]{4,120}$/.test(requestedBookingId)) {
+      try {
+        const bookingDoc = await db.collection('bookings').doc(requestedBookingId).get();
+        if (bookingDoc.exists) {
+          canonicalBooking = { id: requestedBookingId, ...bookingDoc.data() };
+        }
+      } catch (err: any) {
+        console.warn(`[Email Handler] Failed to load canonical booking ${requestedBookingId}:`, err?.message || err);
+      }
+    }
+
+    // Use ONLY canonical DB booking for authorization and content when present (or for non-admin callers)
+    if (!isAdmin && booking) {
+      booking = canonicalBooking;
+    } else if (canonicalBooking) {
+      booking = {
+        ...booking,
+        ...canonicalBooking,
+        customerData: {
+          ...(booking?.customerData || {}),
+          ...(canonicalBooking?.customerData || {})
+        }
+      };
+    }
+
+    const isOwner = Boolean(booking && decodedToken && emailVerified && booking.userId && decodedToken.uid === booking.userId);
+    const isSelf = Boolean(decodedToken && emailVerified && userEmail && requestedTo && userEmail === String(requestedTo).trim().toLowerCase());
+
+    // Never trust raw client HTML from non-admin callers
+    if (!isAdmin) {
+      html = undefined;
+      subject = undefined;
+    }
 
     // Enforce routing security policies
     if (!type) {
-      if (!isAdmin && !isSelf) {
-        throw new Error("Unauthorized: Generic email sending restricted to admins or oneself.");
+      if (!isAdmin) {
+        throw new Error("Unauthorized: Generic email sending is restricted to admins.");
       }
     } else if (type === 'trip_plan') {
-      if (decodedToken && !isAdmin && !isSelf) {
-         console.log(`[Email Handler] Authenticated user ${decodedToken.email} sharing trip plan with ${to}`);
+      if (!decodedToken || (!isAdmin && !emailVerified)) {
+        throw new Error("Unauthorized: Sign in with a verified email to send trip plan emails.");
+      }
+      if (!isAdmin) {
+        to = userEmail;
       }
     } else if (type === 'test') {
       if (!isAdmin) {
-        let debugMsg = "Unauthorized: Only admins can send test emails.";
-        if (!decodedToken) {
-          debugMsg += " (No valid decoded token found. Token verification may have failed.)";
-        } else {
-          debugMsg += ` (Authenticated as ${userEmail || 'unknown_email'} with UID ${decodedToken.uid || 'none'}. Admin role: ${isRoleAdmin}. Target admin: ${rawAdminEmail}.)`;
-        }
-        throw new Error(debugMsg);
+        throw new Error("Unauthorized: Only admins can send test emails.");
       }
-    } else if (booking) {
-      const isAnonymousBooking = booking.userId === 'anonymous';
+    } else if (canonicalBooking || requestedBookingId) {
+      if (!canonicalBooking && !isAdmin) {
+        throw new Error("Forbidden: Booking not found.");
+      }
+      const isDbAnonymousBooking = canonicalBooking?.userId === 'anonymous';
       const guestAllowedTypes = [
         'booking_pending', 'booking_confirmed', 'admin_new_booking', 'booking_changed',
         'supplier_new_booking', 'supplier_booking_cancelled', 'supplier_booking_updated',
@@ -111,8 +146,8 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
         'supplier_booking_confirmed', 'supplier_booking_change_request', 'supplier_booking_change_approved',
         'supplier_booking_cancellation_request', 'supplier_booking_cancellation_approved', 'supplier_booking_completed'
       ];
-      
-      if (!isAdmin && !isOwner && !isSupplier && !(isAnonymousBooking && guestAllowedTypes.includes(type))) {
+
+      if (!isAdmin && !isOwner && !isSupplier && !(isDbAnonymousBooking && guestAllowedTypes.includes(type))) {
         throw new Error("Forbidden: You are not authorized to send emails for this booking.");
       }
     } else if (!isAdmin) {
@@ -146,27 +181,6 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
         if (template) {
           subject = template.subject;
           let body = template.body;
-
-          // REFRESH BOOKING DATA (CRITICAL)
-          if (booking && booking.id) {
-            try {
-              const bookingDoc = await db.collection('bookings').doc(booking.id).get();
-              if (bookingDoc.exists) {
-                const dbBooking = bookingDoc.data();
-                booking = { 
-                  ...booking, 
-                  ...dbBooking,
-                  customerData: {
-                    ...(booking?.customerData || {}),
-                    ...(dbBooking?.customerData || {})
-                  }
-                };
-                console.log(`[Email Handler] Refreshed booking data from DB. Total: ${booking.totalAmount}`);
-              }
-            } catch (err) {
-              console.warn(`[Email Handler] Failed to refresh booking data for ${booking.id}:`, err);
-            }
-          }
 
           // Resolve supplier details and custom payouts
           const { supplierName, supplierPhone, supplierEmail, commissionRate: resolvedCommissionRate } = 
@@ -264,8 +278,11 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
               });
               return { success: true, skipped: true, reason: 'Supplier email not found' };
             }
+          } else if (type === 'trip_plan') {
+            to = isAdmin ? (to || userEmail).trim() : userEmail;
           } else {
-            to = (to || booking?.customerData?.email || '').trim();
+            // Derive customer recipient strictly from canonical DB booking unless caller is admin
+            to = isAdmin ? (to || booking?.customerData?.email || '').trim() : (booking?.customerData?.email || '').trim();
           }
 
           if (!to) {
@@ -364,35 +381,68 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
             }
           }
 
+          // Build safe server-controlled app URL
+          const safeAppUrl = (() => {
+            let url = process.env.VITE_APP_URL || process.env.APP_URL || "https://gorillaatvadventure.com";
+            if (!url.startsWith("http")) url = "https://" + url;
+            return url.replace(/\/$/, "");
+          })();
+
+          // Escape untrusted dynamic text values before HTML template substitution
+          const safeExtraInfo: Record<string, string> = {};
+          if (type === 'trip_plan') {
+            safeExtraInfo["{{planTitle}}"] = escapeHtml(String(extraInfo?.["{{planTitle}}"] || 'Bali Trip Plan').slice(0, 200));
+            safeExtraInfo["{{summary}}"] = escapeHtml(String(extraInfo?.["{{summary}}"] || '').slice(0, 1500));
+            safeExtraInfo["{{planContent}}"] = `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #333;"><p>You can view your full itinerary anytime in your customer dashboard under "My Plans".</p><a href="${escapeHtml(safeAppUrl)}/customer/my-plans" style="display: inline-block; background: #059669; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">View My Plans</a></div>`;
+          } else if (isAdmin && extraInfo && typeof extraInfo === 'object') {
+            for (const [k, v] of Object.entries(extraInfo)) {
+              if (/^\{\{[a-zA-Z0-9_]+\}\}$/.test(k)) {
+                safeExtraInfo[k] = escapeHtml(String(v ?? ''));
+              }
+            }
+          }
+
+          const safeCustomerName = escapeHtml(booking?.customerData?.fullName || "Guest");
+          const safeTourTitle = escapeHtml(booking?.tourTitle || "Selected Tour");
+          const safePackageName = escapeHtml(booking?.packageName || "Selected Package");
+          const safeSupplierName = escapeHtml(supplierName);
+          const safeSupplierEmail = escapeHtml(supplierEmail);
+          const safePhone = escapeHtml(booking?.customerData?.phone || "N/A");
+          const safeEmail = escapeHtml(booking?.customerData?.email || "N/A");
+          const safeNationality = escapeHtml(booking?.customerData?.nationality || booking?.customerData?.country || "N/A");
+          const safePickupAddress = escapeHtml(booking?.customerData?.pickupAddress || "Meet at location");
+          const safeGuideName = escapeHtml(booking?.assignedGuideName || '');
+          const safeGuideWhatsapp = escapeHtml(booking?.assignedGuideWhatsapp || '');
+
           // Generate placeholders
-          const placeholders: any = {
-            "{{customerName}}": booking?.customerData?.fullName || "Guest",
-            "{{bookingId}}": booking?.id?.substring(0, 8).toUpperCase() || "N/A",
-            "{{tourTitle}}": booking?.tourTitle || "Selected Tour",
-            "{{packageName}}": booking?.packageName || "Selected Package",
-            "{{date}}": displayDate,
-            "{{time}}": booking?.time || "09:00",
-            "{{guests}}": guestsText,
-            "{{totalAmount}}": booking ? formatCurrency(booking.totalAmount) : "N/A",
+          const placeholders: Record<string, string | number> = {
+            "{{customerName}}": safeCustomerName,
+            "{{bookingId}}": escapeHtml(booking?.id?.substring(0, 8).toUpperCase() || "N/A"),
+            "{{tourTitle}}": safeTourTitle,
+            "{{packageName}}": safePackageName,
+            "{{date}}": escapeHtml(displayDate),
+            "{{time}}": escapeHtml(booking?.time || "09:00"),
+            "{{guests}}": escapeHtml(guestsText),
+            "{{totalAmount}}": booking ? escapeHtml(formatCurrency(booking.totalAmount)) : "N/A",
             "{{priceBreakdown}}": priceBreakdownHtml,
             "{{commissionRate}}": commissionRate,
-            "{{supplierCommission}}": supplierCommission,
-            "{{supplierEarnings}}": supplierEarnings,
-            "{{supplierName}}": supplierName,
+            "{{supplierCommission}}": escapeHtml(supplierCommission),
+            "{{supplierEarnings}}": escapeHtml(supplierEarnings),
+            "{{supplierName}}": safeSupplierName,
             "{{supplierInfo}}": supplierInfo,
-            "{{supplierEmail}}": supplierEmail,
-            "{{status}}": booking?.status || 'N/A',
-            "{{phone}}": booking?.customerData?.phone || "N/A",
-            "{{email}}": booking?.customerData?.email || "N/A",
-            "{{nationality}}": booking?.customerData?.nationality || booking?.customerData?.country || "N/A",
-            "{{paymentMethod}}": booking?.paymentMethod || "Bank Transfer",
+            "{{supplierEmail}}": safeSupplierEmail,
+            "{{status}}": escapeHtml(booking?.status || 'N/A'),
+            "{{phone}}": safePhone,
+            "{{email}}": safeEmail,
+            "{{nationality}}": safeNationality,
+            "{{paymentMethod}}": escapeHtml(booking?.paymentMethod || "Bank Transfer"),
             "{{supplierRow}}": supplierRow,
             "{{greeting}}": type.startsWith('admin_') ? "Hi <strong>Administrator</strong>," : 
                             type.startsWith('supplier_') ? "" : 
-                            `Hi <strong>${booking?.customerData?.fullName || "Guest"}</strong>,`,
+                            `Hi <strong>${safeCustomerName}</strong>,`,
             "{{greeting_section}}": type.startsWith('admin_') ? `<p style="font-size: 15px; color: #1e293b; margin-bottom: 25px; line-height: 1.6;">Hi <strong>Administrator</strong>,</p>` : 
                                     type.startsWith('supplier_') ? "" : 
-                                    `<p style="font-size: 15px; color: #1e293b; margin-bottom: 25px; line-height: 1.6;">Hi <strong>${booking?.customerData?.fullName || "Guest"}</strong>,</p>`,
+                                    `<p style="font-size: 15px; color: #1e293b; margin-bottom: 25px; line-height: 1.6;">Hi <strong>${safeCustomerName}</strong>,</p>`,
             "{{paymentInstructions}}": (booking && type === 'booking_pending' && !type.startsWith('admin_')) ? (
               booking.paymentMethod === 'pay_on_arrival' ? `
               <div style="margin-bottom: 40px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
@@ -403,7 +453,7 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
                   </div>
                   <div style="padding: 25px; background-color: #ffffff;">
                       <p style="margin: 0 0 15px; font-size: 14px; line-height: 1.5; color: #444444;">
-                          You have selected <strong>Cash on Arrival</strong>. Please prepare the cash payment of <strong>${formatCurrency(booking.totalAmount)}</strong> (in Indonesian Rupiah IDR or equivalent USD/AUD) as the amount has to be paid directly to our guide or driver on the day of your activity.
+                          You have selected <strong>Cash on Arrival</strong>. Please prepare the cash payment of <strong>${escapeHtml(formatCurrency(booking.totalAmount))}</strong> (in Indonesian Rupiah IDR or equivalent USD/AUD) as the amount has to be paid directly to our guide or driver on the day of your activity.
                       </p>
                       <p style="margin: 0; font-size: 13px; font-style: italic; color: #64748b; line-height: 1.5;">
                           * Your booking is fully confirmed and secured. No advance online payment is required.
@@ -419,26 +469,26 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
                   </div>
                   <div style="padding: 25px; background-color: #ffffff;">
                       <p style="margin: 0 0 20px; font-size: 14px; line-height: 1.5; color: #444444;">
-                          To secure your booking, please complete your payment of <strong>${formatCurrency(booking.totalAmount)}</strong>. You can pay via Bank Transfer to:
+                          To secure your booking, please complete your payment of <strong>${escapeHtml(formatCurrency(booking.totalAmount))}</strong>. You can pay via Bank Transfer to:
                       </p>
                       <div style="background-color: #f1f5f9; border-radius: 8px; padding: 20px;">
                           <table width="100%" style="font-size: 14px; color: #1a1a1a;">
                               <tr>
                                   <td style="padding: 6px 0; color: #64748b;">Bank</td>
-                                  <td align="right" style="padding: 6px 0; font-weight: 700;">${config.bankName || "Bank Central Asia"}</td>
+                                  <td align="right" style="padding: 6px 0; font-weight: 700;">${escapeHtml(config.bankName || "Bank Central Asia")}</td>
                               </tr>
                               <tr>
                                   <td style="padding: 6px 0; color: #64748b;">Account No.</td>
-                                  <td align="right" style="padding: 6px 0; font-weight: 700;">${config.accountNumber || "7700251076"}</td>
+                                  <td align="right" style="padding: 6px 0; font-weight: 700;">${escapeHtml(config.accountNumber || "7700251076")}</td>
                               </tr>
                               <tr>
                                   <td style="padding: 6px 0; color: #64748b;">Account Holder</td>
-                                  <td align="right" style="padding: 6px 0; font-weight: 700;">${config.accountHolder || "I Kadek Didi Suprapta SH"}</td>
+                                  <td align="right" style="padding: 6px 0; font-weight: 700;">${escapeHtml(config.accountHolder || "I Kadek Didi Suprapta SH")}</td>
                               </tr>
                               ${config.swiftCode ? `
                               <tr>
                                   <td style="padding: 6px 0; color: #64748b;">SWIFT CODE</td>
-                                  <td align="right" style="padding: 6px 0; font-weight: 700;">${config.swiftCode}</td>
+                                  <td align="right" style="padding: 6px 0; font-weight: 700;">${escapeHtml(config.swiftCode)}</td>
                               </tr>` : (config.bankName === "Bank Central Asia" || !config.bankName) ? `
                               <tr>
                                   <td style="padding: 6px 0; color: #64748b;">SWIFT CODE</td>
@@ -447,53 +497,40 @@ export async function handleSendEmail(reqBody: any, authHeader?: string) {
                           </table>
                       </div>
                       <p style="margin: 20px 0 0; font-size: 13px; font-style: italic; color: #64748b; line-height: 1.5;">
-                          * ${config.bankInstructions || "After transfer, please send your transfer receipt. Once your receipt is validated your Booking Status will be confirmed."}
+                          * ${escapeHtml(config.bankInstructions || "After transfer, please send your transfer receipt. Once your receipt is validated your Booking Status will be confirmed.")}
                       </p>
                   </div>
               </div>
               `
             ) : "",
             "{{supplierContactConfirmed}}": supplierContactConfirmed,
-            "{{pickupAddress}}": booking?.customerData?.pickupAddress || "Meet at location",
-            "{{whatsappLink}}": `https://wa.me/${config.supportPhone?.replace(/\D/g, '')}`,
-            "{{siteName}}": config.siteName || "Bali Adventours",
-            "{{supportPhone}}": config.supportPhone || "+6281246502939",
-            "{{appUrl}}": (() => {
-              let url = process.env.VITE_APP_URL || "https://gorillaatvadventure.com";
-              if (!url.startsWith("http")) url = "https://" + url;
-              return url.replace(/\/$/, "");
-            })(),
-            "{{viewBookingUrl}}": (() => {
-              let url = process.env.VITE_APP_URL || "https://gorillaatvadventure.com";
-              if (!url.startsWith("http")) url = "https://" + url;
-              url = url.replace(/\/$/, "");
-              return `${url}/booking-confirmation/${booking?.id || ''}`;
-            })(),
-            "{{guideRow}}": (booking?.assignedGuideName || extraInfo?.["{{guideName}}"]) ? `
+            "{{pickupAddress}}": safePickupAddress,
+            "{{whatsappLink}}": `https://wa.me/${(config.supportPhone || '').replace(/\D/g, '')}`,
+            "{{siteName}}": escapeHtml(config.siteName || "Bali Adventours"),
+            "{{supportPhone}}": escapeHtml(config.supportPhone || "+6281246502939"),
+            "{{appUrl}}": escapeHtml(safeAppUrl),
+            "{{viewBookingUrl}}": escapeHtml(`${safeAppUrl}/booking-confirmation/${encodeURIComponent(booking?.id || '')}`),
+            "{{guideRow}}": (safeGuideName || safeExtraInfo["{{guideName}}"]) ? `
               <tr>
                   <td style="padding: 8px 0; color: #888888;">Guide</td>
-                  <td align="right" style="padding: 8px 0; font-weight: 700; color: #1a1a1a;">${extraInfo?.["{{guideName}}"] || booking?.assignedGuideName}</td>
+                  <td align="right" style="padding: 8px 0; font-weight: 700; color: #1a1a1a;">${safeExtraInfo["{{guideName}}"] || safeGuideName}</td>
               </tr>
-              ${(booking?.assignedGuideWhatsapp || extraInfo?.["{{guideWhatsapp}}"]) ? `
+              ${(safeGuideWhatsapp || safeExtraInfo["{{guideWhatsapp}}"]) ? `
               <tr>
                   <td style="padding: 8px 0; color: #888888;">Guide WhatsApp</td>
-                  <td align="right" style="padding: 8px 0; font-weight: 700; color: #0055ff;">${extraInfo?.["{{guideWhatsapp}}"] || booking?.assignedGuideWhatsapp}</td>
+                  <td align="right" style="padding: 8px 0; font-weight: 700; color: #0055ff;">${safeExtraInfo["{{guideWhatsapp}}"] || safeGuideWhatsapp}</td>
               </tr>
               ` : ""}
             ` : "",
-            ...extraInfo
+            ...safeExtraInfo
           };
 
-          const performReplacement = (text: string, data: any) => {
+          // Single-pass placeholder substitution prevents nested/double expansion injection
+          const performReplacement = (text: string, data: Record<string, string | number>) => {
             if (!text) return "";
-            let result = text;
-            for (let i = 0; i < 3; i++) {
-              Object.keys(data).forEach(key => {
-                const val = data[key]?.toString() || '';
-                result = result.split(key).join(val);
-              });
-            }
-            return result;
+            return text.replace(/\{\{[a-zA-Z0-9_]+\}\}/g, (match) =>
+              Object.prototype.hasOwnProperty.call(data, match) ? String(data[match] ?? '') : match
+            );
           };
 
           body = performReplacement(body, placeholders);

@@ -39,7 +39,7 @@ import { cn } from '../lib/utils';
 import { generateItinerary, GeneratedItinerary } from '../services/geminiService';
 import { useSettings } from '../lib/SettingsContext';
 import { Link } from 'react-router-dom';
-import { doc, getDoc, collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 
 const STAGES = [
@@ -118,20 +118,13 @@ export default function AIPlanner() {
     setIsGenerating(true);
     setSaveSuccess(false);
     try {
-      let apiKey = '';
-      const commRef = doc(db, 'settings', 'communication');
-      const commSnap = await getDoc(commRef);
-      if (commSnap.exists()) {
-        apiKey = commSnap.data().geminiApiKey || '';
-      }
-
       // Format persons for the prompt
       const formattedData = {
         ...formData,
         persons: formData.persons === 'Just me' ? '1 Person (Solo Traveler)' : `${formData.persons} People`
       };
 
-      const result = await generateItinerary(formattedData, apiKey);
+      const result = await generateItinerary(formattedData);
       setItinerary(result);
       setActiveDayIdx(0);
 

@@ -26,6 +26,7 @@ import {
   YAxis,
 } from 'recharts';
 import { cn } from '../../lib/utils';
+import { escapeCsvCell } from '../../lib/security';
 import {
   fetchNfcScansForDateRange,
   getNfcDateKey,
@@ -290,7 +291,7 @@ export default function NfcScanActivityView({
       ]),
     ];
     const csv = rows
-      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+      .map((r) => r.map(escapeCsvCell).join(','))
       .join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

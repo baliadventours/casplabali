@@ -23,11 +23,8 @@ export default function BookingSuccess() {
   const [commSettings, setCommSettings] = useState<any>(null);
 
   useEffect(() => {
-    // Fetch communication settings for WA templates
-    const unsub = onSnapshot(doc(db, 'communicationSettings', 'global'), (snap) => {
-      if (snap.exists()) setCommSettings(snap.data());
-    });
-    return () => unsub();
+    // Public booking success view never reads privileged communicationSettings
+    setCommSettings(null);
   }, []);
 
   useEffect(() => {
@@ -382,7 +379,7 @@ export default function BookingSuccess() {
                                "Hi, I have a question about my booking {{bookingId}} for {{tourTitle}}.";
                              const message = generateBookingMessage(template, booking!);
                              const link = getWhatsAppLink(settings.supportPhone!, message);
-                             window.open(link, '_blank');
+                             window.open(link, '_blank', 'noopener,noreferrer');
                            }}
                            className="flex items-center gap-3 w-full p-3 rounded-xl bg-orange-50 text-orange-700 hover:bg-orange-100 transition-all text-xs font-black uppercase tracking-tight"
                          >
