@@ -127,7 +127,9 @@ export default function Auth({ portal }: AuthProps) {
       ? 'signup'
       : 'signin'
   );
-  const [slideIndex, setSlideIndex] = useState(0);
+  const [slideState, setSlideState] = useState({ index: 0, prev: 0 });
+  const slideIndex = slideState.index;
+  const prevSlideIndex = slideState.prev;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -152,10 +154,17 @@ export default function Auth({ portal }: AuthProps) {
     }
   }, [effectivePortal, isAgentPortal]);
 
+  const goToSlide = (nextIdx: number) => {
+    setSlideState((s) => (s.index === nextIdx ? s : { index: nextIdx, prev: s.index }));
+  };
+
   useEffect(() => {
     const timer = window.setInterval(() => {
-      setSlideIndex((prev) => (prev + 1) % slides.length);
-    }, 4500);
+      setSlideState((s) => ({
+        index: (s.index + 1) % slides.length,
+        prev: s.index,
+      }));
+    }, 5500);
     return () => window.clearInterval(timer);
   }, [slides.length]);
 
@@ -358,22 +367,40 @@ export default function Auth({ portal }: AuthProps) {
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-screen">
         {/* Left Full-Bleed Image Slideshow (Desktop) */}
         <aside className="hidden lg:block lg:col-span-6 relative overflow-hidden bg-[#181816]">
-          {slides.map((slide, idx) => (
-            <img
-              key={slide.src}
-              src={slide.src}
-              alt={slide.alt}
-              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ease-in-out ${
-                idx === slideIndex ? 'opacity-100 scale-100' : 'opacity-0 scale-[1.02]'
-              }`}
-            />
-          ))}
+          {slides.map((slide, idx) => {
+            const isActive = idx === slideIndex;
+            const isPrevious = idx === prevSlideIndex && prevSlideIndex !== slideIndex;
+            return (
+              <motion.img
+                key={slide.src}
+                src={slide.src}
+                alt={slide.alt}
+                initial={false}
+                animate={{
+                  opacity: isActive || isPrevious ? 1 : 0,
+                  scale: isActive ? 1.06 : isPrevious ? 1.06 : 1,
+                }}
+                transition={{
+                  opacity: isActive
+                    ? { duration: 1.4, ease: [0.4, 0, 0.2, 1] }
+                    : isPrevious
+                    ? { duration: 0, delay: 0 }
+                    : { duration: 0.4 },
+                  scale: isActive
+                    ? { duration: 6.5, ease: 'easeOut' }
+                    : { duration: 0 },
+                }}
+                className="absolute inset-0 w-full h-full object-cover will-change-[opacity,transform]"
+                style={{ zIndex: isActive ? 2 : isPrevious ? 1 : 0 }}
+              />
+            );
+          })}
 
           <div
             className={
               isAgentPortal
-                ? 'absolute inset-0 bg-gradient-to-t from-[#0B3D38]/85 via-[#0F766E]/25 to-transparent'
-                : 'absolute inset-0 bg-gradient-to-t from-[#181816]/80 via-[#181816]/15 to-transparent'
+                ? 'absolute inset-0 z-[3] bg-gradient-to-t from-[#0B3D38]/85 via-[#0F766E]/25 to-transparent'
+                : 'absolute inset-0 z-[3] bg-gradient-to-t from-[#181816]/80 via-[#181816]/15 to-transparent'
             }
           />
 
@@ -404,8 +431,8 @@ export default function Auth({ portal }: AuthProps) {
                 key={slide.src}
                 type="button"
                 aria-label={`Slide ${idx + 1}`}
-                onClick={() => setSlideIndex(idx)}
-                className={`h-2 rounded-full transition-all cursor-pointer ${
+                onClick={() => goToSlide(idx)}
+                className={`h-2 rounded-full transition-all duration-500 ease-out cursor-pointer ${
                   idx === slideIndex
                     ? 'w-7 bg-[#00A88F] shadow-xs'
                     : 'w-2 bg-white/60 hover:bg-white/90'
